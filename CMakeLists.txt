@@ -71,6 +71,8 @@ add_library(aimvc_core STATIC
   src/channel_model.cpp
   src/playlist_codec.h
   src/playlist_codec.cpp
+  src/playlist_hub_client.h
+  src/playlist_hub_client.cpp
   src/playlist_items_model.h
   src/playlist_items_model.cpp
   src/preroll_catalog.h

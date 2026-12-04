@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aimvc-playlists-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aimvc-playlists-db",
+      "database_id": "4f5094e4-509b-488d-8f6d-1dcd3c5147d5",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "PUBLIC_BASE_URL": "https://aimvc-playlists-api.nexartis.workers.dev",
+    "SITE_URL": "https://omarchyrocks.com",
+    "SENTINEL_API_URL": "https://sentinel.ocmeregistry.com"
+  }
+}

@@ -1213,6 +1213,14 @@ QString Backend::exportPlaylistFile(const QString &channelId, const QString &for
     return fullPath;
 }
 
+void Backend::setCommunityFeedCursor(const QString &cursorIso) {
+    const QString cleaned = cursorIso.trimmed();
+    if (cleaned.isEmpty() || m_communityFeedCursor == cleaned)
+        return;
+    m_communityFeedCursor = cleaned;
+    saveConfig();
+}
+
 void Backend::publishPlaylistGist(const QString &channelId) {
     const SmartChannel *sc = findSmartChannel(channelId);
     if (!sc || m_shareGistBusy)
@@ -1233,6 +1241,44 @@ void Backend::publishPlaylistGist(const QString &channelId) {
         }
         emit shareChanged();
     });
+}
+
+void Backend::publishPlaylistToHub(const QString &channelId, const QString &authorHandle,
+                                   const QString &description, const QString &tagsCsv) {
+    const SmartChannel *sc = findSmartChannel(channelId);
+    if (!sc || m_communityShareBusy)
+        return;
+    m_communityShareBusy = true;
+    m_lastCommunityShareUrl.clear();
+    emit shareChanged();
+
+    QString handle = authorHandle.trimmed();
+    if (handle.isEmpty() && !m_enrolledEmail.isEmpty())
+        handle = m_enrolledEmail.section(QLatin1Char('@'), 0, 0);
+
+    QStringList tags;
+    for (const QString &part : tagsCsv.split(QRegularExpression(QStringLiteral("[,;]")))) {
+        const QString t = part.trimmed();
+        if (!t.isEmpty())
+            tags.append(t);
+    }
+
+    m_playlistHub.publishPlaylistAsync(
+        *sc, handle, description, tags, m_sentinelAccessToken,
+        [this](bool ok, const QJsonObject &payload, const QString &err) {
+            m_communityShareBusy = false;
+            const QJsonObject pl = payload.value(QStringLiteral("playlist")).toObject();
+            const QString url = pl.value(QStringLiteral("url")).toString().trimmed();
+            if (ok && !url.isEmpty()) {
+                m_lastCommunityShareUrl = url;
+                if (QClipboard *cb = QGuiApplication::clipboard())
+                    cb->setText(url);
+                showToast(tr("Shared to Community Hub & copied URL"), QStringLiteral("success"));
+            } else {
+                showToast(err.isEmpty() ? tr("Community Hub publish failed") : err, QStringLiteral("error"));
+            }
+            emit shareChanged();
+        });
 }
 
 bool Backend::previewImportFromString(const QString &uriOrPath) {
@@ -2384,6 +2430,13 @@ void Backend::loadConfig() {
         m_mvcEnabled = obj.value("musicVideoChannelEnabled").toBool(true);
     if (obj.contains("mvcOrigin"))
         m_mvcOrigin = obj.value("mvcOrigin").toString().trimmed();
+    if (obj.contains("playlistHubUrl")) {
+        const QString hub = obj.value("playlistHubUrl").toString().trimmed();
+        if (!hub.isEmpty())
+            m_playlistHub.setHubUrl(hub);
+    }
+    if (obj.contains("communityFeedCursor"))
+        m_communityFeedCursor = obj.value("communityFeedCursor").toString().trimmed();
     if (obj.contains("aimvcBrandTheme"))
         m_aimvcBrandTheme = obj.value("aimvcBrandTheme").toBool(true);
     if (obj.contains("activeSkinId")) {
@@ -2442,6 +2495,9 @@ void Backend::saveConfig() const {
     QJsonObject obj;
     obj.insert("musicVideoChannelEnabled", m_mvcEnabled);
     obj.insert("mvcOrigin", m_mvcOrigin);
+    obj.insert("playlistHubUrl", m_playlistHub.hubUrl());
+    if (!m_communityFeedCursor.isEmpty())
+        obj.insert("communityFeedCursor", m_communityFeedCursor);
     obj.insert("aimvcBrandTheme", m_aimvcBrandTheme);
     obj.insert("activeSkinId", m_activeSkinId);
     obj.insert("autoTuneOnLaunch", m_autoTuneOnLaunch);

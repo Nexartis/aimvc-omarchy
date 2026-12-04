@@ -116,12 +116,30 @@ ModalSheet {
             }
 
             ActionButton {
+                variant: "primary"
+                iconName: "share-2"
+                text: backend.communityShareBusy ? qsTr("Sharing to Hub...") : qsTr("Share to Community Hub")
+                enabled: !backend.communityShareBusy
+                onClicked: backend.publishPlaylistToHub(root.channelId)
+            }
+
+            ActionButton {
                 variant: "ghost"
                 iconName: "external-link"
                 text: backend.shareGistBusy ? qsTr("Publishing Gist...") : qsTr("Publish GitHub Gist")
                 enabled: !backend.shareGistBusy
                 onClicked: backend.publishPlaylistGist(root.channelId)
             }
+        }
+
+        Text {
+            visible: backend.lastCommunityShareUrl.length > 0
+            Layout.fillWidth: true
+            text: qsTr("Community Hub: %1").arg(backend.lastCommunityShareUrl)
+            font.family: Tokens.monoFamily
+            font.pixelSize: 11
+            color: theme.accent
+            elide: Text.ElideMiddle
         }
 
         Text {

@@ -15,6 +15,7 @@
 #include "channel_model.h"
 #include "connectors/content_connector.h"
 #include "platform/device_identity.h"
+#include "playlist_hub_client.h"
 #include "playlist_items_model.h"
 #include "preroll_catalog.h"
 
@@ -82,6 +83,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap pendingImport READ pendingImport NOTIFY pendingImportChanged)
     Q_PROPERTY(bool shareGistBusy READ shareGistBusy NOTIFY shareChanged)
     Q_PROPERTY(QString lastGistUrl READ lastGistUrl NOTIFY shareChanged)
+    Q_PROPERTY(bool communityShareBusy READ communityShareBusy NOTIFY shareChanged)
+    Q_PROPERTY(QString lastCommunityShareUrl READ lastCommunityShareUrl NOTIFY shareChanged)
+    Q_PROPERTY(QString playlistHubUrl READ playlistHubUrl NOTIFY shareChanged)
 
     // Live AIMVC broadcast guide (now-playing show, track, & weekly Up Next slots).
     Q_PROPERTY(QString liveShowTitle READ liveShowTitle NOTIFY broadcastGuideChanged)
@@ -138,6 +142,9 @@ public:
 
     QString configDir() const { return m_configDir; }
     ConnectorManager *connectors() { return &m_connectors; }
+    PlaylistHubClient *playlistHub() { return &m_playlistHub; }
+    QString communityFeedCursor() const { return m_communityFeedCursor; }
+    void setCommunityFeedCursor(const QString &cursorIso);
     void persistSettings() const { saveConfig(); }
 
     QVariantList channels() const;
@@ -193,6 +200,9 @@ public:
     QVariantMap pendingImport() const { return m_pendingImport; }
     bool shareGistBusy() const { return m_shareGistBusy; }
     QString lastGistUrl() const { return m_lastGistUrl; }
+    bool communityShareBusy() const { return m_communityShareBusy; }
+    QString lastCommunityShareUrl() const { return m_lastCommunityShareUrl; }
+    QString playlistHubUrl() const { return m_playlistHub.hubUrl(); }
 
     QString liveShowTitle() const { return m_liveShowTitle; }
     QString liveTrackTitle() const { return m_liveTrackTitle; }
@@ -301,6 +311,8 @@ public:
     Q_INVOKABLE bool copyShareLink(const QString &channelId);
     Q_INVOKABLE QString exportPlaylistFile(const QString &channelId, const QString &format);
     Q_INVOKABLE void publishPlaylistGist(const QString &channelId);
+    Q_INVOKABLE void publishPlaylistToHub(const QString &channelId, const QString &authorHandle = QString(),
+                                          const QString &description = QString(), const QString &tagsCsv = QString());
     Q_INVOKABLE bool previewImportFromString(const QString &uriOrPath);
     Q_INVOKABLE QString confirmPendingImport(bool tuneNow = false);
     Q_INVOKABLE void cancelPendingImport();
@@ -419,6 +431,7 @@ private:
     DeviceIdentity m_deviceIdentity;
     QNetworkAccessManager m_network;
     ConnectorManager m_connectors;
+    PlaylistHubClient m_playlistHub;
     QList<ChannelEntry> m_channels;
     QList<ChannelEntry> m_m3uChannels;
     QList<SmartChannel> m_smartChannels;
@@ -441,6 +454,9 @@ private:
     QVariantMap m_pendingImport;
     bool m_shareGistBusy = false;
     QString m_lastGistUrl;
+    bool m_communityShareBusy = false;
+    QString m_lastCommunityShareUrl;
+    QString m_communityFeedCursor;
 
     int m_currentIndex = -1;
     QString m_adHocTitle;

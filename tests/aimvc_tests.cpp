@@ -33,6 +33,7 @@
 #include "connectors/content_connector.h"
 #include "platform/desktop_window_controller.h"
 #include "playlist_codec.h"
+#include "playlist_hub_client.h"
 #include "playlist_items_model.h"
 #include "preroll_catalog.h"
 #include "platform/fs_util.h"
@@ -1589,7 +1590,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 13);
+        QCOMPARE(specs.size(), 17);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -1976,6 +1977,40 @@ private slots:
         const QVariantList afterClear =
             CreatorUploadManager::parseAndOrderShowrunnerSites(mockSites, {}, /*applyDefaultSelection=*/false);
         QVERIFY(!afterClear.at(0).toMap().value("selected").toBool());
+    }
+
+    void playlistHubClientPayloadAndSafeImport() {
+        SmartChannel pubCh;
+        pubCh.id = QStringLiteral("smart-omarchy-test");
+        pubCh.title = QStringLiteral("Omarchy e/acc Lab");
+        pubCh.query = QStringLiteral("omarchy e/acc");
+        pubCh.folder = QStringLiteral("Omarchy");
+        MediaItem safeTrack;
+        safeTrack.id = QStringLiteral("yt-safe");
+        safeTrack.title = QStringLiteral("Bauhaus - Bela Lugosi's Dead");
+        safeTrack.creator = QStringLiteral("Bauhaus");
+        safeTrack.connector = QStringLiteral("youtube");
+        safeTrack.sourceUri = QStringLiteral("https://www.youtube.com/watch?v=OMOKpcY12jI");
+        safeTrack.durationSec = 570;
+        MediaItem unsafeTrack;
+        unsafeTrack.id = QStringLiteral("local-secret");
+        unsafeTrack.title = QStringLiteral("Local File");
+        unsafeTrack.sourceUri = QStringLiteral("file:///etc/passwd");
+        pubCh.items = {safeTrack, unsafeTrack};
+
+        const QJsonObject pubPayload = PlaylistHubClient::buildPublishPayload(
+            pubCh, QStringLiteral("djsquircle"), QStringLiteral("Curated mix"),
+            {QStringLiteral("omarchy"), QStringLiteral("e/acc")});
+        QCOMPARE(pubPayload.value(QStringLiteral("title")).toString(), QStringLiteral("Omarchy e/acc Lab"));
+        QCOMPARE(pubPayload.value(QStringLiteral("items")).toArray().size(), 1);
+        QVERIFY(pubPayload.value(QStringLiteral("shareUri")).toString().startsWith(QStringLiteral("aimvc://")));
+
+        SmartChannel parsedRemote;
+        QString parseErr;
+        QVERIFY2(PlaylistHubClient::parseRemotePlaylist(pubPayload, &parsedRemote, &parseErr), qPrintable(parseErr));
+        QCOMPARE(parsedRemote.title, QStringLiteral("Omarchy e/acc Lab"));
+        QCOMPARE(parsedRemote.items.size(), 1);
+        QCOMPARE(parsedRemote.items.first().sourceUri, safeTrack.sourceUri);
     }
 };
 

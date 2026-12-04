@@ -51,6 +51,10 @@ EXPECTED_TOOLS = {
     "bezz_cast_to_device",
     "bezz_stop_cast",
     "bezz_set_skin",
+    "bezz_search_community_playlists",
+    "bezz_import_community_playlist",
+    "bezz_publish_playlist",
+    "bezz_monitor_community_feed",
 }
 
 
