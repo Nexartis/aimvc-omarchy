@@ -1,6 +1,6 @@
 # Maintainer: Tony Rose <tony@nexartis.com>
 pkgname=aimvc-omarchy
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="AI Music Video Channel — 24/7 live broadcast, declarative skins, and Bezz personal VoD archive for Omarchy Linux"
 arch=('x86_64' 'aarch64')
