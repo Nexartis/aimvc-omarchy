@@ -1066,6 +1066,7 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("currentSmartTrackTitle"), m_backend->currentSmartTrackTitle()},
             {QStringLiteral("currentSmartTrackPosition"), m_backend->currentSmartTrackPosition()},
             {QStringLiteral("playbackRequested"), m_backend->playbackRequested()},
+            {QStringLiteral("homeMode"), m_backend->homeMode()},
             {QStringLiteral("playing"), m_backend->playing()},
             {QStringLiteral("loading"), m_backend->loading()},
             {QStringLiteral("statusText"), m_backend->statusText()},

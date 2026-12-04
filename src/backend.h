@@ -48,6 +48,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
+    Q_PROPERTY(bool homeMode READ homeMode WRITE setHomeMode NOTIFY homeModeChanged)
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 mediaPositionMs READ mediaPositionMs NOTIFY timelineChanged)
     Q_PROPERTY(qint64 mediaDurationMs READ mediaDurationMs NOTIFY timelineChanged)
@@ -148,6 +149,8 @@ public:
     QString currentArtworkUrl() const;
     QUrl activeStreamUrl() const { return m_activeStreamUrl; }
     bool playbackRequested() const { return m_playbackRequested; }
+    bool homeMode() const { return m_homeMode; }
+    void setHomeMode(bool on);
     bool playing() const { return m_playing; }
     qint64 mediaPositionMs() const { return m_mediaPositionMs; }
     qint64 mediaDurationMs() const { return m_mediaDurationMs; }
@@ -271,6 +274,7 @@ public:
     Q_INVOKABLE void reloadCurrent();
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void returnHome();
+    Q_INVOKABLE void resumePlayer();
     Q_INVOKABLE void reportPlaybackError(const QString &detail);
     Q_INVOKABLE void updateMediaTelemetry(const QString &resolution, const QString &videoCodec,
                                           const QString &audioCodec, double bufferProgress);
@@ -304,6 +308,7 @@ signals:
     void currentChannelChanged();
     void smartTrackChanged();
     void streamChanged();
+    void homeModeChanged();
     void playbackStateChanged();
     void timelineChanged();
     void positionSynced(qint64 positionMs, bool wasSeeked);
@@ -394,6 +399,7 @@ private:
     QString m_adHocSubtitle;
     QUrl m_activeStreamUrl;
     bool m_playbackRequested = false;
+    bool m_homeMode = true;
     bool m_playing = false;
     qint64 m_mediaPositionMs = 0;
     qint64 m_mediaDurationMs = 0;

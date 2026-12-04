@@ -69,7 +69,7 @@ Item {
         height: root.miniMode ? 52 : 108
         edge: "top"
         tint: "#000000"
-        maxOpacity: backend.playbackRequested ? 0.68 : 0.0
+        maxOpacity: (backend.playbackRequested && !backend.homeMode) ? 0.68 : 0.0
     }
 
     EdgeScrim {
@@ -79,7 +79,7 @@ Item {
         height: root.miniMode ? 60 : 124
         edge: "bottom"
         tint: "#000000"
-        maxOpacity: backend.playbackRequested ? 0.78 : 0.0
+        maxOpacity: (backend.playbackRequested && !backend.homeMode) ? 0.78 : 0.0
     }
 
     // TOP BAR: Channel pill (left) + Quick Actions pill (right)
@@ -92,9 +92,9 @@ Item {
         LayoutMirroring.enabled: root.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        // Active channel floating glass pill with Home button (Apple TV+ / Netflix ergonomics)
+        // Active channel floating glass pill with Home button (keeps video playing on the Lunar TV)
         GlassPanel {
-            visible: backend.playbackRequested && backend.currentTitle.length > 0
+            visible: backend.playbackRequested && !backend.homeMode && backend.currentTitle.length > 0
             backdropSource: root.backdropSource
             implicitWidth: Math.min(channelPillRow.implicitWidth + 24, root.width * (root.veryCompact ? 0.62 : 0.56))
             implicitHeight: root.miniMode ? 36 : 44
@@ -113,7 +113,7 @@ Item {
                     iconSize: root.miniMode ? 14 : 15
                     buttonSize: root.miniMode ? 28 : 34
                     circular: true
-                    tooltip: qsTr("Back to Home (H)")
+                    tooltip: qsTr("Back to Home — keep playing (H)")
                     onClicked: root.returnHomeRequested()
                 }
 
@@ -660,7 +660,7 @@ Item {
                 buttonSize: 36
                 circular: true
                 active: root.zenMode
-                tooltip: qsTr("Minimize UI / Zen mode (X)")
+                tooltip: qsTr("Minimize UI — player only (X)")
                 onClicked: root.toggleZenModeRequested()
             }
 

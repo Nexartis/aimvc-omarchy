@@ -4,19 +4,29 @@ import QtQuick.Layouts
 import QtMultimedia
 import OmarchyUI
 
-// Full-bleed cinema playback stage with ambient backlight glow, lazy-loaded
-// hardware-accelerated MediaPlayer, and the flagship AIMVC Broadcast Hero.
+// Unified Single-Home-Page Cinema Stage:
+// - Consistent full-bleed Moon Astronaut & AI Flag background over the living
+//   GPU Mandelbrot swirl at ALL times.
+// - Starting any channel plays immediately in the floating Lunar Cinema Player
+//   floating above the Astronaut (angled toward the visor on wide screens).
+// - "Minimize UI" collapses the outer desktop shell down to JUST the floating
+//   player at its exact desktop pixel coordinates; dragging it anywhere and
+//   expanding blooms the full app shell back around its current desktop spot!
 Item {
     id: root
 
     property bool rightToLeft: false
-    property bool miniMode: false
+    property bool compactShell: false
+    property bool fullscreenMode: false
     property bool isPlaying: false
     property bool isBuffering: false
     property int subtitleCount: 0
     property int activeSubtitleIndex: -1
 
     signal watchFirstRequested()
+    signal toggleCompactShellRequested()
+    signal toggleFullscreenRequested()
+    signal startDragWindowRequested()
     signal openGuideRequested()
     signal openBezzRequested()
     signal openCastRequested()
@@ -37,239 +47,663 @@ Item {
     signal seekDeltaMsSignal(double deltaMs)
     signal toggleSubtitlesSignal()
 
+    // Pure geometry helper shared by live layout AND desktop-anchored shell expand
+    // so the floating player stays locked to the exact same desktop pixels on expand.
+    function computeTvRect(w, h) {
+        const tight = h < 460
+        const portrait = h > w * 1.04 || w < 680
+        const dockReserve = tight ? 92 : (portrait ? 216 : 196)
+        const coverScale = Math.max(w / 1200.0, h / 630.0)
+        const imgW = 1200.0 * coverScale
+        const imgH = 630.0 * coverScale
+        const imgBiasX = portrait ? 0.62 : 0.50
+        const imgX = (w - imgW) * imgBiasX
+        const imgY = (h - imgH) * 0.40
+
+        if (!portrait && !tight && w >= 820) {
+            const flagPoleX = Math.max(24, imgX + imgW * 0.175)
+            const astroLeftX = Math.min(w - 28, imgX + imgW * 0.595)
+            const flagBottomY = Math.max(58, imgY + imgH * 0.40)
+            const availW = Math.max(240, astroLeftX - flagPoleX - 20)
+            const availH = Math.max(135, h - flagBottomY - dockReserve - 16)
+            const tvW = Math.min(availW, availH * (16.0 / 9.0), w * 0.52)
+            const tvH = tvW * (9.0 / 16.0)
+            const tvX = Math.max(24, astroLeftX - tvW - 22)
+            const tvY = Math.max(flagBottomY + 8,
+                                 Math.min(h - dockReserve - tvH - 16,
+                                          flagBottomY + Math.max(8, (availH - tvH) * 0.30)))
+            return { x: tvX, y: tvY, width: tvW, height: tvH, angled: true }
+        }
+
+        const tvW = Math.max(240, Math.min(w - 40, (h - dockReserve - 104) * (16.0 / 9.0)))
+        const tvH = tvW * (9.0 / 16.0)
+        const tvX = (w - tvW) * 0.5
+        const tvY = Math.max(72, Math.min(h - dockReserve - tvH - 18, (h - dockReserve - tvH) * 0.50))
+        return { x: tvX, y: tvY, width: tvW, height: tvH, angled: false }
+    }
+
+    // Unified Home page is visible whenever we aren't collapsed to compact player or fullscreen cinema.
+    readonly property bool showHomeScene: !root.compactShell && !root.fullscreenMode && backend.homeMode
+    readonly property bool videoInHome: showHomeScene && backend.playbackRequested
+    readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode || !backend.homeMode
+    readonly property bool portraitLike: height > width * 1.04 || width < 680
+    readonly property bool tightTile: height < 460
+
+    // Consistent full-bleed Moon Astronaut & AI Flag background AT ALL TIMES (never shrinks/letterboxes).
+    readonly property real bgScale: Math.max(width / 1200.0, height / 630.0)
+    readonly property real bgW: 1200.0 * bgScale
+    readonly property real bgH: 630.0 * bgScale
+    readonly property real bgX: (width - bgW) * (portraitLike ? 0.62 : 0.50)
+    readonly property real bgY: (height - bgH) * 0.40
+
+    readonly property var tvRect: computeTvRect(width, height)
+    readonly property real tvX: tvRect.x
+    readonly property real tvY: tvRect.y
+    readonly property real tvW: tvRect.width
+    readonly property real tvH: tvRect.height
+    readonly property bool tvAngled: tvRect.angled
+
+    function formatClock(ms) {
+        const total = Math.max(0, Math.floor(ms / 1000))
+        const h = Math.floor(total / 3600)
+        const m = Math.floor((total % 3600) / 60)
+        const s = total % 60
+        const pad = function(n) { return n < 10 ? ("0" + n) : String(n) }
+        return h > 0 ? (h + ":" + pad(m) + ":" + pad(s)) : (pad(m) + ":" + pad(s))
+    }
+
     Rectangle {
         anchors.fill: parent
         color: theme.canvas
     }
 
-    // Living GPU-textured Mandelbrot micro-detail gradient swirl backdrop (idle canvas).
+    // Layer 0: Living GPU-textured Mandelbrot micro-detail cosmic gradient swirl.
     // qmllint disable import unresolved-type
     FractalBackdrop {
         id: fractalSwirl
         anchors.fill: parent
-        visible: !backend.playbackRequested && !root.miniMode
+        visible: root.showHomeScene
         running: visible && backend.ambientMode
         baseColor: theme.canvas
         accentColor: theme.accent
         secondaryColor: theme.colors.cyan || theme.colors.magenta || theme.accent
         lightMode: theme.light
-        intensity: backend.ambientMode ? 1.0 : 0.45
+        intensity: backend.ambientMode ? 0.90 : 0.42
     }
     // qmllint enable import unresolved-type
 
-    // Subtle AIMVC Moon Astronaut atmospheric texture blended delicately over the swirl.
+    // Layer 1: Consistent Full-Screen Moon Astronaut & AI Flag Backdrop (ALWAYS full-bleed!).
     Item {
+        id: lunarScene
         anchors.fill: parent
-        visible: !backend.playbackRequested && !root.miniMode
+        visible: root.showHomeScene
         clip: true
 
         Image {
-            anchors.fill: parent
+            id: moonHeroImg
+            x: root.bgX
+            y: root.bgY
+            width: root.bgW
+            height: root.bgH
             source: "qrc:/brand/aimvc-moon-hero.jpg"
-            fillMode: Image.PreserveAspectCrop
+            fillMode: Image.Stretch
             asynchronous: true
-            opacity: theme.light ? 0.08 : 0.16
+            smooth: true
+            opacity: theme.light ? 0.24 : 0.72
         }
 
-        // Cinematic bottom-weighted readability scrim so floating TV typography pops effortlessly.
+        // Subtle cosmic vignette blending the top lunar sky with the fractal swirl & keeping
+        // the bottom floating dock crystal clear without darkening the Astronaut or Flag.
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.36 : 0.28) }
-                GradientStop { position: 0.48; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.24 : 0.18) }
-                GradientStop { position: 1.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.86 : 0.88) }
+                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.34 : 0.32) }
+                GradientStop { position: 0.24; color: "transparent" }
+                GradientStop { position: 0.66; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.08) }
+                GradientStop { position: 0.86; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.76 : 0.78) }
+                GradientStop { position: 1.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.94 : 0.95) }
             }
         }
-    }
 
-    // Live video layer (lazy-loaded so offscreen startup and tests stay fast).
-    Loader {
-        id: playerLoader
-        anchors.fill: parent
-        active: backend.playbackRequested && backend.activeStreamUrl.toString().length > 0
+        // Soft diffused Gaussian light spill cast from the floating Lunar TV onto the Astronaut's visor.
+        Item {
+            visible: root.videoInHome && root.tvAngled && backend.ambientMode
+            x: root.tvX + root.tvW * 0.55
+            y: root.tvY - root.tvH * 0.32
+            width: Math.max(160, (root.bgX + root.bgW * 0.86) - x)
+            height: root.tvH * 1.60
+            opacity: root.videoInHome ? 0.24 : 0.0
+            Behavior on opacity { NumberAnimation { duration: 380 } }
 
-        sourceComponent: Item {
-            id: videoLayer
-            anchors.fill: parent
-
-            MediaPlayer {
-                id: mediaPlayer
-                source: backend.activeStreamUrl
-                playbackRate: backend.currentLive ? 1.0 : backend.playbackRate
-                audioOutput: AudioOutput {
-                    volume: backend.volume
-                    muted: backend.muted
-                }
-                videoOutput: stageVideoOutput
-
-                function publishTelemetry() {
-                    let res = ""
-                    const sz = metaData.value(MediaMetaData.Resolution)
-                    if (sz && sz.width > 0 && sz.height > 0)
-                        res = sz.width + "×" + sz.height
-                    const vc = String(metaData.stringValue(MediaMetaData.VideoCodec) || "")
-                    const ac = String(metaData.stringValue(MediaMetaData.AudioCodec) || "")
-                    backend.updateMediaTelemetry(res, vc, ac, bufferProgress)
-                }
-
-                function performSeek(targetMs) {
-                    if (!seekable || duration <= 0)
-                        return
-                    const clamped = Math.max(0, Math.min(duration, Math.round(targetMs)))
-                    position = clamped
-                    backend.updateMediaTimeline(clamped, duration, seekable, true)
-                }
-
-                onSourceChanged: {
-                    root.subtitleCount = 0
-                    root.activeSubtitleIndex = -1
-                    backend.updateMediaTimeline(0, 0, false, false)
-                    if (source.toString().length > 0)
-                        play()
-                }
-                onPlaybackStateChanged: {
-                    const playingNow = (playbackState === MediaPlayer.PlayingState)
-                    root.isPlaying = playingNow
-                    backend.playing = playingNow
-                    if (playingNow)
-                        stallWatchdog.stop()
-                }
-                onPositionChanged: function(pos) {
-                    backend.updateMediaTimeline(pos, duration, seekable, false)
-                }
-                onDurationChanged: function(dur) {
-                    backend.updateMediaTimeline(position, dur, seekable, false)
-                }
-                onSeekableChanged: function(isSeekable) {
-                    backend.updateMediaTimeline(position, duration, isSeekable, false)
-                }
-                onTracksChanged: {
-                    root.subtitleCount = subtitleTracks ? subtitleTracks.length : 0
-                    root.activeSubtitleIndex = activeSubtitleTrack
-                }
-                onActiveSubtitleTrackChanged: {
-                    root.activeSubtitleIndex = activeSubtitleTrack
-                }
-                onMediaStatusChanged: {
-                    const stalled = (mediaStatus === MediaPlayer.StalledMedia)
-                    const bufferingNow = (mediaStatus === MediaPlayer.BufferingMedia
-                                          || mediaStatus === MediaPlayer.StalledMedia
-                                          || mediaStatus === MediaPlayer.LoadingMedia)
-                    root.isBuffering = bufferingNow && !backend.loading && backend.errorText.length === 0
-                    if (stalled && playbackState === MediaPlayer.PlayingState)
-                        stallWatchdog.restart()
-                    else
-                        stallWatchdog.stop()
-                    if (mediaStatus === MediaPlayer.EndOfMedia)
-                        backend.handleMediaEnded()
-                }
-                onMetaDataChanged: publishTelemetry()
-                onBufferProgressChanged: publishTelemetry()
-                onErrorOccurred: function(err, errStr) {
-                    stallWatchdog.stop()
-                    root.isBuffering = false
-                    if (err !== MediaPlayer.NoError)
-                        backend.reportPlaybackError(errStr)
-                }
-                Component.onCompleted: {
-                    if (source.toString().length > 0)
-                        play()
-                }
-                Component.onDestruction: {
-                    stallWatchdog.stop()
-                    root.isPlaying = false
-                    root.isBuffering = false
-                    root.subtitleCount = 0
-                    root.activeSubtitleIndex = -1
-                    backend.playing = false
-                }
-            }
-
-            // Recover automatically if a network stream stays stalled for 14 seconds.
-            Timer {
-                id: stallWatchdog
-                interval: 14000
-                repeat: false
-                onTriggered: {
-                    if (mediaPlayer.mediaStatus === MediaPlayer.StalledMedia)
-                        backend.reportPlaybackError(qsTr("Stream stalled — reconnecting"))
-                }
-            }
-
-            Connections {
-                target: root
-                function onTogglePlayPauseSignal() {
-                    if (mediaPlayer.playbackState === MediaPlayer.PlayingState)
-                        mediaPlayer.pause()
-                    else
-                        mediaPlayer.play()
-                }
-                function onPlaySignal() { mediaPlayer.play() }
-                function onPauseSignal() { mediaPlayer.pause() }
-                function onSeekToMsSignal(posMs) { mediaPlayer.performSeek(posMs) }
-                function onSeekDeltaMsSignal(deltaMs) {
-                    if (!mediaPlayer.seekable || mediaPlayer.duration <= 0)
-                        return
-                    mediaPlayer.performSeek(mediaPlayer.position + deltaMs)
-                    const secs = Math.round(deltaMs / 1000)
-                    root.seekFeedbackRequested((secs >= 0 ? "+" : "") + secs + "s")
-                }
-                function onToggleSubtitlesSignal() {
-                    const count = mediaPlayer.subtitleTracks ? mediaPlayer.subtitleTracks.length : 0
-                    if (count <= 0)
-                        return
-                    const nextTrack = mediaPlayer.activeSubtitleTrack + 1 >= count ? -1 : mediaPlayer.activeSubtitleTrack + 1
-                    mediaPlayer.activeSubtitleTrack = nextTrack
-                    backend.showToast(nextTrack < 0 ? qsTr("Captions off") : qsTr("Captions on (track %1)").arg(nextTrack + 1))
-                }
-            }
-
-            Connections {
-                target: backend
-                function onExternalPlayPauseRequested() {
-                    if (mediaPlayer.playbackState === MediaPlayer.PlayingState)
-                        mediaPlayer.pause()
-                    else
-                        mediaPlayer.play()
-                }
-                function onExternalPlayRequested() { mediaPlayer.play() }
-                function onExternalPauseRequested() { mediaPlayer.pause() }
-                function onExternalSeekRequested(posMs) { mediaPlayer.performSeek(posMs) }
-                function onExternalSeekDeltaRequested(deltaMs) { mediaPlayer.performSeek(mediaPlayer.position + deltaMs) }
-            }
-
-            ShaderEffectSource {
-                id: ambientVideoSource
+            Rectangle {
+                id: spillCore
+                anchors.centerIn: parent
+                width: parent.width * 0.62
+                height: parent.height * 0.52
+                radius: height * 0.5
+                color: theme.accent
                 visible: false
-                sourceItem: stageVideoOutput
-                live: backend.ambientMode && stageVideoOutput.visible
-                textureSize: Qt.size(160, 90)
             }
 
             MultiEffect {
                 anchors.fill: parent
-                anchors.margins: -36
-                source: ambientVideoSource
-                visible: backend.ambientMode
+                source: spillCore
                 blurEnabled: true
                 blur: 1.0
-                blurMax: 32
-                saturation: 0.35
-                opacity: 0.42
-            }
-
-            VideoOutput {
-                id: stageVideoOutput
-                anchors.fill: parent
-                fillMode: backend.fillScreen ? VideoOutput.PreserveAspectCrop : VideoOutput.PreserveAspectFit
+                blurMax: 64
             }
         }
     }
 
-    // Click / double-click + smooth scroll-wheel volume surfing surface.
+    // Layer 2: Unified Persistent Live Video Player.
+    // - On Home (when a channel is playing): floats cleanly above the full-screen Astronaut.
+    // - In Compact Shell ("Minimize UI") or Fullscreen: fills 0,0,W,H cleanly with zero reload!
+    Item {
+        id: videoFrame
+        objectName: "lunarVideoFrame"
+        visible: backend.playbackRequested
+        x: root.videoInHome ? root.tvX : 0
+        y: root.videoInHome ? root.tvY : 0
+        width: root.videoInHome ? root.tvW : root.width
+        height: root.videoInHome ? root.tvH : root.height
+        z: root.videoInHome ? 6 : 2
+
+        // Subtle 3D Y-axis perspective tilt so the floating TV faces the Astronaut on wide screens!
+        transform: Rotation {
+            origin.x: videoFrame.width * 0.5
+            origin.y: videoFrame.height * 0.5
+            axis { x: 0; y: 1; z: 0 }
+            angle: (root.videoInHome && root.tvAngled) ? 8.0 : 0.0
+            Behavior on angle { NumberAnimation { duration: 320; easing.type: Easing.OutQuint } }
+        }
+
+        // Obsidian OLED cinema backing so the floating player looks solid while switching tracks.
+        Rectangle {
+            anchors.fill: parent
+            radius: root.videoInHome ? 12 : 0
+            color: Qt.rgba(0.03, 0.03, 0.05, 0.94)
+            visible: root.videoInHome
+        }
+
+        Loader {
+            id: playerLoader
+            anchors.fill: parent
+            active: backend.playbackRequested && backend.activeStreamUrl.toString().length > 0
+
+            sourceComponent: Item {
+                id: videoLayer
+                anchors.fill: parent
+
+                MediaPlayer {
+                    id: mediaPlayer
+                    source: backend.activeStreamUrl
+                    playbackRate: backend.currentLive ? 1.0 : backend.playbackRate
+                    audioOutput: AudioOutput {
+                        volume: backend.volume
+                        muted: backend.muted
+                    }
+                    videoOutput: stageVideoOutput
+
+                    function publishTelemetry() {
+                        let res = ""
+                        const sz = metaData.value(MediaMetaData.Resolution)
+                        if (sz && sz.width > 0 && sz.height > 0)
+                            res = sz.width + "×" + sz.height
+                        const vc = String(metaData.stringValue(MediaMetaData.VideoCodec) || "")
+                        const ac = String(metaData.stringValue(MediaMetaData.AudioCodec) || "")
+                        backend.updateMediaTelemetry(res, vc, ac, bufferProgress)
+                    }
+
+                    function performSeek(targetMs) {
+                        if (!seekable || duration <= 0)
+                            return
+                        const clamped = Math.max(0, Math.min(duration, Math.round(targetMs)))
+                        position = clamped
+                        backend.updateMediaTimeline(clamped, duration, seekable, true)
+                    }
+
+                    onSourceChanged: {
+                        root.subtitleCount = 0
+                        root.activeSubtitleIndex = -1
+                        backend.updateMediaTimeline(0, 0, false, false)
+                        if (source.toString().length > 0)
+                            play()
+                    }
+                    onPlaybackStateChanged: {
+                        const playingNow = (playbackState === MediaPlayer.PlayingState)
+                        root.isPlaying = playingNow
+                        backend.playing = playingNow
+                        if (playingNow)
+                            stallWatchdog.stop()
+                    }
+                    onPositionChanged: function(pos) {
+                        backend.updateMediaTimeline(pos, duration, seekable, false)
+                    }
+                    onDurationChanged: function(dur) {
+                        backend.updateMediaTimeline(position, dur, seekable, false)
+                    }
+                    onSeekableChanged: function(isSeekable) {
+                        backend.updateMediaTimeline(position, duration, isSeekable, false)
+                    }
+                    onTracksChanged: {
+                        root.subtitleCount = subtitleTracks ? subtitleTracks.length : 0
+                        root.activeSubtitleIndex = activeSubtitleTrack
+                    }
+                    onActiveSubtitleTrackChanged: {
+                        root.activeSubtitleIndex = activeSubtitleTrack
+                    }
+                    onMediaStatusChanged: {
+                        const stalled = (mediaStatus === MediaPlayer.StalledMedia)
+                        const bufferingNow = (mediaStatus === MediaPlayer.BufferingMedia
+                                              || mediaStatus === MediaPlayer.StalledMedia
+                                              || mediaStatus === MediaPlayer.LoadingMedia)
+                        root.isBuffering = bufferingNow && !backend.loading && backend.errorText.length === 0
+                        if (stalled && playbackState === MediaPlayer.PlayingState)
+                            stallWatchdog.restart()
+                        else
+                            stallWatchdog.stop()
+                        if (mediaStatus === MediaPlayer.EndOfMedia)
+                            backend.handleMediaEnded()
+                    }
+                    onMetaDataChanged: publishTelemetry()
+                    onBufferProgressChanged: publishTelemetry()
+                    onErrorOccurred: function(err, errStr) {
+                        stallWatchdog.stop()
+                        root.isBuffering = false
+                        if (err !== MediaPlayer.NoError)
+                            backend.reportPlaybackError(errStr)
+                    }
+                    Component.onCompleted: {
+                        if (source.toString().length > 0)
+                            play()
+                    }
+                    Component.onDestruction: {
+                        stallWatchdog.stop()
+                        root.isPlaying = false
+                        root.isBuffering = false
+                        root.subtitleCount = 0
+                        root.activeSubtitleIndex = -1
+                        backend.playing = false
+                    }
+                }
+
+                Timer {
+                    id: stallWatchdog
+                    interval: 14000
+                    repeat: false
+                    onTriggered: {
+                        if (mediaPlayer.mediaStatus === MediaPlayer.StalledMedia)
+                            backend.reportPlaybackError(qsTr("Stream stalled — reconnecting"))
+                    }
+                }
+
+                Connections {
+                    target: root
+                    function onTogglePlayPauseSignal() {
+                        if (mediaPlayer.playbackState === MediaPlayer.PlayingState)
+                            mediaPlayer.pause()
+                        else
+                            mediaPlayer.play()
+                    }
+                    function onPlaySignal() { mediaPlayer.play() }
+                    function onPauseSignal() { mediaPlayer.pause() }
+                    function onSeekToMsSignal(posMs) { mediaPlayer.performSeek(posMs) }
+                    function onSeekDeltaMsSignal(deltaMs) {
+                        if (!mediaPlayer.seekable || mediaPlayer.duration <= 0)
+                            return
+                        mediaPlayer.performSeek(mediaPlayer.position + deltaMs)
+                        const secs = Math.round(deltaMs / 1000)
+                        root.seekFeedbackRequested((secs >= 0 ? "+" : "") + secs + "s")
+                    }
+                    function onToggleSubtitlesSignal() {
+                        const count = mediaPlayer.subtitleTracks ? mediaPlayer.subtitleTracks.length : 0
+                        if (count <= 0)
+                            return
+                        const nextTrack = mediaPlayer.activeSubtitleTrack + 1 >= count ? -1 : mediaPlayer.activeSubtitleTrack + 1
+                        mediaPlayer.activeSubtitleTrack = nextTrack
+                        backend.showToast(nextTrack < 0 ? qsTr("Captions off") : qsTr("Captions on (track %1)").arg(nextTrack + 1))
+                    }
+                }
+
+                Connections {
+                    target: backend
+                    function onExternalPlayPauseRequested() {
+                        if (mediaPlayer.playbackState === MediaPlayer.PlayingState)
+                            mediaPlayer.pause()
+                        else
+                            mediaPlayer.play()
+                    }
+                    function onExternalPlayRequested() { mediaPlayer.play() }
+                    function onExternalPauseRequested() { mediaPlayer.pause() }
+                    function onExternalSeekRequested(posMs) { mediaPlayer.performSeek(posMs) }
+                    function onExternalSeekDeltaRequested(deltaMs) { mediaPlayer.performSeek(mediaPlayer.position + deltaMs) }
+                }
+
+                ShaderEffectSource {
+                    id: ambientVideoSource
+                    visible: false
+                    sourceItem: stageVideoOutput
+                    live: backend.ambientMode && stageVideoOutput.visible
+                    textureSize: Qt.size(160, 90)
+                }
+
+                MultiEffect {
+                    anchors.fill: parent
+                    anchors.margins: root.videoInHome ? -40 : -32
+                    source: ambientVideoSource
+                    visible: backend.ambientMode && !root.compactShell
+                    blurEnabled: true
+                    blur: 1.0
+                    blurMax: 32
+                    saturation: root.videoInHome ? 0.55 : 0.35
+                    opacity: root.videoInHome ? 0.65 : 0.42
+                }
+
+                Item {
+                    id: roundedScreenMask
+                    anchors.fill: parent
+                    visible: false
+                    layer.enabled: root.videoInHome
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 12
+                        color: "#ffffff"
+                    }
+                }
+
+                Item {
+                    id: videoSurfaceClip
+                    anchors.fill: parent
+                    layer.enabled: root.videoInHome
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: roundedScreenMask
+                    }
+
+                    VideoOutput {
+                        id: stageVideoOutput
+                        anchors.fill: parent
+                        fillMode: (root.videoInHome || root.compactShell || backend.fillScreen)
+                                  ? VideoOutput.PreserveAspectCrop
+                                  : VideoOutput.PreserveAspectFit
+                    }
+                }
+            }
+        }
+
+        // Sleek floating player bezel & inline controls (Home Lunar TV + Compact Detached Player!).
+        Rectangle {
+            id: playerBezel
+            anchors.fill: parent
+            radius: root.videoInHome ? 12 : 0
+            color: "transparent"
+            border.width: root.videoInHome ? (tvHover.hovered ? 2 : 1.5) : 0
+            border.color: tvHover.hovered
+                          ? theme.accent
+                          : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.26)
+            visible: root.videoInHome || root.compactShell
+            Behavior on border.color { ColorAnimation { duration: Tokens.durationFast } }
+
+            HoverHandler {
+                id: tvHover
+            }
+
+            // Soft cinema gradient overlay on hover for crisp readability of inline player controls.
+            Rectangle {
+                anchors.fill: parent
+                radius: root.videoInHome ? 12 : 0
+                opacity: tvHover.hovered ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.52) }
+                    GradientStop { position: 0.32; color: "transparent" }
+                    GradientStop { position: 0.62; color: "transparent" }
+                    GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.78) }
+                }
+            }
+
+            // Interactive surface:
+            // - In Compact Shell ("Minimize UI"): drag ANYWHERE on the video to move the floating
+            //   desktop player anywhere on screen! Double-click toggles fullscreen.
+            // - In Home Lunar TV: click toggles play/pause, double-click toggles fullscreen.
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.videoInHome || root.compactShell
+                cursorShape: root.compactShell ? Qt.OpenHandCursor : Qt.PointingHandCursor
+                onPressed: function(mouse) {
+                    if (root.compactShell && mouse.button === Qt.LeftButton)
+                        root.startDragWindowRequested()
+                }
+                onClicked: {
+                    if (root.videoInHome)
+                        root.togglePlayPauseSignal()
+                }
+                onDoubleClicked: root.toggleFullscreenRequested()
+            }
+
+            // Top-left NOW PLAYING micro-pill
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.margins: 10
+                implicitWidth: Math.min(tvBadgeRow.implicitWidth + 16, parent.width - 64)
+                implicitHeight: 26
+                radius: 13
+                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.76)
+                border.width: 1
+                border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
+                opacity: (root.compactShell ? (tvHover.hovered ? 1.0 : 0.0) : (tvHover.hovered ? 1.0 : 0.86))
+                visible: opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
+
+                RowLayout {
+                    id: tvBadgeRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+
+                    Rectangle {
+                        implicitWidth: 7
+                        implicitHeight: 7
+                        radius: 4
+                        color: backend.currentLive ? theme.liveColor : theme.accent
+
+                        SequentialAnimation on opacity {
+                            running: (root.videoInHome || root.compactShell) && root.isPlaying
+                            loops: Animation.Infinite
+                            NumberAnimation { from: 1.0; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: 0.35; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
+                              ? (backend.currentTitle + " · " + backend.currentSmartTrackTitle)
+                              : (backend.currentTitle.length > 0 ? backend.currentTitle : qsTr("Now Playing"))
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: theme.foreground
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+
+            // Bottom inline player control bar (VoD scrub bar + Play/Pause, Skip, Mute, Cast, Minimize/Expand UI, Fullscreen)
+            ColumnLayout {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 10
+                spacing: 6
+                opacity: root.compactShell ? (tvHover.hovered ? 1.0 : 0.0) : (tvHover.hovered ? 1.0 : 0.84)
+                visible: opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
+
+                // Compact VoD timeline scrubber right inside the floating player!
+                RowLayout {
+                    visible: tvHover.hovered && backend.mediaSeekable && backend.mediaDurationMs > 0 && !backend.currentLive
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Text {
+                        text: root.formatClock(backend.mediaPositionMs)
+                        font.family: Tokens.monoFamily
+                        font.pixelSize: 10
+                        color: theme.foreground
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: 16
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            height: 4
+                            radius: 2
+                            color: Qt.rgba(1, 1, 1, 0.28)
+
+                            Rectangle {
+                                width: backend.mediaDurationMs > 0
+                                       ? parent.width * Math.max(0, Math.min(1, backend.mediaPositionMs / backend.mediaDurationMs))
+                                       : 0
+                                height: parent.height
+                                radius: 2
+                                color: theme.accent
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                if (backend.mediaDurationMs > 0)
+                                    root.seekToMsSignal((mouse.x / width) * backend.mediaDurationMs)
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.formatClock(backend.mediaDurationMs)
+                        font.family: Tokens.monoFamily
+                        font.pixelSize: 10
+                        color: theme.secondaryText
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    // Left transport controls pill
+                    Rectangle {
+                        implicitWidth: tvLeftRow.implicitWidth + 8
+                        implicitHeight: 34
+                        radius: 17
+                        color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.78)
+                        border.width: 1
+                        border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
+
+                        RowLayout {
+                            id: tvLeftRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            IconButton {
+                                iconName: root.isPlaying ? "pause" : "play"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                tooltip: root.isPlaying ? qsTr("Pause (Space)") : qsTr("Play (Space)")
+                                onClicked: root.togglePlayPauseSignal()
+                            }
+
+                            IconButton {
+                                visible: backend.currentIsSmart
+                                iconName: "skip-forward"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                tooltip: qsTr("Next track (Shift+N)")
+                                onClicked: backend.skipSmartTrack()
+                            }
+
+                            IconButton {
+                                iconName: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                tooltip: backend.muted ? qsTr("Unmute (M)") : qsTr("Mute (M)")
+                                onClicked: backend.muted = !backend.muted
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    // Right shell controls pill: Cast + Minimize/Expand Shell (desktop-anchored!) + Fullscreen
+                    Rectangle {
+                        implicitWidth: tvRightRow.implicitWidth + 8
+                        implicitHeight: 34
+                        radius: 17
+                        color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.78)
+                        border.width: 1
+                        border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
+
+                        RowLayout {
+                            id: tvRightRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            IconButton {
+                                visible: root.compactShell
+                                iconName: "cast"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                active: castManager.casting
+                                tooltip: qsTr("Cast to TV or screen (C)")
+                                onClicked: root.openCastRequested()
+                            }
+
+                            IconButton {
+                                objectName: "playerCompactToggleBtn"
+                                iconName: root.compactShell ? "eye" : "minimize"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                prominent: root.compactShell
+                                tooltip: root.compactShell
+                                         ? qsTr("Expand app shell around player (X)")
+                                         : qsTr("Minimize UI to floating player (X)")
+                                onClicked: root.toggleCompactShellRequested()
+                            }
+
+                            IconButton {
+                                objectName: "playerFullscreenBtn"
+                                iconName: "fullscreen"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                tooltip: qsTr("Toggle fullscreen (F)")
+                                onClicked: root.toggleFullscreenRequested()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fullscreen cinema click / double-click + scroll-wheel volume surfing surface.
     MouseArea {
         anchors.fill: parent
-        enabled: backend.playbackRequested
+        z: 3
+        enabled: backend.playbackRequested && !root.showHomeScene && !root.compactShell
         acceptedButtons: Qt.LeftButton
         onClicked: root.stageClicked()
         onDoubleClicked: root.stageDoubleClicked()
@@ -290,42 +724,49 @@ Item {
         }
     }
 
-    // TV-First Minimal Floating Landing Canvas (adapts smoothly to vertical splits,
-    // square quarter-tiles, mobile portraits, desktop monitors, and 4K TVs).
+    // Layer 3: Single Unified Home Canvas.
+    // - Idle (no video): Editorial Hero + actions + archive cards over the full-screen Astronaut.
+    // - Playing: Sleek Bottom Home Dock anchored below the floating Lunar Cinema Player so
+    //   the full-screen Astronaut, AI Flag, and floating player own the upper canvas!
     Flickable {
         id: heroOverlay
         anchors.fill: parent
-        opacity: (!backend.playbackRequested && !root.miniMode) ? 1.0 : 0.0
+        z: 5
+        opacity: root.showHomeScene ? 1.0 : 0.0
         visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutCubic } }
-        readonly property bool portraitLike: height > width * 1.08 || width < 560
-        readonly property bool tightTile: height < 460
+        Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
         readonly property int safeMargin: width < 520 ? 18 : 28
         contentWidth: heroOverlay.width
-        contentHeight: Math.max(heroOverlay.height, heroCol.implicitHeight + safeMargin * 2 + 56)
+        contentHeight: root.videoInHome
+                       ? heroOverlay.height
+                       : Math.max(heroOverlay.height, heroCol.implicitHeight + safeMargin * 2 + 56)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        interactive: contentHeight > height + 2
+        interactive: !root.videoInHome && contentHeight > height + 2
 
         ColumnLayout {
             id: heroCol
             x: (heroOverlay.width - width) / 2
-            y: heroOverlay.tightTile
-               ? 72
-               : Math.max(74, heroOverlay.height - implicitHeight - (heroOverlay.portraitLike ? 28 : 42))
+            y: {
+                if (root.videoInHome)
+                    return Math.max(root.tvY + root.tvH + 14, heroOverlay.height - implicitHeight - (root.tightTile ? 14 : 24))
+                return root.tightTile
+                       ? 72
+                       : Math.max(74, heroOverlay.height - implicitHeight - (root.portraitLike ? 28 : 42))
+            }
             width: Math.min(Tokens.px(940), Math.max(260, heroOverlay.width - heroOverlay.safeMargin * 2))
-            spacing: heroOverlay.tightTile ? Tokens.spaceMd : Tokens.spaceLg
+            spacing: root.videoInHome ? (root.tightTile ? 8 : 12) : (root.tightTile ? Tokens.spaceMd : Tokens.spaceLg)
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Minimal floating TV brand & live status eyebrow (no heavy boxed chrome)
+            // Minimal floating TV brand & live status eyebrow
             Flow {
                 Layout.fillWidth: true
                 spacing: Tokens.spaceSm
 
                 Item {
-                    implicitWidth: Tokens.px(96)
-                    implicitHeight: Tokens.px(25)
+                    implicitWidth: Tokens.px(root.videoInHome ? 76 : 96)
+                    implicitHeight: Tokens.px(root.videoInHome ? 20 : 25)
 
                     Image {
                         id: aimvcMarkImg
@@ -346,40 +787,51 @@ Item {
                 }
 
                 PillBadge {
-                    text: backend.liveOnAir ? qsTr("NOW STREAMING") : qsTr("READY")
-                    variant: "live"
-                    pulsing: backend.liveOnAir
+                    text: root.videoInHome
+                          ? (backend.currentLive ? qsTr("NOW PLAYING · LIVE") : qsTr("NOW PLAYING"))
+                          : (backend.liveOnAir ? qsTr("NOW STREAMING") : qsTr("READY"))
+                    variant: (root.videoInHome ? backend.currentLive : backend.liveOnAir) ? "live" : "accent"
+                    pulsing: root.videoInHome ? root.isPlaying : backend.liveOnAir
                 }
 
                 PillBadge {
-                    visible: heroCol.width >= 380
+                    visible: !root.videoInHome && heroCol.width >= 380
                     text: "24/7 LIVE"
                     variant: "mono"
                 }
 
                 PillBadge {
-                    visible: backend.smartChannelCount > 0 && heroCol.width >= 420
+                    visible: root.videoInHome && backend.currentTitle.length > 0 && heroCol.width >= 420
+                    maxWidth: 280
+                    text: backend.currentTitle
+                    variant: "mono"
+                }
+
+                PillBadge {
+                    visible: backend.smartChannelCount > 0 && heroCol.width >= 520
                     text: qsTr("%Ln archives", "", backend.smartChannelCount)
                     variant: "mono"
                 }
 
                 PillBadge {
-                    visible: backend.mvcOrigin.length > 0
+                    visible: !root.videoInHome && backend.mvcOrigin.length > 0
                     text: "DEV ORIGIN"
                     variant: "mono"
                 }
             }
 
-            // Frameless editorial TV headline floating directly over the fractal swirl
+            // Editorial TV headline — shown when idle; gives center stage to the floating
+            // Lunar Cinema Player over the full-screen Astronaut once playback begins.
             ColumnLayout {
+                visible: !root.videoInHome
                 Layout.fillWidth: true
-                spacing: heroOverlay.tightTile ? 6 : 10
+                spacing: root.tightTile ? 6 : 10
 
                 Text {
                     Layout.fillWidth: true
                     text: "AI MUSIC\nVIDEO CHANNEL"
                     font.family: Tokens.sansFamily
-                    font.pixelSize: Math.round(Math.max(28, Math.min(62, heroCol.width * (heroOverlay.portraitLike ? 0.095 : 0.066))) * Math.min(1.22, Tokens.uiScale))
+                    font.pixelSize: Math.round(Math.max(28, Math.min(62, heroCol.width * (root.portraitLike ? 0.095 : 0.066))) * Math.min(1.22, Tokens.uiScale))
                     font.weight: Font.ExtraBold
                     font.letterSpacing: -1.4
                     lineHeight: 0.92
@@ -393,7 +845,7 @@ Item {
                               ? (qsTr("ON AIR · ") + backend.liveShowTitle)
                               : qsTr("24/7 independent AI music videos, curated live around the clock.")
                     font.family: Tokens.sansFamily
-                    font.pixelSize: heroOverlay.tightTile ? Tokens.fontBody : Tokens.fontSubtitle
+                    font.pixelSize: root.tightTile ? Tokens.fontBody : Tokens.fontSubtitle
                     font.weight: backend.liveShowTitle.length > 0 ? Font.Medium : Font.Light
                     color: theme.foreground
                     wrapMode: Text.Wrap
@@ -415,7 +867,6 @@ Item {
                     elide: Text.ElideRight
                 }
 
-                // Subtle 2px live broadcast progress hairline
                 Rectangle {
                     visible: backend.liveProgress > 0.01
                     Layout.fillWidth: true
@@ -441,19 +892,39 @@ Item {
 
                 ActionButton {
                     objectName: "heroWatchButton"
+                    visible: !root.videoInHome
                     variant: "primary"
                     iconName: "play"
                     text: qsTr("Watch Live")
-                    shortcutHint: heroOverlay.portraitLike ? "" : "Enter"
+                    shortcutHint: root.portraitLike ? "" : "Enter"
                     enabled: backend.totalChannelCount > 0
                     onClicked: root.watchFirstRequested()
+                }
+
+                ActionButton {
+                    objectName: "homeMinimizeUiBtn"
+                    visible: root.videoInHome
+                    variant: "primary"
+                    iconName: "minimize"
+                    text: qsTr("Minimize UI")
+                    shortcutHint: root.portraitLike ? "" : "X"
+                    onClicked: root.toggleCompactShellRequested()
+                }
+
+                ActionButton {
+                    visible: root.videoInHome
+                    variant: "subtle"
+                    iconName: "fullscreen"
+                    text: qsTr("Fullscreen")
+                    shortcutHint: root.portraitLike ? "" : "F"
+                    onClicked: root.toggleFullscreenRequested()
                 }
 
                 ActionButton {
                     variant: "subtle"
                     iconName: "guide"
                     text: qsTr("Channels")
-                    shortcutHint: heroOverlay.portraitLike ? "" : "G"
+                    shortcutHint: root.portraitLike ? "" : "G"
                     onClicked: root.openGuideRequested()
                 }
 
@@ -461,7 +932,7 @@ Item {
                     variant: "subtle"
                     iconName: "bot"
                     text: qsTr("Ask Bezz")
-                    shortcutHint: heroOverlay.portraitLike ? "" : "J"
+                    shortcutHint: root.portraitLike ? "" : "J"
                     onClicked: root.openBezzRequested()
                 }
 
@@ -469,17 +940,28 @@ Item {
                     variant: "subtle"
                     iconName: "cast"
                     text: qsTr("Cast")
-                    shortcutHint: heroOverlay.portraitLike ? "" : "C"
+                    shortcutHint: root.portraitLike ? "" : "C"
                     onClicked: root.openCastRequested()
+                }
+
+                IconButton {
+                    objectName: "homeStopPlaybackBtn"
+                    visible: root.videoInHome
+                    iconName: "close"
+                    iconSize: 14
+                    buttonSize: 38
+                    circular: true
+                    tooltip: qsTr("Stop background playback")
+                    onClicked: backend.stopPlayback()
                 }
             }
 
             // Bottom contextual floating channel & archive strip
             ColumnLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: heroOverlay.tightTile ? 0 : Tokens.spaceXs
+                Layout.topMargin: root.tightTile ? 0 : Tokens.spaceXs
                 spacing: Tokens.spaceSm
-                visible: backend.totalChannelCount > 1
+                visible: backend.totalChannelCount > 1 && !(root.videoInHome && root.tightTile)
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -512,18 +994,19 @@ Item {
                     rowSpacing: Tokens.spaceSm
 
                     Repeater {
-                        model: Math.min(3, backend.totalChannelCount)
+                        model: Math.min(root.videoInHome && root.portraitLike ? 2 : 3, backend.totalChannelCount)
 
                         Rectangle {
                             required property int index
                             readonly property var ch: backend.channels[index]
+                            readonly property bool isActiveCh: root.videoInHome && ch.id === backend.currentChannelId
 
                             Layout.fillWidth: true
-                            implicitHeight: Tokens.px(74)
+                            implicitHeight: Tokens.px(root.videoInHome ? 64 : 74)
                             radius: theme.controlRadius > 0 ? theme.controlRadius : 10
                             color: cardMouse.containsMouse ? theme.surfaceRaised : theme.glassFill
-                            border.width: 1
-                            border.color: cardMouse.containsMouse ? theme.accentGlow : theme.hairline
+                            border.width: isActiveCh ? 1.5 : 1
+                            border.color: (cardMouse.containsMouse || isActiveCh) ? theme.accentGlow : theme.hairline
                             scale: cardMouse.pressed ? 0.98 : (cardMouse.containsMouse ? 1.012 : 1.0)
 
                             Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
@@ -548,16 +1031,16 @@ Item {
                                 spacing: Tokens.spaceSm
 
                                 Rectangle {
-                                    implicitWidth: Tokens.px(36)
-                                    implicitHeight: Tokens.px(36)
+                                    implicitWidth: Tokens.px(34)
+                                    implicitHeight: Tokens.px(34)
                                     radius: theme.controlRadius > 0 ? theme.controlRadius : 8
-                                    color: ch.live ? theme.accentSoft : theme.surface2
+                                    color: (ch.live || isActiveCh) ? theme.accentSoft : theme.surface2
 
                                     Icon {
                                         anchors.centerIn: parent
                                         name: ch.live ? "radio" : (ch.kind === "smart" ? "layers" : "film")
                                         size: Tokens.px(16)
-                                        color: ch.live ? theme.accent : theme.secondaryText
+                                        color: (ch.live || isActiveCh) ? theme.accent : theme.secondaryText
                                     }
                                 }
 
@@ -594,10 +1077,11 @@ Item {
 
     // Loading / mid-stream buffering glass pill overlay
     GlassPanel {
-        anchors.centerIn: parent
+        anchors.centerIn: root.videoInHome ? videoFrame : parent
+        z: 10
         visible: (backend.loading || root.isBuffering) && backend.errorText.length === 0
-        implicitWidth: Math.min(loadingRow.implicitWidth + 44, parent.width - 32)
-        implicitHeight: Tokens.px(54)
+        implicitWidth: Math.min(loadingRow.implicitWidth + 44, (root.videoInHome ? videoFrame.width : parent.width) - 24)
+        implicitHeight: Tokens.px(root.videoInHome ? 44 : 54)
         fillColor: theme.glassFillStrong
         borderColor: theme.glassBorder
         cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
@@ -622,7 +1106,7 @@ Item {
             }
 
             Text {
-                Layout.maximumWidth: Math.max(120, root.width - 110)
+                Layout.maximumWidth: Math.max(100, (root.videoInHome ? videoFrame.width : root.width) - 96)
                 text: {
                     if (backend.loading)
                         return backend.statusText.length > 0 ? backend.statusText : qsTr("Connecting to channel...")
@@ -630,7 +1114,7 @@ Item {
                     return pct > 0 && pct < 100 ? qsTr("Buffering %1%...").arg(pct) : qsTr("Buffering stream...")
                 }
                 font.family: Tokens.sansFamily
-                font.pixelSize: Tokens.fontSubtitle
+                font.pixelSize: root.videoInHome ? Tokens.fontBody : Tokens.fontSubtitle
                 font.weight: Font.Medium
                 color: theme.foreground
                 elide: Text.ElideRight
@@ -638,12 +1122,13 @@ Item {
         }
     }
 
-    // Playback / session error overlay
+    // Playback / session error overlay (cleanly centered inside the floating player!)
     GlassPanel {
-        anchors.centerIn: parent
+        anchors.centerIn: root.videoInHome ? videoFrame : parent
+        z: 11
         visible: backend.errorText.length > 0
-        width: Math.min(Tokens.px(460), parent.width - 40)
-        implicitHeight: errCol.implicitHeight + 48
+        width: Math.min(Tokens.px(420), (root.videoInHome ? videoFrame.width : parent.width) - 24)
+        implicitHeight: errCol.implicitHeight + 36
         fillColor: theme.glassFillStrong
         borderColor: Qt.rgba(theme.liveColor.r, theme.liveColor.g, theme.liveColor.b, 0.55)
         cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
@@ -651,20 +1136,20 @@ Item {
         ColumnLayout {
             id: errCol
             anchors.fill: parent
-            anchors.margins: Tokens.spaceXl
-            spacing: Tokens.spaceMd
+            anchors.margins: Tokens.spaceLg
+            spacing: Tokens.spaceSm
 
             RowLayout {
                 spacing: Tokens.spaceSm
                 Icon {
                     name: "alert"
-                    size: 20
+                    size: 18
                     color: theme.liveColor
                 }
                 Text {
                     text: qsTr("Stream unavailable")
                     font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontTitle
+                    font.pixelSize: Tokens.fontSubtitle
                     font.weight: Font.DemiBold
                     color: theme.foreground
                 }
@@ -674,7 +1159,7 @@ Item {
                 Layout.fillWidth: true
                 text: backend.errorText
                 font.family: Tokens.sansFamily
-                font.pixelSize: Tokens.fontBody
+                font.pixelSize: Tokens.fontBodySmall
                 color: theme.secondaryText
                 wrapMode: Text.Wrap
             }

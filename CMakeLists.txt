@@ -35,6 +35,8 @@ add_library(omarchy_platform STATIC
   src/platform/idle_inhibitor.cpp
   src/platform/single_instance.h
   src/platform/single_instance.cpp
+  src/platform/desktop_window_controller.h
+  src/platform/desktop_window_controller.cpp
 )
 target_include_directories(omarchy_platform PUBLIC src)
 target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Quick Qt6::Network Qt6::DBus OpenSSL::Crypto)

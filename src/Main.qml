@@ -9,16 +9,18 @@ Basic.ApplicationWindow {
     id: win
     width: 1180
     height: 700
-    minimumWidth: miniMode ? 360 : 440
-    minimumHeight: miniMode ? 202 : 340
+    minimumWidth: compactShell ? 260 : 440
+    minimumHeight: compactShell ? 146 : 340
     visible: true
     title: backend.currentTitle.length > 0
            ? (backend.currentTitle + " — AI Music Video Channel")
            : "AI Music Video Channel"
     color: theme.canvas
-    flags: miniMode ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint) : Qt.Window
+    flags: Qt.Window
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool compactShell: desktopWin.compactShell
+    readonly property bool isFullscreen: win.visibility === Window.FullScreen
     readonly property bool singleDrawerMode: width < 900
     readonly property real responsiveScale: Math.max(0.84, Math.min(1.30, Math.min(width / 1180.0, height / 700.0)))
 
@@ -63,7 +65,9 @@ Basic.ApplicationWindow {
     readonly property bool shouldShowHud: {
         if (modalOpen)
             return false
-        if (!backend.playbackRequested)
+        if (!backend.playbackRequested || compactShell)
+            return false
+        if (backend.homeMode && !isFullscreen)
             return false
         if (zenMode)
             return false
@@ -77,14 +81,41 @@ Basic.ApplicationWindow {
         drawerOpen = false
         bezzOpen = false
         statsOpen = false
-        if (miniMode)
-            toggleMiniMode()
+        if (win.visibility === Window.FullScreen)
+            win.showNormal()
+        if (desktopWin.compactShell)
+            toggleCompactShell()
         backend.returnHome()
+    }
+
+    function toggleCompactShell() {
+        if (!backend.playbackRequested)
+            return
+        if (win.visibility === Window.FullScreen)
+            win.showNormal()
+        if (!desktopWin.compactShell) {
+            zenMode = false
+            drawerOpen = false
+            bezzOpen = false
+            statsOpen = false
+            backend.returnHome()
+            desktopWin.collapseToPlayer(win, stage.tvX, stage.tvY, stage.tvW, stage.tvH)
+        } else {
+            const expSz = desktopWin.contextualExpandedSize(win.width, win.height)
+            const tv = stage.computeTvRect(expSz.width, expSz.height)
+            backend.returnHome()
+            desktopWin.expandFromPlayer(win, tv.x, tv.y)
+        }
+        pokeHud()
     }
 
     function toggleZenMode() {
         if (!backend.playbackRequested)
             return
+        if (!isFullscreen && backend.homeMode) {
+            toggleCompactShell()
+            return
+        }
         zenMode = !zenMode
         if (zenMode) {
             drawerOpen = false
@@ -99,39 +130,24 @@ Basic.ApplicationWindow {
 
     function pokeHud() {
         hudActive = true
-        if (backend.playbackRequested && backend.autoHideHud)
+        if (backend.playbackRequested && (isFullscreen || !backend.homeMode) && backend.autoHideHud)
             hudHideTimer.restart()
     }
 
     function toggleFullscreen() {
-        if (miniMode)
-            toggleMiniMode()
-        if (win.visibility === Window.FullScreen)
+        if (win.visibility === Window.FullScreen) {
             win.showNormal()
-        else
+            zenMode = false
+        } else {
+            drawerOpen = false
+            bezzOpen = false
             win.showFullScreen()
+        }
         pokeHud()
     }
 
     function toggleMiniMode() {
-        if (win.visibility === Window.FullScreen)
-            win.showNormal()
-        if (!miniMode) {
-            savedWidth = win.width
-            savedHeight = win.height
-            drawerOpen = false
-            bezzOpen = false
-            statsOpen = false
-            miniMode = true
-            win.width = 420
-            win.height = 236
-            backend.showToast(qsTr("Mini player enabled (press P to restore)"))
-        } else {
-            miniMode = false
-            win.width = Math.max(680, savedWidth)
-            win.height = Math.max(440, savedHeight)
-        }
-        pokeHud()
+        toggleCompactShell()
     }
 
     function watchFirst() {
@@ -215,16 +231,16 @@ Basic.ApplicationWindow {
         id: hudHideTimer
         interval: 2800
         onTriggered: {
-            if (backend.playbackRequested && backend.autoHideHud && !win.drawerOpen && !win.modalOpen)
+            if (backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && backend.autoHideHud && !win.drawerOpen && !win.modalOpen)
                 win.hudActive = false
         }
     }
 
-    // Global pointer tracking for auto-hiding HUD + blank cursor during cinema playback.
+    // Global pointer tracking for auto-hiding HUD + blank cursor during fullscreen cinema playback.
     HoverHandler {
         id: windowHover
         onPointChanged: win.pokeHud()
-        cursorShape: (backend.playbackRequested && !win.shouldShowHud && !win.modalOpen)
+        cursorShape: (backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.shouldShowHud && !win.modalOpen)
                          ? Qt.BlankCursor : Qt.ArrowCursor
     }
 
@@ -235,7 +251,7 @@ Basic.ApplicationWindow {
             importPlaylistSheet.open()
         }
         function onCurrentChannelChanged() {
-            if (backend.playbackRequested && backend.currentTitle.length > 0 && !win.miniMode) {
+            if (backend.playbackRequested && win.isFullscreen && backend.currentTitle.length > 0 && !win.compactShell) {
                 win.zapOsdVisible = true
                 zapOsdTimer.restart()
             }
@@ -286,7 +302,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
     Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
     Shortcut { sequence: "H"; enabled: !win.typing && backend.playbackRequested; onActivated: win.returnHome() }
-    Shortcut { sequence: "X"; enabled: !win.typing && backend.playbackRequested; onActivated: win.toggleZenMode() }
+    Shortcut { sequence: "X"; enabled: !win.typing && backend.playbackRequested; onActivated: win.toggleCompactShell() }
     Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
     Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.pokeHud() } }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
@@ -348,21 +364,25 @@ Basic.ApplicationWindow {
                 win.drawerOpen = false
             else if (win.zenMode)
                 win.toggleZenMode()
-            else if (win.miniMode)
-                win.toggleMiniMode()
             else if (win.visibility === Window.FullScreen)
                 win.showNormal()
+            else if (win.compactShell)
+                win.toggleCompactShell()
         }
     }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
-    // 1. Full-bleed cinema playback stage & idle landing hero.
+    // 1. Unified Home cinema stage & desktop-anchored floating player.
     CinemaStage {
         id: stage
         anchors.fill: parent
         rightToLeft: win.rightToLeft
-        miniMode: win.miniMode
+        compactShell: win.compactShell
+        fullscreenMode: win.isFullscreen
         onWatchFirstRequested: win.watchFirst()
+        onToggleCompactShellRequested: win.toggleCompactShell()
+        onToggleFullscreenRequested: win.toggleFullscreen()
+        onStartDragWindowRequested: win.startSystemMove()
         onOpenGuideRequested: { win.drawerOpen = true; win.pokeHud() }
         onOpenBezzRequested: { win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
         onOpenCastRequested: castSheet.open()
@@ -607,7 +627,7 @@ Basic.ApplicationWindow {
         implicitWidth: zenRow.implicitWidth + 14
         implicitHeight: 38
         cornerRadius: 19
-        opacity: (win.zenMode && backend.playbackRequested && !win.modalOpen && (win.hudActive || zenPillHover.hovered))
+        opacity: (win.zenMode && backend.playbackRequested && !backend.homeMode && !win.modalOpen && (win.hudActive || zenPillHover.hovered))
                  ? (zenPillHover.hovered ? 1.0 : 0.62) : 0.0
         visible: opacity > 0.01
         z: 22
@@ -632,6 +652,15 @@ Basic.ApplicationWindow {
             }
 
             IconButton {
+                iconName: "home"
+                iconSize: 14
+                buttonSize: 30
+                circular: true
+                tooltip: qsTr("Back to Home — keep playing (H)")
+                onClicked: win.returnHome()
+            }
+
+            IconButton {
                 iconName: "cast"
                 iconSize: 14
                 buttonSize: 30
@@ -652,9 +681,9 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 3. Minimal touch & mouse friendly top-right floating glass action pill on landing canvas.
+    // 3. Minimal touch & mouse friendly top-right floating glass action pill on Home canvas.
     GlassPanel {
-        visible: !backend.playbackRequested && !win.miniMode && !win.drawerOpen && !win.bezzOpen
+        visible: stage.showHomeScene && !win.drawerOpen && !win.bezzOpen
         anchors.top: parent.top
         anchors.right: win.rightToLeft ? undefined : parent.right
         anchors.left: win.rightToLeft ? parent.left : undefined
@@ -662,12 +691,23 @@ Basic.ApplicationWindow {
         implicitWidth: idleActions.implicitWidth + 14
         implicitHeight: 46
         cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 23) : 23
+        z: 15
 
         RowLayout {
             id: idleActions
             anchors.centerIn: parent
             spacing: 4
 
+            IconButton {
+                objectName: "homeTopMinimizeUiBtn"
+                visible: backend.playbackRequested
+                iconName: "minimize"
+                iconSize: 16
+                buttonSize: 38
+                circular: true
+                tooltip: qsTr("Minimize UI to floating player (X)")
+                onClicked: win.toggleCompactShell()
+            }
             IconButton {
                 iconName: "search"
                 iconSize: 16

@@ -573,7 +573,7 @@ def main() -> int:
             st = mcp_call_tool(port, token, "bezz_get_state")
             if not st.get("ok"):
                 raise RuntimeError(f"bezz_get_state failed: {st}")
-            for key in ("drivingMode", "wheelHeld", "playbackRequested", "playing", "videoResolution", "connectors"):
+            for key in ("drivingMode", "wheelHeld", "playbackRequested", "homeMode", "playing", "videoResolution", "connectors"):
                 if key not in st:
                     raise RuntimeError(f"bezz_get_state missing telemetry key '{key}'")
             chs = mcp_call_tool(port, token, "bezz_list_channels")
@@ -661,9 +661,16 @@ def main() -> int:
                     raise RuntimeError(f"bezz_playback_control(home) failed: {home}")
                 time.sleep(0.3)
                 after = mcp_call_tool(port, token, "bezz_get_state")
-                if after.get("playbackRequested"):
-                    raise RuntimeError("home action did not clear playbackRequested")
-                return f"decoded {res_str} ({last_st.get('videoCodec', '')}), controls & home verified"
+                if not after.get("homeMode") or not after.get("playbackRequested"):
+                    raise RuntimeError(f"home action should keep playback alive on Home Lunar TV: {after}")
+                stopped = mcp_call_tool(port, token, "bezz_playback_control", {"action": "stop"})
+                if not stopped.get("ok"):
+                    raise RuntimeError(f"bezz_playback_control(stop) failed: {stopped}")
+                time.sleep(0.2)
+                after_stop = mcp_call_tool(port, token, "bezz_get_state")
+                if after_stop.get("playbackRequested"):
+                    raise RuntimeError("stop action did not clear playbackRequested")
+                return f"decoded {res_str} ({last_st.get('videoCodec', '')}), controls, Home background TV & stop verified"
 
             qa.check("Tune + live decode + playback controls + home", s5_tune_decode_and_controls)
 
@@ -722,7 +729,7 @@ def main() -> int:
                 raise RuntimeError(f"Relay OPTIONS CORS failed: status={st_opt} hdrs={opt_hdrs}")
         finally:
             stopped = mcp_call_tool(port, token, "bezz_stop_cast")
-            mcp_call_tool(port, token, "bezz_playback_control", {"action": "home"})
+            mcp_call_tool(port, token, "bezz_playback_control", {"action": "stop"})
         if not stopped.get("ok") or stopped.get("relayActive"):
             raise RuntimeError(f"bezz_stop_cast did not tear down relay: {stopped}")
         return f"lanIp={targets.get('lanIp')} devs={len(targets.get('devices', []))} relay 403/200/OPTIONS-204 + teardown ok"

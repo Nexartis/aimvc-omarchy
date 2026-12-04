@@ -21,6 +21,7 @@
 #include "backend.h"
 #include "cast/cast_manager.h"
 #include "platform/app_identity.h"
+#include "platform/desktop_window_controller.h"
 #include "platform/fractal_backdrop.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
@@ -160,6 +161,7 @@ int main(int argc, char *argv[]) {
     AppIdentity identity;
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
     MprisService mpris(identity);
+    DesktopWindowController desktopWin;
 
     if (!lookMode)
         mpris.registerOnSessionBus();
@@ -218,6 +220,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("bezz", &bezz);
     engine.rootContext()->setContextProperty("castManager", &castManager);
+    engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

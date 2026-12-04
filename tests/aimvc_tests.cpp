@@ -31,6 +31,7 @@
 #include "cast/cast_relay_server.h"
 #include "cast/qr_matrix.h"
 #include "connectors/content_connector.h"
+#include "platform/desktop_window_controller.h"
 #include "playlist_codec.h"
 #include "playlist_items_model.h"
 #include "platform/fs_util.h"
@@ -769,6 +770,23 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         bezz.setCastManager(&castManager);
+        DesktopWindowController desktopWin;
+
+        // Verify pure desktop-anchored shell expansion geometry math (center, dragged, resized, edge-clamped).
+        {
+            const QRect mon(0, 32, 1512, 950);
+            const QSize ctxSz = DesktopWindowController::computeContextualShellSize(QSize(960, 720), QSize(420, 236), mon);
+            QCOMPARE(ctxSz, QSize(960, 720));
+            // Dragged player at (500, 420) with local TV offset (140, 260) -> expanded window anchors at (360, 160)!
+            const QRect exp = DesktopWindowController::computeExpandedWindowRect(QRect(500, 420, 420, 236), ctxSz, QPoint(140, 260), mon);
+            QCOMPARE(exp, QRect(360, 160, 960, 720));
+            // Dragged to top-left corner -> clamps cleanly inside monitor work area (never off-screen!).
+            const QRect clamped = DesktopWindowController::computeExpandedWindowRect(QRect(20, 40, 420, 236), ctxSz, QPoint(140, 260), mon);
+            QVERIFY(clamped.x() >= mon.x());
+            QVERIFY(clamped.y() >= mon.y());
+            QVERIFY(clamped.right() <= mon.right());
+            QVERIFY(clamped.bottom() <= mon.bottom());
+        }
         bezz.sendMessage("What's live right now on AIMVC?");
         QVERIFY(bezz.chatEntries().size() >= 3);
         const QVariantMap reply = bezz.chatEntries().last().toMap();
@@ -1304,6 +1322,23 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         bezz.setCastManager(&castManager);
+        DesktopWindowController desktopWin;
+
+        // Verify pure desktop-anchored shell expansion geometry math (center, dragged, resized, edge-clamped).
+        {
+            const QRect mon(0, 32, 1512, 950);
+            const QSize ctxSz = DesktopWindowController::computeContextualShellSize(QSize(960, 720), QSize(420, 236), mon);
+            QCOMPARE(ctxSz, QSize(960, 720));
+            // Dragged player at (500, 420) with local TV offset (140, 260) -> expanded window anchors at (360, 160)!
+            const QRect exp = DesktopWindowController::computeExpandedWindowRect(QRect(500, 420, 420, 236), ctxSz, QPoint(140, 260), mon);
+            QCOMPARE(exp, QRect(360, 160, 960, 720));
+            // Dragged to top-left corner -> clamps cleanly inside monitor work area (never off-screen!).
+            const QRect clamped = DesktopWindowController::computeExpandedWindowRect(QRect(20, 40, 420, 236), ctxSz, QPoint(140, 260), mon);
+            QVERIFY(clamped.x() >= mon.x());
+            QVERIFY(clamped.y() >= mon.y());
+            QVERIFY(clamped.right() <= mon.right());
+            QVERIFY(clamped.bottom() <= mon.bottom());
+        }
 
         QQmlApplicationEngine engine;
         engine.addImportPath(QStringLiteral("qrc:/"));
@@ -1317,6 +1352,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("bezz", &bezz);
         engine.rootContext()->setContextProperty("castManager", &castManager);
+        engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1483,17 +1519,33 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z);
         QTRY_VERIFY(backend.fillScreen());
 
-        // Tune a smart channel, enter Zen / Minimize-All-UI mode (X), exit with Esc, then return Home (H).
+        // Unified single-Home-page player: tuning a channel plays right inside the floating Home
+        // page player over the full-screen Astronaut! X collapses the outer shell to JUST the
+        // player at its exact desktop coordinates, and X/Esc expands the shell back around it.
         QVERIFY(backend.tuneChannelById(plId));
         QTRY_VERIFY(backend.playbackRequested());
-        QVERIFY(!window->property("zenMode").toBool());
+        QVERIFY(backend.homeMode());
+        QVERIFY(!desktopWin.compactShell());
+        auto *lunarTv = window->findChild<QQuickItem *>("lunarVideoFrame");
+        QVERIFY(lunarTv);
+        QTRY_VERIFY(lunarTv->width() < window->width());
+
+        // Press X -> collapses outer shell down to JUST the floating player!
         QTest::keyClick(window, Qt::Key_X);
-        QTRY_VERIFY(window->property("zenMode").toBool());
-        QVERIFY(!window->property("shouldShowHud").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!window->property("zenMode").toBool());
-        QTest::keyClick(window, Qt::Key_H);
+        QTRY_VERIFY(desktopWin.compactShell());
+        QTRY_COMPARE(qRound(lunarTv->width()), window->width());
+
+        // Press X again -> expands outer shell back around the floating player on Home!
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(!desktopWin.compactShell());
+        QVERIFY(backend.homeMode());
+        QVERIFY(backend.playbackRequested());
+        QTRY_VERIFY(lunarTv->width() < window->width());
+
+        // Explicit stopPlayback stops background video and returns to idle Home.
+        backend.stopPlayback();
         QTRY_VERIFY(!backend.playbackRequested());
+        QVERIFY(backend.homeMode());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

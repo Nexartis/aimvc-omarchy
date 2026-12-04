@@ -1251,6 +1251,8 @@ void Backend::playAdHocMediaItem(const MediaItem &item) {
     m_adHocTitle = item.title;
     m_adHocSubtitle = item.creator;
     m_playbackRequested = true;
+    // Unified single-Home-page experience: channels start right inside the Home page player
+    // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
     emit currentChannelChanged();
     emit smartTrackChanged();
@@ -1347,6 +1349,8 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     m_adHocTitle.clear();
     m_adHocSubtitle.clear();
     m_playbackRequested = true;
+    // Unified single-Home-page experience: channels start right inside the Home page player
+    // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
     m_videoResolution.clear();
     m_videoCodec.clear();
@@ -1596,24 +1600,14 @@ void Backend::reloadCurrent() {
     }
 }
 
-void Backend::stopPlayback() {
-    ++m_requestGen;
-    m_sessionRefreshTimer.stop();
-    m_loading = false;
-    m_playing = false;
-    m_mediaPositionMs = 0;
-    m_mediaDurationMs = 0;
-    m_mediaSeekable = false;
-    m_activeStreamUrl = QUrl();
-    m_statusText.clear();
-    m_errorText.clear();
-    emit playbackStateChanged();
-    emit timelineChanged();
-    emit statusChanged();
-    emit streamChanged();
+void Backend::setHomeMode(bool on) {
+    if (m_homeMode == on)
+        return;
+    m_homeMode = on;
+    emit homeModeChanged();
 }
 
-void Backend::returnHome() {
+void Backend::stopPlayback() {
     ++m_requestGen;
     m_sessionRefreshTimer.stop();
     m_playbackRequested = false;
@@ -1627,10 +1621,26 @@ void Backend::returnHome() {
     m_errorText.clear();
     m_smartRetryCount = 0;
     m_smartConsecutiveSkips = 0;
+    setHomeMode(true);
     emit playbackStateChanged();
     emit timelineChanged();
     emit statusChanged();
     emit streamChanged();
+}
+
+void Backend::returnHome() {
+    // Keep the active stream alive so the video docks seamlessly into the
+    // Lunar Cinema TV in front of the Astronaut on Home.
+    setHomeMode(true);
+}
+
+void Backend::resumePlayer() {
+    if (m_playbackRequested) {
+        setHomeMode(false);
+        return;
+    }
+    if (!m_channels.isEmpty())
+        tuneChannel(m_currentIndex >= 0 ? m_currentIndex : 0);
 }
 
 void Backend::reportPlaybackError(const QString &detail) {
@@ -1735,6 +1745,7 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
                 m_loading = false;
                 m_playbackRequested = false;
                 m_errorText.clear();
+                setHomeMode(true);
                 emit statusChanged();
                 emit streamChanged();
                 emit enrollmentRequired();
