@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OmarchyTV
+Comment=Live TV and HLS channel player for Omarchy
+Comment[da]=Live-tv og HLS-kanalafspiller til Omarchy
+Exec=omarchytv
+Icon=omarchytv
+Categories=AudioVideo;Video;TV;
+Terminal=false
+StartupWMClass=omarchytv
