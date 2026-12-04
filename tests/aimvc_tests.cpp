@@ -1821,16 +1821,17 @@ private slots:
         // 2. Bundled curated playlists seed on first launch and never overwrite user playlists.
         QCOMPARE(b.smartChannelCount(), 0);
         QVERIFY(b.seedDefaultSmartChannelsIfMissing());
-        QCOMPARE(b.smartChannelCount(), 8);
+        QCOMPARE(b.smartChannelCount(), 7);
+        QVERIFY(b.findSmartChannel("smart-sci-fi-classics-marathon") != nullptr);
         QVERIFY(b.findSmartChannel("smart-late-80s-industrial-goth-classics") != nullptr);
         QVERIFY(b.findSmartChannel("smart-best-of-dhh-unfiltered-interviews") != nullptr);
         // Second call is a no-op once seeded.
         QVERIFY(!b.seedDefaultSmartChannelsIfMissing());
         // Removing one default and calling restoreDefaultSmartChannels merges only the missing one back.
-        QVERIFY(b.deleteSmartChannel("smart-neon-80s-dancefloor"));
-        QCOMPARE(b.smartChannelCount(), 7);
+        QVERIFY(b.deleteSmartChannel("smart-sci-fi-classics-marathon"));
+        QCOMPARE(b.smartChannelCount(), 6);
         QCOMPARE(b.restoreDefaultSmartChannels(), 1);
-        QCOMPARE(b.smartChannelCount(), 8);
+        QCOMPARE(b.smartChannelCount(), 7);
 
         // 3. Per-theme defaultPlayback metadata: AIMVC Lunar -> mvc-live; Solunaria -> Bauhaus Bela Lugosi's Dead!
         QTemporaryDir userSkinsDir;

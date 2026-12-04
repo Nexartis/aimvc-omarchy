@@ -45,10 +45,16 @@ cmake --install build --prefix ~/.local
 4. **Keep i18n catalogs synchronized:** Every user-facing string must use `qsTr(...)` / `tr(...)` and appear in both `src/i18n/en.json` and `src/i18n/da.json` (`englishCatalogListsEveryString` and `catalogsMatchTheEnglishOne` enforce this automatically).
 5. **Preserve security invariants:** All secret/state writes (`device.key`, `enrollment.json`, `agent-os-token`, `runtime.json`) use `omarchy::fs::writeAtomicFile(..., true)`; all subprocess inputs pass `--`; ACP permission checks validate structured tool names rather than substring-matching arguments.
 
+## Pull Request & Review Process
+
+1. Fork the repository and branch from `master` (never push directly to protected branches).
+2. Keep PRs focused, include unit tests for any logic/security/protocol changes, and attach screenshots for UI or skin updates.
+3. Open a Pull Request using our PR template — CI automatically runs build, `./bin/test -V`, headless CLI/install checks, and `qmllint`, and `@tony-nexartis` is automatically assigned via `.github/CODEOWNERS` for review and approval before merge.
+
 ## Pull Request Checklist
 
 - [ ] `./bin/test -V` passes 100% with 0 compiler and 0 QML warnings
-- [ ] `./bin/qa-oaei` passes all 8 live surfaces (16/16 checks)
+- [ ] `./bin/qa-oaei` passes all 8 live surfaces
 - [ ] `qmllint` and `appstreamcli validate --no-net share/aimvc.metainfo.xml` report 0 warnings
 - [ ] Visual changes verified with `omarchy agent look app` (quarter-tile + desktop + `catppuccin-latte` light + RTL)
 - [ ] New strings added to `src/i18n/en.json` and `src/i18n/da.json`

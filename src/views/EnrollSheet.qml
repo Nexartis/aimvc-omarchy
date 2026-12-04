@@ -58,7 +58,7 @@ ModalSheet {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("100% optional — the rest of aimvc-omarchy never requires an account")
+                    text: qsTr("Optional — Bezz, playlists & open channels need no account")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold
@@ -69,7 +69,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Bezz AI curation, your playlists, YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, custom M3U streams, local videos, and LAN casting all work completely free with zero sign-in.")
+                text: qsTr("Bezz AI curation, your playlists, YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, custom M3U streams, local videos, and LAN casting all work right away with no sign-in.")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.secondaryText
@@ -127,7 +127,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("• New to OCME? One click creates your free Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — including an optional free 6-month Creator CubiCube® + .link domain.*")
+                text: qsTr("• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.secondaryText
@@ -179,7 +179,7 @@ ModalSheet {
 
             ActionButton {
                 variant: "subtle"
-                text: qsTr("Skip — Keep Using Free Channels & Bezz")
+                text: qsTr("Skip — Use Channels & Bezz Without Signing In")
                 onClicked: root.close()
             }
         }

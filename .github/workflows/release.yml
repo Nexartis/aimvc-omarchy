@@ -1,0 +1,126 @@
+name: Release Multi-Target Linux Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.4.0)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-arch-x86_64:
+    name: Build Arch / Omarchy Linux (x86_64)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Arch / Omarchy Qt 6 toolchain
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git base-devel cmake dbus openssl tar \
+            qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
+            qt6-svg qt6-wayland
+
+      - uses: actions/checkout@v4
+
+      - name: Build, test, and stage release bundle
+        run: |
+          useradd -m builder
+          chown -R builder .
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+          su builder -c 'bin/build'
+          su builder -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'
+          VER="${GITHUB_REF_NAME#v}"
+          [ -z "$VER" ] && VER="0.4.0"
+          STAGE="dist/aimvc-omarchy-${VER}-arch-x86_64"
+          DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
+          mkdir -p artifacts
+          tar -C dist -czf "artifacts/aimvc-omarchy-${VER}-arch-x86_64.tar.gz" "aimvc-omarchy-${VER}-arch-x86_64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aimvc-arch-x86_64
+          path: artifacts/*.tar.gz
+
+  build-linux-matrix:
+    name: Build Portable Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libssl-dev dbus-x11 \
+            qt6-base-dev qt6-declarative-dev qt6-multimedia-dev \
+            qt6-svg-dev qt6-wayland \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-dialogs qml6-module-qtquick-effects \
+            qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            qml6-module-qtmultimedia
+
+      - name: Build & run full test suite
+        run: |
+          ./bin/build
+          dbus-run-session -- ./bin/test -V
+
+      - name: Package release tarball
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          [ -z "$VER" ] && VER="0.4.0"
+          STAGE="dist/aimvc-omarchy-${VER}-linux-${{ matrix.arch }}"
+          DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
+          mkdir -p artifacts
+          tar -C dist -czf "artifacts/aimvc-omarchy-${VER}-linux-${{ matrix.arch }}.tar.gz" "aimvc-omarchy-${VER}-linux-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aimvc-linux-${{ matrix.arch }}
+          path: artifacts/*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [build-arch-x86_64, build-linux-matrix]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Copy installer, PKGBUILD & compute SHA256SUMS
+        run: |
+          cp scripts/install.sh release-assets/install.sh
+          cp packaging/PKGBUILD release-assets/PKGBUILD
+          cd release-assets
+          sha256sum *.tar.gz install.sh PKGBUILD > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --title "AI Music Video Channel (aimvc-omarchy) ${GITHUB_REF_NAME}" \
+            --generate-notes

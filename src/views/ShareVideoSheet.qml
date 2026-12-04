@@ -139,7 +139,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Already in OCME? Enter your email to link this machine once. New to OCME? One email click provisions your free Creator DID for direct-to-R2 video uploads and Split Sheets across musicvideoshow.ai and omarchyrocks.com. Watching open channels & Bezz never requires sign-in.")
+                text: qsTr("Already in OCME? Enter your email to link this machine once. New to OCME? One email click activates your OCME Creator DID for direct-to-R2 video uploads and Split Sheets across musicvideoshow.ai and omarchyrocks.com. Watching channels & using Bezz never require sign-in.")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.secondaryText
