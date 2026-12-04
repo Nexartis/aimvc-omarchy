@@ -1,7 +1,10 @@
-// omarchytv — Native Omarchy Linux live TV & Bezz AI curator showcase.
+// aimvc — The AI Music Video Channel (OmarchyTV Edition)
+// 24/7 AI Music Video Channel broadcast + Bezz personal VoD & open-stream archive.
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFont>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -23,24 +26,69 @@
 #include "platform/theme.h"
 #include "platform/translator.h"
 
+namespace {
+
+void registerBundledFonts() {
+    static const char *kFonts[] = {
+        ":/fonts/Poppins-Light.ttf",
+        ":/fonts/Poppins-Regular.ttf",
+        ":/fonts/Poppins-Medium.ttf",
+        ":/fonts/Poppins-SemiBold.ttf",
+        ":/fonts/Poppins-Bold.ttf",
+        ":/fonts/Poppins-ExtraBold.ttf",
+        ":/fonts/JetBrainsMono-Regular.ttf",
+        ":/fonts/JetBrainsMono-Medium.ttf",
+        ":/fonts/JetBrainsMono-Bold.ttf",
+    };
+    for (const char *path : kFonts)
+        QFontDatabase::addApplicationFont(QString::fromLatin1(path));
+}
+
+Theme::Palette aimvcObsidianPalette() {
+    Theme::Palette p;
+    p.light = false;
+    p.colors = {
+        {QStringLiteral("background"), QColor(QStringLiteral("#09090B"))},
+        {QStringLiteral("foreground"), QColor(QStringLiteral("#EDE7DF"))},
+        {QStringLiteral("accent"), QColor(QStringLiteral("#7C5FB8"))},
+        {QStringLiteral("selection"), QColor(QStringLiteral("#2D1E4A"))},
+        {QStringLiteral("muted"), QColor(QStringLiteral("#8A858E"))},
+        {QStringLiteral("red"), QColor(QStringLiteral("#EF4444"))},
+        {QStringLiteral("green"), QColor(QStringLiteral("#10B981"))},
+        {QStringLiteral("yellow"), QColor(QStringLiteral("#F59E0B"))},
+        {QStringLiteral("orange"), QColor(QStringLiteral("#F97316"))},
+        {QStringLiteral("blue"), QColor(QStringLiteral("#6366F1"))},
+        {QStringLiteral("magenta"), QColor(QStringLiteral("#624B9B"))},
+        {QStringLiteral("cyan"), QColor(QStringLiteral("#06B6D4"))},
+    };
+    return p;
+}
+
+} // namespace
+
 int main(int argc, char *argv[]) {
-    // Headless single-binary MCP stdio bridge (`agy mcp add omarchytv omarchytv --mcp-bridge`).
+    // Headless single-binary MCP stdio bridge (`agy mcp add omarchytv aimvc --mcp-bridge`).
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--mcp-bridge") == 0) {
             QCoreApplication bridgeApp(argc, argv);
-            bridgeApp.setApplicationName("omarchytv");
+            bridgeApp.setApplicationName("aimvc");
             return McpLoopbackServer::runStdioBridge();
         }
     }
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("omarchytv");
-    app.setApplicationVersion("0.3.0");
-    app.setDesktopFileName("omarchytv");
-    app.setWindowIcon(QIcon::fromTheme("omarchytv", QIcon(":/omarchytv.svg")));
+    app.setApplicationName("aimvc");
+    app.setApplicationDisplayName("AI Music Video Channel");
+    app.setApplicationVersion("0.4.0");
+    app.setDesktopFileName("aimvc");
+    app.setWindowIcon(QIcon::fromTheme("aimvc", QIcon(":/aimvc.svg")));
+
+    registerBundledFonts();
+    app.setFont(QFont(QStringLiteral("Poppins"), 10));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("OmarchyTV — Native live TV & Bezz AI channel curator"));
+    parser.setApplicationDescription(
+        QStringLiteral("AI Music Video Channel (OmarchyTV) — 24/7 live AI music videos & Bezz personal VoD archive"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption channelOpt({QStringLiteral("c"), QStringLiteral("channel")},
@@ -50,8 +98,9 @@ int main(int argc, char *argv[]) {
                                  QStringLiteral("Run stdio <-> loopback HTTP MCP bridge for Omarchy OS agents."));
     parser.addOption(channelOpt);
     parser.addOption(bridgeOpt);
-    parser.addPositionalArgument(QStringLiteral("uri"),
-                                 QStringLiteral("Optional omarchytv://playlist link or local .m3u8 / .omarchytv.json file."));
+    parser.addPositionalArgument(
+        QStringLiteral("uri"),
+        QStringLiteral("Optional aimvc:// or omarchytv:// playlist link or local .m3u8 / .omarchytv.json file."));
     parser.process(app);
 
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
@@ -79,6 +128,17 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+
+    // Default to AIMVC Studio Obsidian brand palette unless operator switched to
+    // "Follow Omarchy desktop theme" or look mode is auditing a light Omarchy theme.
+    const bool forceOmarchyTheme = qEnvironmentVariable("AIMVC_FOLLOW_OMARCHY_THEME") == QStringLiteral("1")
+                                   || (lookMode && theme.light());
+    theme.setBrandPalette(aimvcObsidianPalette(), backend.aimvcBrandTheme() && !forceOmarchyTheme);
+    QObject::connect(&backend, &Backend::settingsChanged, &theme, [&theme, &backend, forceOmarchyTheme] {
+        if (!forceOmarchyTheme)
+            theme.setBrandPaletteEnabled(backend.aimvcBrandTheme());
+    });
+
     BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
     AppIdentity identity;
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
@@ -134,10 +194,14 @@ int main(int argc, char *argv[]) {
         });
     }
 
+    backend.startBroadcastGuidePolling();
+
     if (!initialImport.isEmpty())
         backend.handleIpcCommand(QStringLiteral("import:") + initialImport);
     else if (!initialChannel.isEmpty())
         backend.handleIpcCommand(QStringLiteral("tune:") + initialChannel);
+    else if (!lookMode && backend.autoTuneOnLaunch() && backend.musicVideoChannelEnabled())
+        backend.tuneChannelById(QStringLiteral("mvc-live"));
 
     syncPlatform();
 

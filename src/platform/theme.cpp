@@ -162,7 +162,24 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
     return palette;
 }
 
+void Theme::setBrandPalette(const Palette &palette, bool enabled) {
+    m_brandPalette = palette;
+    m_brandPaletteEnabled = enabled;
+    emit changed();
+}
+
+void Theme::setBrandPaletteEnabled(bool enabled) {
+    if (m_brandPaletteEnabled == enabled)
+        return;
+    m_brandPaletteEnabled = enabled;
+    emit changed();
+}
+
 QColor Theme::color(const QString &key) const {
+    if (m_brandPaletteEnabled && !m_brandPalette.colors.isEmpty()) {
+        if (const auto it = m_brandPalette.colors.constFind(key); it != m_brandPalette.colors.constEnd())
+            return *it;
+    }
     if (const auto it = m_colors.constFind(key); it != m_colors.constEnd())
         return *it;
     return fallbackColors().value(key, fallbackColors().value("foreground"));
@@ -172,7 +189,8 @@ QVariantMap Theme::colors() const {
     QVariantMap colors;
     for (auto it = fallbackColors().begin(); it != fallbackColors().end(); ++it)
         colors.insert(it.key(), it.value());
-    for (auto it = m_colors.begin(); it != m_colors.end(); ++it)
+    const auto &active = (m_brandPaletteEnabled && !m_brandPalette.colors.isEmpty()) ? m_brandPalette.colors : m_colors;
+    for (auto it = active.begin(); it != active.end(); ++it)
         colors.insert(it.key(), it.value());
     return colors;
 }
@@ -182,57 +200,57 @@ QColor Theme::accentForeground() const {
 }
 
 QColor Theme::accentSoft() const {
-    return withAlpha(accent(), m_light ? 0.14 : 0.18);
+    return withAlpha(accent(), light() ? 0.14 : 0.18);
 }
 
 QColor Theme::accentGlow() const {
-    return withAlpha(accent(), m_light ? 0.24 : 0.34);
+    return withAlpha(accent(), light() ? 0.24 : 0.34);
 }
 
 QColor Theme::secondaryText() const {
-    return withAlpha(foreground(), m_light ? 0.72 : 0.74);
+    return withAlpha(foreground(), light() ? 0.72 : 0.74);
 }
 
 QColor Theme::mutedText() const {
-    return withAlpha(foreground(), m_light ? 0.50 : 0.48);
+    return withAlpha(foreground(), light() ? 0.50 : 0.48);
 }
 
 QColor Theme::canvas() const {
-    return m_light ? mix(background(), QColor("#000000"), 0.04) : mix(background(), QColor("#000000"), 0.42);
+    return light() ? mix(background(), QColor("#000000"), 0.04) : mix(background(), QColor("#000000"), 0.42);
 }
 
 QColor Theme::surface1() const {
-    return m_light ? mix(background(), QColor("#ffffff"), 0.45) : mix(background(), foreground(), 0.045);
+    return light() ? mix(background(), QColor("#ffffff"), 0.45) : mix(background(), foreground(), 0.045);
 }
 
 QColor Theme::surface2() const {
-    return m_light ? mix(background(), QColor("#000000"), 0.04) : mix(background(), foreground(), 0.085);
+    return light() ? mix(background(), QColor("#000000"), 0.04) : mix(background(), foreground(), 0.085);
 }
 
 QColor Theme::surfaceRaised() const {
-    return m_light ? mix(background(), QColor("#000000"), 0.08) : mix(background(), foreground(), 0.13);
+    return light() ? mix(background(), QColor("#000000"), 0.08) : mix(background(), foreground(), 0.13);
 }
 
 QColor Theme::glassFill() const {
-    const QColor base = m_light ? mix(background(), QColor("#ffffff"), 0.72) : surface1();
-    return withAlpha(base, m_light ? 0.86 : 0.78);
+    const QColor base = light() ? mix(background(), QColor("#ffffff"), 0.72) : surface1();
+    return withAlpha(base, light() ? 0.86 : 0.78);
 }
 
 QColor Theme::glassFillStrong() const {
-    const QColor base = m_light ? mix(background(), QColor("#ffffff"), 0.80) : surface1();
-    return withAlpha(base, m_light ? 0.94 : 0.90);
+    const QColor base = light() ? mix(background(), QColor("#ffffff"), 0.80) : surface1();
+    return withAlpha(base, light() ? 0.94 : 0.90);
 }
 
 QColor Theme::glassBorder() const {
-    return withAlpha(foreground(), m_light ? 0.10 : 0.14);
+    return withAlpha(foreground(), light() ? 0.10 : 0.14);
 }
 
 QColor Theme::hairline() const {
-    return withAlpha(foreground(), m_light ? 0.10 : 0.09);
+    return withAlpha(foreground(), light() ? 0.10 : 0.09);
 }
 
 QColor Theme::hairlineStrong() const {
-    return withAlpha(foreground(), m_light ? 0.22 : 0.22);
+    return withAlpha(foreground(), light() ? 0.22 : 0.22);
 }
 
 void Theme::reload() {

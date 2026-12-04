@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=AI Music Video Channel
+GenericName=OmarchyTV Broadcast & VoD Archive
+Comment=The AI Music Video Channel (OmarchyTV) — 24/7 live AI music videos & Bezz personal VoD archive
+Comment[da]=AI Music Video Channel (OmarchyTV) — 24/7 live AI-musikvideoer og Bezz personligt VoD-arkiv
+Exec=aimvc %u
+Icon=aimvc
+Categories=AudioVideo;Video;TV;
+MimeType=x-scheme-handler/aimvc;x-scheme-handler/omarchytv;audio/x-mpegurl;application/vnd.apple.mpegurl;
+Terminal=false
+StartupWMClass=aimvc
+Keywords=AIMVC;OmarchyTV;Music Video;TV;HLS;Bezz;Archive;

@@ -6,9 +6,9 @@
 // `omarchy_agent_os` modules so future Omarchy desktop apps can adopt them
 // verbatim without renaming internal strings.
 struct AppIdentity {
-    QString appId = QStringLiteral("omarchytv");
-    QString displayName = QStringLiteral("OmarchyTV");
-    QString version = QStringLiteral("0.2.0");
+    QString appId = QStringLiteral("aimvc");
+    QString displayName = QStringLiteral("AI Music Video Channel");
+    QString version = QStringLiteral("0.4.0");
     QString configFolder = QStringLiteral("omarchytv-desktop");
     QString mcpServerName = QStringLiteral("omarchytv");
     QString toolPrefix = QStringLiteral("bezz_");

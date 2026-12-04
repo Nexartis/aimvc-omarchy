@@ -157,7 +157,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     }
 
     appendChat(QStringLiteral("bezz"),
-               tr("Hi, I'm Bezz — your OmarchyTV curator. Ask me to find shows, mix YouTube + Internet Archive into a custom smart channel, or see what's live."));
+               tr("Hi, I'm Bezz — your AIMVC & personal VoD archive curator. Tune into the 24/7 AI Music Video Channel anytime, or ask me to archive your favorite videos, talks, and streams from YouTube, PeerTube, Internet Archive, NASA 4K, CCC, and live TV."));
 
     if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost)
         connectSelectedTransport();
@@ -527,7 +527,8 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
 
 QString BezzController::buildSystemContext() const {
     QStringList lines;
-    lines << QStringLiteral("You are Bezz, the native OmarchyTV AI curator & smart channel builder.");
+    lines << QStringLiteral("You are Bezz, the native AI Music Video Channel (OmarchyTV) curator & personal VoD archive builder.");
+    lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 broadcast (`mvc-live`); you help the operator explore what's on air AND build their own personal Internet Archive / VoD playlists from open sources.");
     lines << QStringLiteral("Use the `omarchytv` MCP tools (`bezz_get_state`, `bezz_list_channels`, `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, `bezz_merge_playlists`, `bezz_tune_channel`, `bezz_playback_control`) to answer the operator concisely.");
     lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
     lines << QStringLiteral("Current driving mode: ") + m_drivingMode;

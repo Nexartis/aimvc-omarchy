@@ -1,32 +1,40 @@
 pragma Singleton
 import QtQuick
 
-// Shared structural design tokens for Omarchy native desktop apps.
-// Mirrors Omarchy shell's rhythm (Style.qml): crisp typography scale,
-// consistent spacing ladder, and restrained desktop motion curves.
+// Fluid, viewport- and zoom-aware design tokens for AI Music Video Channel (OmarchyTV).
+// Powered by bundled SIL OFL Poppins (display & UI) + JetBrains Mono (telemetry/timecode).
 QtObject {
-    // Spacing scale (px)
-    readonly property int spaceXs: 4
-    readonly property int spaceSm: 8
-    readonly property int spaceMd: 12
-    readonly property int spaceLg: 16
-    readonly property int spaceXl: 24
-    readonly property int space2xl: 32
+    id: tokens
 
-    // Typography scale (px)
-    readonly property int fontCaption: 11
-    readonly property int fontBodySmall: 12
-    readonly property int fontBody: 13
-    readonly property int fontSubtitle: 14
-    readonly property int fontTitle: 16
-    readonly property int fontHeading: 20
-    readonly property int fontDisplay: 34
+    // Dynamically driven by Main.qml from window geometry * user zoom (Ctrl++ / Ctrl+- / Ctrl+0).
+    property real uiScale: 1.0
 
-    // Font families (every Omarchy machine ships Adwaita Sans + JetBrainsMono Nerd Font)
-    readonly property string sansFamily: "Adwaita Sans"
-    readonly property string monoFamily: "monospace"
+    function px(basePx) {
+        return Math.max(1, Math.round(basePx * uiScale))
+    }
 
-    // Motion durations (ms)
+    // Fluid spacing scale (px)
+    readonly property int spaceXs: px(4)
+    readonly property int spaceSm: px(8)
+    readonly property int spaceMd: px(12)
+    readonly property int spaceLg: px(16)
+    readonly property int spaceXl: px(24)
+    readonly property int space2xl: px(32)
+
+    // Fluid typography scale (px)
+    readonly property int fontCaption: px(11)
+    readonly property int fontBodySmall: px(12)
+    readonly property int fontBody: px(13)
+    readonly property int fontSubtitle: px(14)
+    readonly property int fontTitle: px(16)
+    readonly property int fontHeading: px(20)
+    readonly property int fontDisplay: px(36)
+
+    // Bundled brand typography (loaded via QFontDatabase::addApplicationFont at startup)
+    readonly property string sansFamily: "Poppins"
+    readonly property string monoFamily: "JetBrains Mono"
+
+    // Restrained cinema motion durations (ms)
     readonly property int durationMicro: 110
     readonly property int durationFast: 160
     readonly property int durationNormal: 220

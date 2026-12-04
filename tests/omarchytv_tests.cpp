@@ -212,6 +212,21 @@ private slots:
         const QByteArray badJson = R"({"mode":"hls","streamUrl":"http://insecure.example/live.m3u8"})";
         const SessionResult bad = Backend::parseSessionResponse(badJson);
         QVERIFY(!bad.ok);
+
+        // Live AIMVC now-playing & weekly schedule parsers.
+        const QByteArray npJson = R"({"isLive":true,"progress":42,"currentSlot":{"id":"slot-1","broadcastTitle":"The First Snow"},"currentItem":{"title":"Neon Horizon","creatorName":"SynthMaker"}})";
+        const QVariantMap np = Backend::parseNowPlayingJson(npJson);
+        QCOMPARE(np.value("showTitle").toString(), QString("The First Snow"));
+        QCOMPARE(np.value("trackTitle").toString(), QString("Neon Horizon"));
+        QCOMPARE(np.value("trackCreator").toString(), QString("SynthMaker"));
+        QVERIFY(qAbs(np.value("progress").toDouble() - 0.42) < 0.01);
+
+        const QByteArray schedJson = R"({"slots":[{"id":"slot-0","dayOfWeek":1,"startTime":"09:00","endTime":"10:30","durationSeconds":5400,"broadcastTitle":"Morning Beats"},{"id":"slot-1","dayOfWeek":1,"startTime":"21:00","endTime":"22:30","durationSeconds":5400,"broadcastTitle":"The First Snow"}]})";
+        const QVariantList sched = Backend::parseWeeklyScheduleJson(schedJson, "slot-1");
+        QCOMPARE(sched.size(), 2);
+        QCOMPARE(sched[0].toMap().value("title").toString(), QString("The First Snow"));
+        QCOMPARE(sched[0].toMap().value("position").toString(), QString("now"));
+        QCOMPARE(sched[1].toMap().value("position").toString(), QString("next"));
     }
 
     void m3uParserAndChannelModelFiltering() {
@@ -409,6 +424,10 @@ private slots:
         QVERIFY(uri.startsWith(QStringLiteral("omarchytv://playlist?v=1&d=")));
         const PlaylistDecodeResult uriDec = PlaylistCodec::decodeShareUri(uri);
         QVERIFY2(uriDec.ok, qPrintable(uriDec.error));
+        // Both aimvc:// and omarchytv:// share URI schemes decode identically.
+        QString aimvcUri = uri;
+        aimvcUri.replace(QStringLiteral("omarchytv://"), QStringLiteral("aimvc://"));
+        QVERIFY(PlaylistCodec::decodeShareUri(aimvcUri).ok);
         QCOMPARE(uriDec.channel.title, ch.title);
         QCOMPARE(uriDec.channel.folder, ch.folder);
         QCOMPARE(uriDec.channel.playMode, QString("shuffle"));
@@ -752,6 +771,18 @@ private slots:
         QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
         QVERIFY(theme.light());
         QVERIFY(theme.glassFill().alphaF() > 0.7);
+
+        // Brand palette override toggles cleanly on top of Omarchy theme.
+        Theme::Palette brand;
+        brand.light = false;
+        brand.colors = {{"background", QColor("#09090B")}, {"foreground", QColor("#EDE7DF")}, {"accent", QColor("#7C5FB8")}};
+        theme.setBrandPalette(brand, true);
+        QVERIFY(theme.brandPaletteEnabled());
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.accent(), QColor("#7C5FB8"));
+        theme.setBrandPaletteEnabled(false);
+        QVERIFY(theme.light());
+        QCOMPARE(theme.accent(), QColor("#112233"));
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {

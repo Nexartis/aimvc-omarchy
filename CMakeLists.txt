@@ -80,8 +80,8 @@ target_link_libraries(omarchytv_core PUBLIC
 )
 target_compile_options(omarchytv_core PUBLIC ${OMARCHY_WARN_FLAGS})
 
-add_executable(omarchytv src/main.cpp src/resources.qrc)
-target_link_libraries(omarchytv PRIVATE omarchytv_core)
+add_executable(aimvc src/main.cpp src/resources.qrc)
+target_link_libraries(aimvc PRIVATE omarchytv_core)
 
 enable_testing()
 add_executable(omarchytv_tests tests/omarchytv_tests.cpp src/resources.qrc)
@@ -90,7 +90,9 @@ add_test(NAME omarchytv_tests COMMAND omarchytv_tests)
 set_tests_properties(omarchytv_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 include(GNUInstallDirs)
-install(TARGETS omarchytv RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES share/omarchytv.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(TARGETS aimvc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink aimvc \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/omarchytv\")")
+install(FILES share/aimvc.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES share/omarchytv.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omarchytv)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)

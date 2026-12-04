@@ -14,6 +14,7 @@ Item {
 
     property string draggingChannelId: ""
     property string draggingChannelTitle: ""
+    property string activeTab: "archive" // "archive" | "schedule"
 
     signal closeRequested()
     signal openAddPlaylistRequested()
@@ -83,7 +84,7 @@ Item {
                 }
 
                 Text {
-                    text: qsTr("Channel Guide")
+                    text: qsTr("AIMVC Guide")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontTitle
                     font.weight: Font.Bold
@@ -143,11 +144,137 @@ Item {
                 }
             }
 
-            // Live search input
+            // Pinned Flagship Broadcast Card (1 click to tune AIMVC Live from anywhere)
+            Rectangle {
+                visible: backend.musicVideoChannelEnabled
+                Layout.fillWidth: true
+                implicitHeight: 62
+                radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+                color: backend.currentChannelId === "mvc-live" ? theme.accentSoft
+                     : (mvcCardMouse.containsMouse ? theme.surfaceRaised : theme.surface2)
+                border.width: 1
+                border.color: backend.currentChannelId === "mvc-live" ? theme.accent : theme.accentGlow
+
+                MouseArea {
+                    id: mvcCardMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        backend.tuneChannelById("mvc-live", false)
+                        root.closeRequested()
+                    }
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 8
+
+                    Rectangle {
+                        implicitWidth: 34
+                        implicitHeight: 34
+                        radius: 8
+                        color: theme.accent
+
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "radio"
+                            size: 16
+                            color: theme.accentForeground
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "AI Music Video Channel"
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBody
+                            font.weight: Font.Bold
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: backend.liveShowTitle.length > 0 ? backend.liveShowTitle : "24/7 Live · musicvideochannel.ai"
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontCaption
+                            color: theme.mutedText
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    PillBadge {
+                        text: "LIVE"
+                        variant: "live"
+                        pulsing: true
+                    }
+                }
+            }
+
+            // Tab Switcher: My Archive vs AIMVC Live Schedule
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 32
+                radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                color: theme.surface2
+                border.width: 1
+                border.color: theme.hairline
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 3
+                    spacing: 3
+
+                    Repeater {
+                        model: [
+                            { key: "archive", label: qsTr("My Archive") },
+                            { key: "schedule", label: qsTr("AIMVC Schedule") }
+                        ]
+
+                        Rectangle {
+                            required property var modelData
+                            readonly property bool active: root.activeTab === modelData.key
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: theme.controlRadius > 0 ? Math.max(4, theme.controlRadius - 2) : 6
+                            color: active ? theme.accent : "transparent"
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: Tokens.fontCaption
+                                font.weight: active ? Font.DemiBold : Font.Medium
+                                color: active ? theme.accentForeground : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.activeTab = modelData.key
+                                    if (modelData.key === "schedule")
+                                        backend.refreshBroadcastGuide()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live search input (Archive tab)
             SearchField {
                 id: searchField
+                visible: root.activeTab === "archive"
                 Layout.fillWidth: true
-                placeholderText: qsTr("Filter channels...")
+                placeholderText: qsTr("Filter archive & channels...")
                 shortcutHint: "/"
                 text: backend.filteredChannels.searchQuery
                 onTextChanged: backend.filteredChannels.searchQuery = text
@@ -162,6 +289,7 @@ Item {
 
             // Category filter pills
             Flickable {
+                visible: root.activeTab === "archive"
                 Layout.fillWidth: true
                 implicitHeight: 30
                 contentWidth: filterRow.implicitWidth
@@ -219,6 +347,7 @@ Item {
 
             // Channel count + playlist gesture hint
             RowLayout {
+                visible: root.activeTab === "archive"
                 Layout.fillWidth: true
                 spacing: 6
 
@@ -241,9 +370,10 @@ Item {
                 }
             }
 
-            // Filtered channel list
+            // Filtered channel list (Archive tab)
             Item {
                 id: listArea
+                visible: root.activeTab === "archive"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
@@ -591,6 +721,116 @@ Item {
                             text: qsTr("DRAG")
                             variant: "accent"
                         }
+                    }
+                }
+            }
+
+            // AIMVC Live Weekly Schedule tab (from musicvideochannel.ai)
+            ListView {
+                id: scheduleList
+                visible: root.activeTab === "schedule"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 6
+                model: backend.scheduleSlots
+
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool isNow: modelData.position === "now"
+
+                    width: scheduleList.width
+                    height: 76
+                    radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+                    color: isNow ? theme.accentSoft : theme.surface2
+                    border.width: 1
+                    border.color: isNow ? theme.accent : theme.hairline
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            backend.tuneChannelById("mvc-live", false)
+                            root.closeRequested()
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Text {
+                                text: (modelData.dayName || "").toUpperCase()
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                color: isNow ? theme.accent : theme.mutedText
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            PillBadge {
+                                text: isNow ? qsTr("ON AIR") : (modelData.position === "next" ? qsTr("UP NEXT") : qsTr("LATER"))
+                                variant: isNow ? "live" : "mono"
+                                pulsing: isNow
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.title || ""
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBodySmall
+                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: (modelData.timeRange || "") + (modelData.durationLabel ? (" · " + modelData.durationLabel) : "")
+                            font.family: Tokens.monoFamily
+                            font.pixelSize: 10
+                            color: theme.mutedText
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: parent.width - 28
+                    visible: scheduleList.count === 0
+                    spacing: Tokens.spaceSm
+
+                    Icon {
+                        Layout.alignment: Qt.AlignHCenter
+                        name: "radio"
+                        size: 24
+                        color: theme.mutedText
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("Live schedule loads from musicvideochannel.ai")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBodySmall
+                        color: theme.secondaryText
+                        wrapMode: Text.Wrap
+                    }
+
+                    ActionButton {
+                        Layout.alignment: Qt.AlignHCenter
+                        variant: "ghost"
+                        iconName: "refresh"
+                        text: qsTr("Refresh schedule")
+                        onClicked: backend.refreshBroadcastGuide()
                     }
                 }
             }

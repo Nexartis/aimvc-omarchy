@@ -106,11 +106,17 @@ Item {
                     }
 
                     Text {
-                        visible: !root.miniMode && (backend.currentCategory.length > 0 || backend.currentSmartTrackTitle.length > 0)
+                        visible: !root.miniMode && (backend.currentCategory.length > 0 || backend.currentSmartTrackTitle.length > 0 || backend.liveShowTitle.length > 0)
                         Layout.fillWidth: true
-                        text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
-                                  ? (backend.currentSmartTrackPosition + " · " + backend.currentSmartTrackTitle)
-                                  : backend.currentCategory
+                        text: {
+                            if (backend.currentChannelId === "mvc-live" && backend.liveTrackTitle.length > 0)
+                                return "♫ " + backend.liveTrackTitle + (backend.liveTrackCreator.length > 0 ? (" · " + backend.liveTrackCreator) : "")
+                            if (backend.currentChannelId === "mvc-live" && backend.liveShowTitle.length > 0)
+                                return backend.liveShowTitle
+                            if (backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0)
+                                return backend.currentSmartTrackPosition + " · " + backend.currentSmartTrackTitle
+                            return backend.currentCategory
+                        }
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: theme.mutedText

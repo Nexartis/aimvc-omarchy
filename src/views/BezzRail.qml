@@ -232,11 +232,11 @@ Item {
 
                     Repeater {
                         model: [
-                            { label: qsTr("What's live?"), prompt: "What's live right now?" },
-                            { label: qsTr("NASA 4K Space"), prompt: "Build a NASA 4K spacewalks and Earth views channel" },
-                            { label: qsTr("CCC Linux talks"), prompt: "Build a Linux and Wayland talks channel from CCC" },
-                            { label: qsTr("PeerTube Synthwave"), prompt: "Build a synthwave live visuals channel on PeerTube and YouTube" },
-                            { label: qsTr("Classic sci-fi"), prompt: "Find classic sci-fi movies on Internet Archive" }
+                            { label: qsTr("What's on AIMVC?"), prompt: "What's live right now?" },
+                            { label: qsTr("Archive NASA 4K"), prompt: "Build a NASA 4K spacewalks and Earth views VoD archive" },
+                            { label: qsTr("CCC Tech Archive"), prompt: "Build a Linux and Wayland talks archive from CCC" },
+                            { label: qsTr("PeerTube Synthwave"), prompt: "Build a synthwave live visuals archive on PeerTube and YouTube" },
+                            { label: qsTr("Classic Sci-Fi Vault"), prompt: "Find classic sci-fi movies on Internet Archive" }
                         ]
 
                         Rectangle {

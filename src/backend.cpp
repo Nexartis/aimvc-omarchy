@@ -23,7 +23,9 @@ namespace {
 
 constexpr const char *kDefaultOrigin = "https://www.musicvideochannel.ai";
 constexpr const char *kSessionPath = "/api/omarchy/v1/session";
-constexpr const char *kUserAgent = "OmarchyTV-Desktop/0.3.0";
+constexpr const char *kNowPlayingPath = "/api/broadcasts/schedule/weekly/now-playing";
+constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
+constexpr const char *kUserAgent = "AIMVC-OmarchyTV/0.4.0";
 constexpr int kRequestTimeoutMs = 8000;
 constexpr qint64 kRebootstrapCooldownMs = 60000;
 constexpr int kMaxUndoDepth = 20;
@@ -77,6 +79,8 @@ Backend::Backend(const QString &configDir, QObject *parent)
         if (!envOrigin.isEmpty())
             m_mvcOrigin = resolveOrigin(envOrigin);
     }
+    m_guideTimer.setInterval(45000);
+    connect(&m_guideTimer, &QTimer::timeout, this, &Backend::refreshBroadcastGuide);
     rebuildChannels();
     for (const QString &url : m_playlistUrls)
         fetchM3uUrl(url);
@@ -132,6 +136,169 @@ SessionResult Backend::parseSessionResponse(const QByteArray &jsonBytes) {
     }
     out.ok = true;
     return out;
+}
+
+QVariantMap Backend::parseNowPlayingJson(const QByteArray &jsonBytes) {
+    QVariantMap out;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return out;
+    QJsonObject obj = doc.object();
+    if (obj.value(QStringLiteral("data")).isObject())
+        obj = obj.value(QStringLiteral("data")).toObject();
+
+    const QJsonObject slot = obj.value(QStringLiteral("currentSlot")).toObject();
+    const QJsonObject item = obj.value(QStringLiteral("currentItem")).toObject();
+    out.insert(QStringLiteral("isLive"), obj.value(QStringLiteral("isLive")).toBool(true));
+    out.insert(QStringLiteral("slotId"), slot.value(QStringLiteral("id")).toString());
+    out.insert(QStringLiteral("showTitle"), slot.value(QStringLiteral("broadcastTitle")).toString().trimmed());
+    out.insert(QStringLiteral("trackTitle"), item.value(QStringLiteral("title")).toString().trimmed());
+    out.insert(QStringLiteral("trackCreator"), item.value(QStringLiteral("creatorName")).toString().trimmed());
+    double prog = obj.value(QStringLiteral("progress")).toDouble(0.0);
+    if (prog > 1.0)
+        prog /= 100.0;
+    out.insert(QStringLiteral("progress"), qBound(0.0, prog, 1.0));
+    return out;
+}
+
+QVariantList Backend::parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId) {
+    QVariantList out;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return out;
+    const QJsonObject root = doc.object();
+    QStringList dayNames{
+        QStringLiteral("Saturday"), QStringLiteral("Sunday"),   QStringLiteral("Monday"),
+        QStringLiteral("Tuesday"),  QStringLiteral("Wednesday"), QStringLiteral("Thursday"),
+        QStringLiteral("Friday"),
+    };
+    const QJsonArray daysArr = root.value(QStringLiteral("days")).toArray();
+    if (daysArr.size() == 7) {
+        dayNames.clear();
+        for (const QJsonValue &d : daysArr)
+            dayNames.append(d.toString());
+    }
+
+    auto formatTime12h = [](const QString &hhmm) {
+        const QStringList parts = hhmm.split(QLatin1Char(':'));
+        if (parts.size() < 2)
+            return hhmm;
+        int h = parts[0].toInt();
+        const QString m = parts[1].left(2);
+        const QString ap = h >= 12 ? QStringLiteral("PM") : QStringLiteral("AM");
+        if (h == 0)
+            h = 12;
+        else if (h > 12)
+            h -= 12;
+        return QStringLiteral("%1:%2 %3").arg(h).arg(m, ap);
+    };
+
+    const QJsonArray slotsArr = root.value(QStringLiteral("slots")).toArray();
+    QList<QVariantMap> parsed;
+    int currentIdx = -1;
+    for (const QJsonValue &v : slotsArr) {
+        const QJsonObject s = v.toObject();
+        const QString title = s.value(QStringLiteral("broadcastTitle")).toString().trimmed();
+        if (title.isEmpty())
+            continue;
+        const QString id = s.value(QStringLiteral("id")).toString();
+        const int dayIdx = qBound(0, s.value(QStringLiteral("dayOfWeek")).toInt(0), 6);
+        const QString startStr = formatTime12h(s.value(QStringLiteral("startTime")).toString());
+        const QString endStr = formatTime12h(s.value(QStringLiteral("endTime")).toString());
+        const int durSec = qRound(s.value(QStringLiteral("durationSeconds")).toDouble(0.0));
+        const bool isCur = !currentSlotId.isEmpty() && id == currentSlotId;
+        if (isCur && currentIdx < 0)
+            currentIdx = static_cast<int>(parsed.size());
+        parsed.append(QVariantMap{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("title"), title},
+            {QStringLiteral("dayName"), dayNames.at(dayIdx)},
+            {QStringLiteral("timeRange"), startStr + QStringLiteral(" – ") + endStr},
+            {QStringLiteral("durationLabel"), PlaylistCodec::formatTotalDuration(durSec)},
+            {QStringLiteral("thumbnailUrl"), s.value(QStringLiteral("thumbnailUrl")).toString()},
+            {QStringLiteral("isCurrent"), isCur},
+        });
+    }
+
+    if (parsed.isEmpty())
+        return out;
+
+    const int startAt = currentIdx >= 0 ? currentIdx : 0;
+    const int count = qMin(static_cast<int>(parsed.size()), 12);
+    for (int offset = 0; offset < count; ++offset) {
+        QVariantMap slot = parsed.at((startAt + offset) % static_cast<int>(parsed.size()));
+        slot.insert(QStringLiteral("position"),
+                    offset == 0 ? QStringLiteral("now")
+                                : (offset == 1 ? QStringLiteral("next") : QStringLiteral("later")));
+        out.append(slot);
+    }
+    return out;
+}
+
+void Backend::startBroadcastGuidePolling() {
+    refreshBroadcastGuide();
+    if (!m_guideTimer.isActive())
+        m_guideTimer.start();
+}
+
+void Backend::refreshBroadcastGuide() {
+    const QString origin = resolveOrigin(m_mvcOrigin);
+    const bool allowFallback = (origin != defaultMvcOrigin());
+    fetchNowPlayingFrom(origin, allowFallback);
+    fetchWeeklyScheduleFrom(origin, allowFallback);
+}
+
+void Backend::fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback) {
+    QNetworkRequest req{QUrl(origin + QString::fromLatin1(kNowPlayingPath))};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, allowPublicFallback] {
+        reply->deleteLater();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            if (allowPublicFallback)
+                fetchNowPlayingFrom(defaultMvcOrigin(), false);
+            return;
+        }
+        const QVariantMap np = parseNowPlayingJson(reply->readAll());
+        if (np.isEmpty())
+            return;
+        m_liveOnAir = np.value(QStringLiteral("isLive"), true).toBool();
+        m_liveSlotId = np.value(QStringLiteral("slotId")).toString();
+        m_liveShowTitle = np.value(QStringLiteral("showTitle")).toString();
+        m_liveTrackTitle = np.value(QStringLiteral("trackTitle")).toString();
+        m_liveTrackCreator = np.value(QStringLiteral("trackCreator")).toString();
+        m_liveProgress = np.value(QStringLiteral("progress"), 0.0).toDouble();
+        emit broadcastGuideChanged();
+    });
+}
+
+void Backend::fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback) {
+    QNetworkRequest req{QUrl(origin + QString::fromLatin1(kWeeklySchedulePath))};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, allowPublicFallback] {
+        reply->deleteLater();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            if (allowPublicFallback)
+                fetchWeeklyScheduleFrom(defaultMvcOrigin(), false);
+            return;
+        }
+        const QVariantList parsedSlots = parseWeeklyScheduleJson(reply->readAll(), m_liveSlotId);
+        if (!parsedSlots.isEmpty()) {
+            m_scheduleSlots = parsedSlots;
+            if (m_liveShowTitle.isEmpty())
+                m_liveShowTitle = parsedSlots.first().toMap().value(QStringLiteral("title")).toString();
+            emit broadcastGuideChanged();
+        }
+    });
 }
 
 QList<ChannelEntry> Backend::parseM3u(const QString &m3uText) {
@@ -305,6 +472,47 @@ void Backend::setMvcOrigin(const QString &origin) {
     saveConfig();
     emit settingsChanged();
     showToast(cleaned.isEmpty() ? tr("Using default channel server") : tr("Server override saved"));
+}
+
+void Backend::setAimvcBrandTheme(bool enabled) {
+    if (m_aimvcBrandTheme == enabled)
+        return;
+    m_aimvcBrandTheme = enabled;
+    saveConfig();
+    emit settingsChanged();
+    showToast(enabled ? tr("AIMVC Studio Obsidian theme") : tr("Following Omarchy desktop theme"));
+}
+
+void Backend::setAutoTuneOnLaunch(bool enabled) {
+    if (m_autoTuneOnLaunch == enabled)
+        return;
+    m_autoTuneOnLaunch = enabled;
+    saveConfig();
+    emit settingsChanged();
+}
+
+void Backend::setUiZoom(double zoom) {
+    const double clamped = qRound(qBound(0.80, zoom, 1.45) * 20.0) / 20.0;
+    if (qFuzzyCompare(m_uiZoom + 1.0, clamped + 1.0))
+        return;
+    m_uiZoom = clamped;
+    saveConfig();
+    emit settingsChanged();
+}
+
+void Backend::zoomIn() {
+    setUiZoom(m_uiZoom + 0.10);
+    showToast(tr("Interface scale: %1%").arg(qRound(m_uiZoom * 100)));
+}
+
+void Backend::zoomOut() {
+    setUiZoom(m_uiZoom - 0.10);
+    showToast(tr("Interface scale: %1%").arg(qRound(m_uiZoom * 100)));
+}
+
+void Backend::resetZoom() {
+    setUiZoom(1.0);
+    showToast(tr("Interface scale reset (100%)"));
 }
 
 void Backend::setAmbientMode(bool enabled) {
@@ -843,9 +1051,10 @@ bool Backend::previewImportFromString(const QString &uriOrPath) {
     PlaylistDecodeResult decoded;
     QString sourceSummary;
 
-    if (input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)) {
+    if (input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)
+        || input.startsWith(QStringLiteral("aimvc://"), Qt::CaseInsensitive)) {
         decoded = PlaylistCodec::decodeShareUri(input);
-        sourceSummary = QStringLiteral("omarchytv:// share link");
+        sourceSummary = QStringLiteral("AIMVC share link");
     } else {
         QString localPath = input;
         if (localPath.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive))
@@ -1461,6 +1670,12 @@ void Backend::loadConfig() {
         m_mvcEnabled = obj.value("musicVideoChannelEnabled").toBool(true);
     if (obj.contains("mvcOrigin"))
         m_mvcOrigin = obj.value("mvcOrigin").toString().trimmed();
+    if (obj.contains("aimvcBrandTheme"))
+        m_aimvcBrandTheme = obj.value("aimvcBrandTheme").toBool(true);
+    if (obj.contains("autoTuneOnLaunch"))
+        m_autoTuneOnLaunch = obj.value("autoTuneOnLaunch").toBool(false);
+    if (obj.contains("uiZoom"))
+        m_uiZoom = qBound(0.80, obj.value("uiZoom").toDouble(1.0), 1.45);
     if (obj.contains("ambientMode"))
         m_ambientMode = obj.value("ambientMode").toBool(true);
     if (obj.contains("autoHideHud"))
@@ -1504,6 +1719,9 @@ void Backend::saveConfig() const {
     QJsonObject obj;
     obj.insert("musicVideoChannelEnabled", m_mvcEnabled);
     obj.insert("mvcOrigin", m_mvcOrigin);
+    obj.insert("aimvcBrandTheme", m_aimvcBrandTheme);
+    obj.insert("autoTuneOnLaunch", m_autoTuneOnLaunch);
+    obj.insert("uiZoom", m_uiZoom);
     obj.insert("ambientMode", m_ambientMode);
     obj.insert("autoHideHud", m_autoHideHud);
     obj.insert("volume", m_volume);

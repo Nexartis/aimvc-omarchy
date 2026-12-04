@@ -1,6 +1,7 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
+    <file alias="aimvc.svg">../share/aimvc.svg</file>
     <file alias="omarchytv.svg">../share/omarchytv.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/da.json</file>
@@ -71,5 +72,22 @@
     <file alias="edit-3.svg">../assets/icons/edit-3.svg</file>
     <file alias="heart-pulse.svg">../assets/icons/heart-pulse.svg</file>
     <file alias="external-link.svg">../assets/icons/external-link.svg</file>
+  </qresource>
+  <qresource prefix="/brand">
+    <file alias="aimvc-moon-hero.jpg">../assets/brand/aimvc-moon-hero.jpg</file>
+    <file alias="aimvc-horizontal.svg">../assets/brand/aimvc-horizontal.svg</file>
+    <file alias="aimvc-wordmark-white.png">../assets/brand/aimvc-wordmark-white.png</file>
+    <file alias="aimvc-mark-white.png">../assets/brand/aimvc-mark-white.png</file>
+  </qresource>
+  <qresource prefix="/fonts">
+    <file alias="Poppins-Light.ttf">../assets/fonts/Poppins-Light.ttf</file>
+    <file alias="Poppins-Regular.ttf">../assets/fonts/Poppins-Regular.ttf</file>
+    <file alias="Poppins-Medium.ttf">../assets/fonts/Poppins-Medium.ttf</file>
+    <file alias="Poppins-SemiBold.ttf">../assets/fonts/Poppins-SemiBold.ttf</file>
+    <file alias="Poppins-Bold.ttf">../assets/fonts/Poppins-Bold.ttf</file>
+    <file alias="Poppins-ExtraBold.ttf">../assets/fonts/Poppins-ExtraBold.ttf</file>
+    <file alias="JetBrainsMono-Regular.ttf">../assets/fonts/JetBrainsMono-Regular.ttf</file>
+    <file alias="JetBrainsMono-Medium.ttf">../assets/fonts/JetBrainsMono-Medium.ttf</file>
+    <file alias="JetBrainsMono-Bold.ttf">../assets/fonts/JetBrainsMono-Bold.ttf</file>
   </qresource>
 </RCC>

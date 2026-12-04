@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -66,9 +67,20 @@ class Backend : public QObject {
     Q_PROPERTY(bool shareGistBusy READ shareGistBusy NOTIFY shareChanged)
     Q_PROPERTY(QString lastGistUrl READ lastGistUrl NOTIFY shareChanged)
 
+    // Live AIMVC broadcast guide (now-playing show, track, & weekly Up Next slots).
+    Q_PROPERTY(QString liveShowTitle READ liveShowTitle NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveTrackTitle READ liveTrackTitle NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveTrackCreator READ liveTrackCreator NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(double liveProgress READ liveProgress NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(bool liveOnAir READ liveOnAir NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QVariantList scheduleSlots READ scheduleSlots NOTIFY broadcastGuideChanged)
+
     // Preferences (persisted in config.json).
     Q_PROPERTY(bool musicVideoChannelEnabled READ musicVideoChannelEnabled WRITE setMusicVideoChannelEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString mvcOrigin READ mvcOrigin WRITE setMvcOrigin NOTIFY settingsChanged)
+    Q_PROPERTY(bool aimvcBrandTheme READ aimvcBrandTheme WRITE setAimvcBrandTheme NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoTuneOnLaunch READ autoTuneOnLaunch WRITE setAutoTuneOnLaunch NOTIFY settingsChanged)
+    Q_PROPERTY(double uiZoom READ uiZoom WRITE setUiZoom NOTIFY settingsChanged)
     Q_PROPERTY(bool ambientMode READ ambientMode WRITE setAmbientMode NOTIFY settingsChanged)
     Q_PROPERTY(bool autoHideHud READ autoHideHud WRITE setAutoHideHud NOTIFY settingsChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY audioChanged)
@@ -137,8 +149,18 @@ public:
     bool shareGistBusy() const { return m_shareGistBusy; }
     QString lastGistUrl() const { return m_lastGistUrl; }
 
+    QString liveShowTitle() const { return m_liveShowTitle; }
+    QString liveTrackTitle() const { return m_liveTrackTitle; }
+    QString liveTrackCreator() const { return m_liveTrackCreator; }
+    double liveProgress() const { return m_liveProgress; }
+    bool liveOnAir() const { return m_liveOnAir; }
+    QVariantList scheduleSlots() const { return m_scheduleSlots; }
+
     bool musicVideoChannelEnabled() const { return m_mvcEnabled; }
     QString mvcOrigin() const { return m_mvcOrigin; }
+    bool aimvcBrandTheme() const { return m_aimvcBrandTheme; }
+    bool autoTuneOnLaunch() const { return m_autoTuneOnLaunch; }
+    double uiZoom() const { return m_uiZoom; }
     bool ambientMode() const { return m_ambientMode; }
     bool autoHideHud() const { return m_autoHideHud; }
     double volume() const { return m_volume; }
@@ -160,6 +182,9 @@ public:
     void setPlaying(bool playing);
     void setMusicVideoChannelEnabled(bool enabled);
     void setMvcOrigin(const QString &origin);
+    void setAimvcBrandTheme(bool enabled);
+    void setAutoTuneOnLaunch(bool enabled);
+    void setUiZoom(double zoom);
     void setAmbientMode(bool enabled);
     void setAutoHideHud(bool enabled);
     void setVolume(double volume);
@@ -220,10 +245,18 @@ public:
     Q_INVOKABLE void showToast(const QString &message, const QString &kind = QStringLiteral("info"));
     Q_INVOKABLE void handleIpcCommand(const QString &command);
 
+    Q_INVOKABLE void refreshBroadcastGuide();
+    Q_INVOKABLE void startBroadcastGuidePolling();
+    Q_INVOKABLE void zoomIn();
+    Q_INVOKABLE void zoomOut();
+    Q_INVOKABLE void resetZoom();
+
     // Pure helpers exposed for unit tests.
     static QString defaultMvcOrigin();
     static QString resolveOrigin(const QString &overrideOrigin);
     static SessionResult parseSessionResponse(const QByteArray &jsonBytes);
+    static QVariantMap parseNowPlayingJson(const QByteArray &jsonBytes);
+    static QVariantList parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId = {});
     static QList<ChannelEntry> parseM3u(const QString &m3uText);
 
 signals:
@@ -243,6 +276,7 @@ signals:
     void pendingImportChanged();
     void importPreviewReady();
     void shareChanged();
+    void broadcastGuideChanged();
     void operatorManualAction();
     void externalPlayPauseRequested();
     void externalPlayRequested();
@@ -268,6 +302,8 @@ private:
     void resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel);
     void prefetchNextSmartItem(const SmartChannel &sc);
     void fetchM3uUrl(const QString &url);
+    void fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback);
+    void fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback);
 
     SmartChannel *findSmartChannelMut(const QString &channelId);
     void pushUndoSnapshot(const QString &label);
@@ -312,7 +348,19 @@ private:
 
     bool m_mvcEnabled = true;
     QString m_mvcOrigin;
+    bool m_aimvcBrandTheme = true;
+    bool m_autoTuneOnLaunch = false;
+    double m_uiZoom = 1.0;
     bool m_ambientMode = true;
+
+    QTimer m_guideTimer;
+    QString m_liveShowTitle;
+    QString m_liveSlotId;
+    QString m_liveTrackTitle;
+    QString m_liveTrackCreator;
+    double m_liveProgress = 0.0;
+    bool m_liveOnAir = true;
+    QVariantList m_scheduleSlots;
     bool m_autoHideHud = true;
     double m_volume = 0.85;
     bool m_muted = false;

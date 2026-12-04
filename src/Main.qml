@@ -12,12 +12,21 @@ Basic.ApplicationWindow {
     minimumWidth: miniMode ? 360 : 440
     minimumHeight: miniMode ? 202 : 340
     visible: true
-    title: backend.currentTitle.length > 0 ? (backend.currentTitle + " — OmarchyTV") : "OmarchyTV"
+    title: backend.currentTitle.length > 0
+           ? (backend.currentTitle + " — AI Music Video Channel")
+           : "AI Music Video Channel — OmarchyTV"
     color: theme.canvas
     flags: miniMode ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint) : Qt.Window
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool singleDrawerMode: width < 900
+    readonly property real responsiveScale: Math.max(0.84, Math.min(1.30, Math.min(width / 1180.0, height / 700.0)))
+
+    Binding {
+        target: Tokens
+        property: "uiScale"
+        value: Math.max(0.76, Math.min(1.55, win.responsiveScale * backend.uiZoom))
+    }
 
     property bool drawerOpen: false
     property bool bezzOpen: false
@@ -205,6 +214,10 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
     Shortcut { sequence: "Ctrl+J"; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
     Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
+    Shortcut { sequence: "Ctrl++"; onActivated: backend.zoomIn() }
+    Shortcut { sequence: "Ctrl+="; onActivated: backend.zoomIn() }
+    Shortcut { sequence: "Ctrl+-"; onActivated: backend.zoomOut() }
+    Shortcut { sequence: "Ctrl+0"; onActivated: backend.resetZoom() }
     Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: bezzConsentSheet.open() }
     Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
     Shortcut {
@@ -706,7 +719,7 @@ Basic.ApplicationWindow {
             if (val.length === 0)
                 return
             addSheet.close()
-            if (val.startsWith("omarchytv://") || val.endsWith(".json")) {
+            if (val.startsWith("omarchytv://") || val.startsWith("aimvc://") || val.endsWith(".json")) {
                 backend.previewImportFromString(val)
             } else {
                 backend.addM3uPlaylist(val)
@@ -766,6 +779,88 @@ Basic.ApplicationWindow {
             description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
             checked: backend.musicVideoChannelEnabled
             onToggled: function(val) { backend.musicVideoChannelEnabled = val }
+        }
+
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("AIMVC Studio Obsidian theme")
+            description: qsTr("Use official AIMVC broadcast colors (turn off to follow your Omarchy theme)")
+            checked: backend.aimvcBrandTheme
+            onToggled: function(val) { backend.aimvcBrandTheme = val }
+        }
+
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Auto-tune AIMVC live broadcast on launch")
+            description: qsTr("Jump straight into the 24/7 AI Music Video Channel when opening the app")
+            checked: backend.autoTuneOnLaunch
+            onToggled: function(val) { backend.autoTuneOnLaunch = val }
+        }
+
+        // Interface scale stepper (Ctrl++ / Ctrl+- / Ctrl+0)
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Tokens.spaceSm
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Text {
+                    text: qsTr("Interface scale")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBody
+                    font.weight: Font.Medium
+                    color: theme.foreground
+                }
+
+                Text {
+                    text: qsTr("Scales typography & controls for 4K TVs or compact tiles (Ctrl++ / Ctrl+- / Ctrl+0)")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontCaption
+                    color: theme.mutedText
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+            }
+
+            ActionButton {
+                variant: "subtle"
+                text: "−"
+                implicitHeight: 30
+                leftPadding: 10
+                rightPadding: 10
+                onClicked: backend.zoomOut()
+            }
+
+            Text {
+                Layout.preferredWidth: 44
+                horizontalAlignment: Text.AlignHCenter
+                text: Math.round(backend.uiZoom * 100) + "%"
+                font.family: Tokens.monoFamily
+                font.pixelSize: Tokens.fontBodySmall
+                font.weight: Font.DemiBold
+                color: theme.foreground
+            }
+
+            ActionButton {
+                variant: "subtle"
+                text: "+"
+                implicitHeight: 30
+                leftPadding: 10
+                rightPadding: 10
+                onClicked: backend.zoomIn()
+            }
+
+            ActionButton {
+                visible: Math.abs(backend.uiZoom - 1.0) > 0.01
+                variant: "ghost"
+                text: qsTr("Reset")
+                implicitHeight: 30
+                leftPadding: 8
+                rightPadding: 8
+                onClicked: backend.resetZoom()
+            }
         }
 
         ToggleRow {
@@ -931,6 +1026,7 @@ Basic.ApplicationWindow {
                     { key: "Ctrl+K", desc: qsTr("Command palette") },
                     { key: "E", desc: qsTr("Edit smart playlist") },
                     { key: "Ctrl+Z", desc: qsTr("Undo playlist edit") },
+                    { key: "Ctrl+±", desc: qsTr("Scale UI zoom") },
                     { key: "Shift+N", desc: qsTr("Next smart track") },
                     { key: "/", desc: qsTr("Filter channels") },
                     { key: "F", desc: qsTr("Toggle fullscreen") },

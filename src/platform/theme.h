@@ -39,6 +39,7 @@ class Theme : public QObject {
     Q_PROPERTY(int radius READ radius NOTIFY changed)
     Q_PROPERTY(int cardRadius READ cardRadius NOTIFY changed)
     Q_PROPERTY(int controlRadius READ controlRadius NOTIFY changed)
+    Q_PROPERTY(bool brandPaletteEnabled READ brandPaletteEnabled NOTIFY changed)
 
 public:
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {},
@@ -66,15 +67,18 @@ public:
     QColor successColor() const { return color("green"); }
     QColor warningColor() const { return color("yellow"); }
     QVariantMap colors() const;
-    bool light() const { return m_light; }
+    bool light() const { return m_brandPaletteEnabled && !m_brandPalette.colors.isEmpty() ? m_brandPalette.light : m_light; }
     int radius() const { return m_radius; }
     int cardRadius() const { return m_radius > 0 ? qMin(m_radius, 14) : 0; }
     int controlRadius() const { return m_radius > 0 ? qMin(m_radius, 8) : 0; }
+    bool brandPaletteEnabled() const { return m_brandPaletteEnabled; }
 
     struct Palette {
         QHash<QString, QColor> colors;
         bool light = false;
     };
+    void setBrandPalette(const Palette &palette, bool enabled);
+    void setBrandPaletteEnabled(bool enabled);
     static Palette readThemeColors(const QString &path);
 
 signals:
@@ -88,6 +92,8 @@ private:
     QString m_directory;
     QHash<QString, QColor> m_colors;
     bool m_light = false;
+    Palette m_brandPalette;
+    bool m_brandPaletteEnabled = false;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QString m_hyprctl;

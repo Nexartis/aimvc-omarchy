@@ -5,7 +5,7 @@ import QtMultimedia
 import OmarchyUI
 
 // Full-bleed cinema playback stage with ambient backlight glow, lazy-loaded
-// hardware-accelerated MediaPlayer, and an editorial landing hero.
+// hardware-accelerated MediaPlayer, and the flagship AIMVC Broadcast Hero.
 Item {
     id: root
 
@@ -34,21 +34,45 @@ Item {
         color: theme.canvas
     }
 
-    // Silky atmospheric ambient nebula backdrop (softly blurred via MultiEffect
-    // so zero hard circle edges ever appear).
+    // Flagship AIMVC Moon Astronaut atmospheric backdrop (idle landing only).
+    Item {
+        anchors.fill: parent
+        visible: !backend.playbackRequested && !root.miniMode
+        clip: true
+
+        Image {
+            anchors.fill: parent
+            source: "qrc:/brand/aimvc-moon-hero.jpg"
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            opacity: theme.light ? 0.14 : 0.34
+        }
+
+        // Cinematic gradient vignette ensuring razor-sharp foreground contrast
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.80 : 0.72) }
+                GradientStop { position: 0.45; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.72 : 0.52) }
+                GradientStop { position: 1.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.94 : 0.96) }
+            }
+        }
+    }
+
+    // Silky atmospheric ambient nebula backdrop (softly blurred via MultiEffect).
     Item {
         id: ambientOrbsSource
         anchors.fill: parent
         visible: false
 
         Rectangle {
-            width: Math.min(parent.width, parent.height) * 0.82
+            width: Math.min(parent.width, parent.height) * 0.84
             height: width
             radius: width / 2
-            x: -width * 0.20
-            y: -height * 0.28
+            x: -width * 0.22
+            y: -height * 0.26
             color: theme.accent
-            opacity: backend.playbackRequested ? 0.18 : (theme.light ? 0.24 : 0.30)
+            opacity: backend.playbackRequested ? 0.18 : (theme.light ? 0.22 : 0.34)
         }
 
         Rectangle {
@@ -57,8 +81,8 @@ Item {
             radius: width / 2
             x: parent.width - width * 0.72
             y: parent.height - height * 0.62
-            color: theme.colors.magenta || theme.colors.cyan || theme.accent
-            opacity: backend.playbackRequested ? 0.14 : (theme.light ? 0.18 : 0.24)
+            color: theme.colors.cyan || theme.colors.magenta || theme.accent
+            opacity: backend.playbackRequested ? 0.14 : (theme.light ? 0.16 : 0.24)
         }
     }
 
@@ -77,7 +101,7 @@ Item {
         blurEnabled: true
         blur: 1.0
         blurMax: 64
-        opacity: backend.playbackRequested ? 0.35 : 0.92
+        opacity: backend.playbackRequested ? 0.35 : 0.85
         Behavior on opacity { NumberAnimation { duration: Tokens.durationSlow } }
     }
 
@@ -163,7 +187,6 @@ Item {
                 function onExternalPauseRequested() { mediaPlayer.pause() }
             }
 
-            // Ambient Cinema Backlight: downscaled blurred edge-bleed behind letterboxed video.
             ShaderEffectSource {
                 id: ambientVideoSource
                 visible: false
@@ -216,7 +239,7 @@ Item {
         }
     }
 
-    // Editorial Cinema Landing Hero (scrolls gracefully on short/narrow Hyprland tiles).
+    // Flagship AIMVC Broadcast Hero (fluidly scales from 440px quarter-tile up to 4K cinema).
     Flickable {
         id: heroOverlay
         anchors.fill: parent
@@ -230,64 +253,66 @@ Item {
         ColumnLayout {
             id: heroCol
             x: (heroOverlay.width - width) / 2
-            y: Math.max(64, (heroOverlay.height - implicitHeight) / 2)
-            width: Math.min(720, Math.max(280, heroOverlay.width - 40))
-            spacing: heroOverlay.height < 520 ? Tokens.spaceMd : Tokens.spaceXl
+            y: Math.max(58, (heroOverlay.height - implicitHeight) / 2)
+            width: Math.min(Tokens.px(820), Math.max(280, heroOverlay.width - 40))
+            spacing: heroOverlay.height < 520 ? Tokens.spaceMd : Tokens.spaceLg
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Top editorial brand lockup
+            // Top AIMVC vector brand lockup
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Tokens.spaceMd
 
-                Rectangle {
-                    implicitWidth: 44
-                    implicitHeight: 44
-                    radius: theme.cardRadius > 0 ? Math.min(theme.cardRadius, 12) : 10
-                    color: theme.accentSoft
-                    border.width: 1
-                    border.color: theme.accentGlow
+                Item {
+                    implicitWidth: Tokens.px(116)
+                    implicitHeight: Tokens.px(30)
 
-                    Icon {
-                        anchors.centerIn: parent
-                        name: "tv"
-                        size: 22
-                        color: theme.accent
+                    Image {
+                        id: aimvcMarkImg
+                        anchors.fill: parent
+                        source: "qrc:/brand/aimvc-horizontal.svg"
+                        sourceSize.width: 320
+                        sourceSize.height: 80
+                        fillMode: Image.PreserveAspectFit
+                        visible: false
+                    }
+
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: aimvcMarkImg
+                        colorization: 1.0
+                        colorizationColor: theme.foreground
                     }
                 }
 
-                ColumnLayout {
+                Rectangle {
+                    visible: heroCol.width >= 440
+                    implicitWidth: 1
+                    implicitHeight: Tokens.px(18)
+                    color: theme.hairlineStrong
+                }
+
+                Text {
+                    visible: heroCol.width >= 440
                     Layout.fillWidth: true
-                    spacing: 2
-
-                    Text {
-                        text: "OmarchyTV"
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: 28
-                        font.weight: Font.Bold
-                        font.letterSpacing: -0.5
-                        color: theme.foreground
-                    }
-
-                    Text {
-                        text: qsTr("Live channels, open cinema, and custom M3U streams")
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.fontSubtitle
-                        color: theme.secondaryText
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
+                    text: "OMARCHYTV EDITION"
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontCaption
+                    font.weight: Font.Light
+                    font.letterSpacing: 3.2
+                    color: theme.secondaryText
+                    elide: Text.ElideRight
                 }
             }
 
-            // Featured live hero card
+            // Flagship Broadcast Hero Card
             GlassPanel {
                 Layout.fillWidth: true
-                implicitHeight: featuredCol.implicitHeight + 48
-                fillColor: theme.glassFill
+                implicitHeight: featuredCol.implicitHeight + Tokens.spaceXl * 2
+                fillColor: theme.glassFillStrong
                 borderColor: theme.glassBorder
-                cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
+                cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 16
 
                 ColumnLayout {
                     id: featuredCol
@@ -295,55 +320,101 @@ Item {
                     anchors.margins: Tokens.spaceXl
                     spacing: Tokens.spaceMd
 
-                    RowLayout {
+                    // Broadcast status ribbon
+                    Flow {
                         Layout.fillWidth: true
                         spacing: Tokens.spaceSm
 
                         PillBadge {
-                            text: backend.totalChannelCount > 0 && backend.channels[0].live ? "LIVE" : "READY"
-                            variant: backend.totalChannelCount > 0 && backend.channels[0].live ? "live" : "accent"
+                            text: backend.liveOnAir ? qsTr("NOW STREAMING") : qsTr("READY")
+                            variant: "live"
+                            pulsing: backend.liveOnAir
                         }
 
                         PillBadge {
-                            text: qsTr("%Ln channels", "", backend.totalChannelCount)
+                            text: "24/7 LIVE"
                             variant: "mono"
                         }
 
-                        Item { Layout.fillWidth: true }
+                        PillBadge {
+                            visible: backend.smartChannelCount > 0
+                            text: qsTr("%Ln archives", "", backend.smartChannelCount)
+                            variant: "mono"
+                        }
 
                         PillBadge {
                             visible: backend.mvcOrigin.length > 0
-                            text: "DEV"
+                            text: "DEV ORIGIN"
                             variant: "mono"
                         }
                     }
 
+                    // Stacked iconic musicvideochannel.ai broadcast headline
                     Text {
                         Layout.fillWidth: true
-                        text: backend.totalChannelCount > 0
-                                  ? backend.channels[0].title
-                                  : qsTr("No channels configured")
+                        text: "AI MUSIC\nVIDEO CHANNEL"
                         font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.fontHeading + 2
-                        font.weight: Font.Bold
+                        font.pixelSize: Math.round(Math.max(24, Math.min(54, heroCol.width * 0.068)) * Math.min(1.25, Tokens.uiScale))
+                        font.weight: Font.ExtraBold
+                        font.letterSpacing: -1.2
+                        lineHeight: 0.92
                         color: theme.foreground
-                        wrapMode: Text.Wrap
                     }
 
-                    Text {
+                    // Live Now-Playing show + track intelligence from musicvideochannel.ai
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: backend.totalChannelCount > 0
-                                  ? backend.channels[0].subtitle
-                                  : qsTr("Open settings or add an M3U playlist to begin watching.")
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.fontBody
-                        color: theme.secondaryText
-                        wrapMode: Text.Wrap
+                        spacing: 4
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: backend.liveShowTitle.length > 0
+                                      ? (qsTr("ON AIR · ") + backend.liveShowTitle)
+                                      : qsTr("24/7 independent AI music videos, curated live around the clock.")
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontSubtitle
+                            font.weight: backend.liveShowTitle.length > 0 ? Font.Medium : Font.Light
+                            color: theme.foreground
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            visible: backend.liveTrackTitle.length > 0
+                                     && (backend.liveTrackTitle !== backend.liveShowTitle || backend.liveTrackCreator.length > 0)
+                            Layout.fillWidth: true
+                            text: "♫  " + backend.liveTrackTitle
+                                  + (backend.liveTrackCreator.length > 0 ? ("  ·  " + backend.liveTrackCreator) : "")
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBodySmall
+                            font.weight: Font.Light
+                            color: theme.secondaryText
+                            elide: Text.ElideRight
+                        }
+
+                        // Subtle live broadcast progress bar
+                        Rectangle {
+                            visible: backend.liveProgress > 0.01
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            implicitHeight: 2
+                            radius: 1
+                            color: theme.hairline
+
+                            Rectangle {
+                                width: parent.width * backend.liveProgress
+                                height: parent.height
+                                radius: 1
+                                color: theme.accent
+                            }
+                        }
                     }
 
+                    // Primary Broadcast & Personal Archive CTAs
                     Flow {
                         Layout.fillWidth: true
-                        Layout.topMargin: Tokens.spaceSm
+                        Layout.topMargin: Tokens.spaceXs
                         spacing: Tokens.spaceSm
 
                         ActionButton {
@@ -359,7 +430,7 @@ Item {
                         ActionButton {
                             variant: "subtle"
                             iconName: "guide"
-                            text: qsTr("Channel Guide")
+                            text: qsTr("My Archive & Guide")
                             shortcutHint: "G"
                             onClicked: root.openGuideRequested()
                         }
@@ -383,85 +454,114 @@ Item {
                 }
             }
 
-            // Responsive quick channel cards grid (3 cols wide -> 2 cols mid -> 1 col narrow)
-            GridLayout {
+            // Personal VoD Archive & Up Next quick strip
+            ColumnLayout {
                 Layout.fillWidth: true
-                columns: heroCol.width < 460 ? 1 : (heroCol.width < 620 ? 2 : 3)
-                columnSpacing: Tokens.spaceMd
-                rowSpacing: Tokens.spaceSm
+                spacing: Tokens.spaceSm
                 visible: backend.totalChannelCount > 1
 
-                Repeater {
-                    model: Math.min(3, backend.totalChannelCount)
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Tokens.spaceSm
 
-                    Rectangle {
-                        required property int index
-                        readonly property var ch: backend.channels[index]
+                    Text {
+                        text: qsTr("PERSONAL ARCHIVE & CHANNELS")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.px(10)
+                        font.weight: Font.Medium
+                        font.letterSpacing: 2.2
+                        color: theme.mutedText
+                    }
 
-                        Layout.fillWidth: true
-                        implicitHeight: 74
-                        radius: theme.controlRadius > 0 ? theme.controlRadius : 10
-                        color: cardMouse.containsMouse ? theme.surfaceRaised : theme.surface1
-                        border.width: 1
-                        border.color: cardMouse.containsMouse ? theme.accentGlow : theme.hairline
-                        scale: cardMouse.pressed ? 0.98 : (cardMouse.containsMouse ? 1.012 : 1.0)
+                    Item { Layout.fillWidth: true }
 
-                        Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
-                        Behavior on border.color { ColorAnimation { duration: Tokens.durationMicro } }
-                        Behavior on scale { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
+                    Text {
+                        visible: backend.smartChannelCount > 0 && heroCol.width >= 480
+                        text: qsTr("Double-click any archive playlist to edit")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.px(10)
+                        color: theme.mutedText
+                    }
+                }
 
-                        MouseArea {
-                            id: cardMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.tuneIndexRequested(index)
-                            onDoubleClicked: {
-                                if (ch.kind === "smart")
-                                    root.editPlaylistRequested(ch.id)
-                            }
-                        }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: heroCol.width < 460 ? 1 : (heroCol.width < 640 ? 2 : 3)
+                    columnSpacing: Tokens.spaceMd
+                    rowSpacing: Tokens.spaceSm
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: Tokens.spaceMd
-                            spacing: Tokens.spaceSm
+                    Repeater {
+                        model: Math.min(3, backend.totalChannelCount)
 
-                            Rectangle {
-                                implicitWidth: 36
-                                implicitHeight: 36
-                                radius: theme.controlRadius > 0 ? theme.controlRadius : 8
-                                color: ch.live ? theme.accentSoft : theme.surface2
+                        Rectangle {
+                            required property int index
+                            readonly property var ch: backend.channels[index]
 
-                                Icon {
-                                    anchors.centerIn: parent
-                                    name: ch.live ? "radio" : (ch.kind === "smart" ? "layers" : "film")
-                                    size: 16
-                                    color: ch.live ? theme.accent : theme.secondaryText
+                            Layout.fillWidth: true
+                            implicitHeight: Tokens.px(74)
+                            radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+                            color: cardMouse.containsMouse ? theme.surfaceRaised : theme.glassFill
+                            border.width: 1
+                            border.color: cardMouse.containsMouse ? theme.accentGlow : theme.hairline
+                            scale: cardMouse.pressed ? 0.98 : (cardMouse.containsMouse ? 1.012 : 1.0)
+
+                            Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
+                            Behavior on border.color { ColorAnimation { duration: Tokens.durationMicro } }
+                            Behavior on scale { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
+
+                            MouseArea {
+                                id: cardMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.tuneIndexRequested(index)
+                                onDoubleClicked: {
+                                    if (ch.kind === "smart")
+                                        root.editPlaylistRequested(ch.id)
                                 }
                             }
 
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: Tokens.spaceMd
+                                spacing: Tokens.spaceSm
 
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: ch.title
-                                    font.family: Tokens.sansFamily
-                                    font.pixelSize: Tokens.fontBody
-                                    font.weight: Font.DemiBold
-                                    color: theme.foreground
-                                    elide: Text.ElideRight
+                                Rectangle {
+                                    implicitWidth: Tokens.px(36)
+                                    implicitHeight: Tokens.px(36)
+                                    radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                                    color: ch.live ? theme.accentSoft : theme.surface2
+
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: ch.live ? "radio" : (ch.kind === "smart" ? "layers" : "film")
+                                        size: Tokens.px(16)
+                                        color: ch.live ? theme.accent : theme.secondaryText
+                                    }
                                 }
 
-                                Text {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: ch.category
-                                    font.family: Tokens.sansFamily
-                                    font.pixelSize: Tokens.fontCaption
-                                    color: theme.mutedText
-                                    elide: Text.ElideRight
+                                    spacing: 2
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: ch.title
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: Tokens.fontBody
+                                        font.weight: Font.DemiBold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: ch.subtitle.length > 0 ? ch.subtitle : ch.category
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: Tokens.fontCaption
+                                        color: theme.mutedText
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                         }
@@ -476,7 +576,7 @@ Item {
         anchors.centerIn: parent
         visible: backend.loading && backend.errorText.length === 0
         implicitWidth: loadingRow.implicitWidth + 44
-        implicitHeight: 54
+        implicitHeight: Tokens.px(54)
         fillColor: theme.glassFillStrong
         borderColor: theme.glassBorder
         cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
@@ -514,7 +614,7 @@ Item {
     GlassPanel {
         anchors.centerIn: parent
         visible: backend.errorText.length > 0
-        width: Math.min(460, parent.width - 48)
+        width: Math.min(Tokens.px(460), parent.width - 40)
         implicitHeight: errCol.implicitHeight + 48
         fillColor: theme.glassFillStrong
         borderColor: Qt.rgba(theme.liveColor.r, theme.liveColor.g, theme.liveColor.b, 0.55)
