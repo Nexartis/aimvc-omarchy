@@ -1170,7 +1170,7 @@ Basic.ApplicationWindow {
 
                     Text {
                         Layout.fillWidth: true
-                        text: backend.enrolled ? qsTr("aimvc-omarchy Creator Pass active") : qsTr("aimvc-omarchy Creator Pass")
+                        text: backend.enrolled ? qsTr("AI Music Video Channel & OCME Pass active") : qsTr("AI Music Video Channel & OCME Pass (Optional)")
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontBodySmall
                         font.weight: Font.DemiBold
@@ -1183,7 +1183,7 @@ Basic.ApplicationWindow {
                               ? (backend.enrolledCreatorDid.length > 0
                                  ? backend.enrolledEmail + " · " + backend.enrolledCreatorDid
                                  : backend.enrolledEmail)
-                              : qsTr("Verify once with your email to unlock 24/7 AI Music Video Channel & your free OCME Creator identity")
+                              : qsTr("Optional — only needed for the 24/7 AI Music Video Channel broadcast & OCME uploads. Bezz, playlists, and open streams never require an account.")
                         font.family: backend.enrolled ? Tokens.monoFamily : Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: backend.enrolled ? theme.accent : theme.mutedText

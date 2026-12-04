@@ -1926,6 +1926,25 @@ private slots:
         QCOMPARE(tgt.value("action").toString(), QString("publish"));
         QCOMPARE(tgt.value("showrunnerSlug").toString(), QString("omarchyrocks"));
         QCOMPARE(tgt.value("publishedSites").toArray().size(), 2);
+
+        // 6. Sentinel refresh URL normalization (always includes /api/auth/refresh).
+        QCOMPARE(Backend::sentinelRefreshUrl("https://dev-sentinel.ocmeregistry.com"),
+                 QString("https://dev-sentinel.ocmeregistry.com/api/auth/refresh"));
+        QCOMPARE(Backend::sentinelRefreshUrl("https://dev-sentinel.ocmeregistry.com/api/"),
+                 QString("https://dev-sentinel.ocmeregistry.com/api/auth/refresh"));
+        QCOMPARE(Backend::sentinelRefreshUrl("", "https://dev.musicvideochannel.ai"),
+                 QString("https://dev-sentinel.ocmeregistry.com/api/auth/refresh"));
+        QCOMPARE(Backend::sentinelRefreshUrl("", "https://www.musicvideochannel.ai"),
+                 QString("https://sentinel.ocmeregistry.com/api/auth/refresh"));
+
+        // 7. Auto-launch on unenrolled machine NEVER corks startup with enrollmentRequired!
+        QTemporaryDir freshDir;
+        Backend freshBe(freshDir.path());
+        freshBe.seedDefaultSmartChannelsIfMissing();
+        QSignalSpy enrollSpy(&freshBe, &Backend::enrollmentRequired);
+        freshBe.tuneSkinDefault("mvc-live", {}, {}, {}, {}, {}, 0, /*isAutoLaunch=*/true);
+        QCOMPARE(enrollSpy.count(), 0);
+        QVERIFY(freshBe.currentChannelId() != QString("mvc-live"));
     }
 };
 

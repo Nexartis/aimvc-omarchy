@@ -128,7 +128,7 @@ ModalSheet {
                     Layout.fillWidth: true
                     text: backend.enrolled
                           ? qsTr("Refresh your OCME Creator session to upload")
-                          : qsTr("Activate your free OCME Creator Pass first")
+                          : qsTr("Connect your optional OCME Creator Pass to upload")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBody
                     font.weight: Font.DemiBold
@@ -139,7 +139,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("One passwordless email verification provisions your canonical OCME Creator DID, unlocks direct-to-R2 video uploads with authoritative Split Sheets, and works across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, and cubicube.com.")
+                text: qsTr("Already in OCME? Enter your email to link this machine once. New to OCME? One email click provisions your free Creator DID for direct-to-R2 video uploads and Split Sheets across musicvideoshow.ai and omarchyrocks.com. Watching open channels & Bezz never requires sign-in.")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.secondaryText
@@ -154,13 +154,13 @@ ModalSheet {
                 ActionButton {
                     variant: "primary"
                     iconName: "sparkles"
-                    text: backend.enrolled ? qsTr("Re-verify email") : qsTr("Verify email & activate")
+                    text: backend.enrolled ? qsTr("Re-verify email") : qsTr("Connect email")
                     onClicked: root.openEnrollRequested()
                 }
 
                 ActionButton {
                     variant: "ghost"
-                    text: qsTr("Close")
+                    text: qsTr("Not now — keep watching")
                     onClicked: root.close()
                 }
             }

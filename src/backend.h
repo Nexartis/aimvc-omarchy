@@ -267,7 +267,7 @@ public:
     Q_INVOKABLE void tuneSkinDefault(const QString &channelId, const QString &itemId = {},
                                      const QString &fallbackTitle = {}, const QString &fallbackCreator = {},
                                      const QString &fallbackSourceUri = {}, const QString &fallbackConnector = {},
-                                     int fallbackDurationSec = 0);
+                                     int fallbackDurationSec = 0, bool isAutoLaunch = false);
 
     // Smart channels & Bezz playback operations.
     QString saveSmartChannel(SmartChannel channel);
@@ -343,6 +343,7 @@ public:
     // Pure helpers exposed for unit tests.
     static QString defaultMvcOrigin();
     static QString resolveOrigin(const QString &overrideOrigin);
+    static QString sentinelRefreshUrl(const QString &sentinelApiBase, const QString &mvcOrigin = {});
     static SessionResult parseSessionResponse(const QByteArray &jsonBytes);
     static qint64 jwtExpiresAtSec(const QString &jwt);
     static QVariantMap parseNowPlayingJson(const QByteArray &jsonBytes);

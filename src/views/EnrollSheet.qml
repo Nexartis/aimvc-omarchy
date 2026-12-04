@@ -2,19 +2,18 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// One-time passwordless aimvc-omarchy Creator Pass & machine enrollment modal.
-// Unlocks the hosted 24/7 AI Music Video Channel live stream AND provisions
-// an OCME Creator identity + DID usable across musicvideochannel.ai,
-// musicvideoshow.ai, ocmeco.org, and cubicube.com.
-// Bezz & personal VoD archive features remain 100% local and account-free.
+// Optional one-time passwordless aimvc-omarchy machine authorization & OCME Creator Pass.
+// ONLY needed for the hosted 24/7 AI Music Video Channel live broadcast & OCME uploads.
+// Bezz AI curation, playlists, open-stream connectors (YouTube, PeerTube, Internet Archive,
+// NASA 4K, CCC, iptv-org), custom M3U lists, local videos, and LAN casting NEVER require an account.
 ModalSheet {
     id: root
     objectName: "enrollSheet"
 
-    title: qsTr("Unlock AI Music Video Channel")
-    subtitle: qsTr("Free one-time email verification · aimvc-omarchy Creator Pass")
+    title: qsTr("Optional · Connect AI Music Video Channel")
+    subtitle: qsTr("Only needed for the 24/7 AI Music Video Channel broadcast & OCME uploads")
     iconName: "radio"
-    sheetWidth: 530
+    sheetWidth: 550
 
     onOpened: {
         if (!backend.enrollWaiting)
@@ -32,7 +31,55 @@ ModalSheet {
         }
     }
 
-    // Ecosystem creator value + local privacy callout
+    // Reassurance callout: app is NEVER locked/corked without signing in
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: freeCol.implicitHeight + 20
+        radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+        color: theme.surface2
+        border.width: 1
+        border.color: theme.hairline
+
+        ColumnLayout {
+            id: freeCol
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 4
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Icon {
+                    name: "check"
+                    size: 14
+                    color: theme.accent
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("100% optional — the rest of aimvc-omarchy never requires an account")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBodySmall
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Bezz AI curation, your playlists, YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, custom M3U streams, local videos, and LAN casting all work completely free with zero sign-in.")
+                font.family: Tokens.sansFamily
+                font.pixelSize: Tokens.fontCaption
+                color: theme.secondaryText
+                lineHeight: 1.35
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    // Clear two-path explanation: Existing OCME member vs Brand-new Creator
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: infoCol.implicitHeight + 24
@@ -59,7 +106,7 @@ ModalSheet {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Start as a Creator across the Open Commercial Media Ecosystem (OCME)")
+                    text: qsTr("One passwordless link for AI Music Video Channel & OCME")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold
@@ -70,17 +117,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Verify once to unlock 24/7 1080p streaming on this Omarchy desktop and activate your free OCME Creator identity — one passwordless login across musicvideochannel.ai, musicvideoshow.ai, ocmeco.org, and cubicube.com.")
-                font.family: Tokens.sansFamily
-                font.pixelSize: Tokens.fontCaption
-                color: theme.secondaryText
-                lineHeight: 1.35
-                wrapMode: Text.Wrap
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: qsTr("Share your videos with Showrunners (including AI Music Video Show & omarchyrocks.com), set up collaborator split sheets, and claim your OCME Creator CubiCube® free for 6 months with a .link domain.*")
+                text: qsTr("• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.foreground
@@ -90,11 +127,11 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Bezz and your personal VoD archive always stay 100% local and account-free.")
+                text: qsTr("• New to OCME? One click creates your free Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — including an optional free 6-month Creator CubiCube® + .link domain.*")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
-                color: theme.mutedText
-                lineHeight: 1.3
+                color: theme.secondaryText
+                lineHeight: 1.35
                 wrapMode: Text.Wrap
             }
         }
@@ -135,14 +172,14 @@ ModalSheet {
             ActionButton {
                 variant: "primary"
                 iconName: "sparkles"
-                text: backend.enrollBusy ? qsTr("Sending link...") : qsTr("Send Magic Link")
+                text: backend.enrollBusy ? qsTr("Sending link...") : qsTr("Send 1-Click Link")
                 enabled: emailInput.text.trim().length > 3 && !backend.enrollBusy
                 onClicked: backend.startEnrollment(emailInput.text)
             }
 
             ActionButton {
-                variant: "ghost"
-                text: qsTr("Keep browsing local archive")
+                variant: "subtle"
+                text: qsTr("Skip — Keep Using Free Channels & Bezz")
                 onClicked: root.close()
             }
         }
@@ -187,7 +224,7 @@ ModalSheet {
 
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("Waiting for magic link click...")
+                        text: qsTr("Waiting for 1-click email confirmation...")
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontBody
                         font.weight: Font.DemiBold

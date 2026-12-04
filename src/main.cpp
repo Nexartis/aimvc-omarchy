@@ -247,7 +247,7 @@ int main(int argc, char *argv[]) {
     else if (!lookMode && backend.autoTuneOnLaunch())
         backend.tuneSkinDefault(skin.defaultChannelId(), skin.defaultItemId(), skin.defaultTitle(),
                                 skin.defaultCreator(), skin.defaultSourceUri(), skin.defaultConnector(),
-                                skin.defaultDurationSec());
+                                skin.defaultDurationSec(), /*isAutoLaunch=*/true);
 
     syncPlatform();
 

@@ -68,7 +68,7 @@ Basic.Popup {
             { title: qsTr("Cast to TV or screen"), subtitle: qsTr("Multi-screen"), icon: "cast", shortcut: "C", actionId: "cast" },
             { title: qsTr("Have a video to share? (Upload)"), subtitle: qsTr("OCME Creator"), icon: "upload", shortcut: "U", actionId: "shareVideo" },
             { title: qsTr("Surprise Me (Bezz crate-dig)"), subtitle: qsTr("Bezz VJ"), icon: "sparkles", shortcut: "", actionId: "bezzSurprise" },
-            { title: backend.enrolled ? qsTr("aimvc-omarchy Creator Pass active") : qsTr("Verify email"), subtitle: "OCME Creator Pass", icon: "shield", shortcut: "", actionId: "enroll" },
+            { title: backend.enrolled ? qsTr("AI Music Video Channel & OCME Pass active") : qsTr("Connect AI Music Video Channel (Optional)"), subtitle: "OCME Creator Pass", icon: "shield", shortcut: "", actionId: "enroll" },
             { title: qsTr("Reset player volume to 100%"), subtitle: qsTr("Audio"), icon: "volume", shortcut: "0", actionId: "resetVolume" },
             { title: qsTr("Restore default playlists"), subtitle: qsTr("Playlist Studio"), icon: "layers", shortcut: "", actionId: "restoreDefaults" },
             { title: qsTr("New playlist"), subtitle: qsTr("Playlist Studio"), icon: "folder", shortcut: "", actionId: "newPlaylist" },

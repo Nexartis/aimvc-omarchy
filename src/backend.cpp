@@ -1497,9 +1497,19 @@ bool Backend::tuneChannelById(const QString &channelId, bool fromAgent) {
 void Backend::tuneSkinDefault(const QString &channelId, const QString &itemId,
                               const QString &fallbackTitle, const QString &fallbackCreator,
                               const QString &fallbackSourceUri, const QString &fallbackConnector,
-                              int fallbackDurationSec) {
+                              int fallbackDurationSec, bool isAutoLaunch) {
     const QString targetCh = channelId.trimmed();
     const QString targetItem = itemId.trimmed();
+
+    // Never "cork" first launch with a login wall: if auto-tuning on startup would hit the
+    // optional Sentinel-gated AI Music Video Channel before the user has enrolled, silently
+    // start an open/account-free playlist instead (or stay peacefully on Home).
+    if (isAutoLaunch && targetCh == QStringLiteral("mvc-live") && !enrolled()) {
+        if (!m_smartChannels.isEmpty()) {
+            tuneChannelById(m_smartChannels.constFirst().id, false);
+        }
+        return;
+    }
 
     if (!targetCh.isEmpty()) {
         if (!targetItem.isEmpty()) {
@@ -1983,6 +1993,22 @@ void Backend::saveEnrollment() const {
     omarchy::fs::writeAtomicFile(path, QJsonDocument(obj).toJson(QJsonDocument::Indented), /*ownerOnly=*/true);
 }
 
+QString Backend::sentinelRefreshUrl(const QString &sentinelApiBase, const QString &mvcOrigin) {
+    QString apiBase = sentinelApiBase.trimmed();
+    if (apiBase.isEmpty()) {
+        const QString origin = resolveOrigin(mvcOrigin);
+        const bool isDev = origin.contains(QStringLiteral("dev.")) || origin.contains(QStringLiteral("127.0.0.1"))
+                           || origin.contains(QStringLiteral("localhost"));
+        apiBase = isDev ? QStringLiteral("https://dev-sentinel.ocmeregistry.com")
+                        : QStringLiteral("https://sentinel.ocmeregistry.com");
+    }
+    while (apiBase.endsWith(QLatin1Char('/')))
+        apiBase.chop(1);
+    if (!apiBase.endsWith(QStringLiteral("/api")))
+        apiBase += QStringLiteral("/api");
+    return apiBase + QStringLiteral("/auth/refresh");
+}
+
 void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefresh) {
     if (!callback)
         return;
@@ -2006,18 +2032,9 @@ void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefres
         return; // Single-flight serialized refresh (Sentinel rotates & revokes the old token immediately).
 
     m_sentinelRefreshing = true;
-    QString apiBase = m_sentinelApiUrl.trimmed();
-    if (apiBase.isEmpty()) {
-        const QString origin = resolveOrigin(m_mvcOrigin);
-        const bool isDev = origin.contains(QStringLiteral("dev.")) || origin.contains(QStringLiteral("127.0.0.1"))
-                           || origin.contains(QStringLiteral("localhost"));
-        apiBase = isDev ? QStringLiteral("https://dev-sentinel.ocmeregistry.com")
-                        : QStringLiteral("https://sentinel.ocmeregistry.com");
-    }
-    while (apiBase.endsWith(QLatin1Char('/')))
-        apiBase.chop(1);
+    const QString refreshEndpoint = sentinelRefreshUrl(m_sentinelApiUrl, m_mvcOrigin);
 
-    QNetworkRequest req(QUrl(apiBase + QStringLiteral("/auth/refresh")));
+    QNetworkRequest req((QUrl(refreshEndpoint)));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setRawHeader("Accept", "application/json");
