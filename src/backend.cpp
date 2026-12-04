@@ -1602,6 +1602,13 @@ void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &
 bool Backend::tryRecoverSmartTrack(const QString &reason) {
     if (!currentIsSmart())
         return false;
+    // Never retry or advance the playlist cursor when a required local helper (e.g. yt-dlp) is missing.
+    if (reason.contains(QStringLiteral("yt-dlp"), Qt::CaseInsensitive)
+        && (reason.contains(QStringLiteral("not found"), Qt::CaseInsensitive)
+            || reason.contains(QStringLiteral("not installed"), Qt::CaseInsensitive)
+            || reason.contains(QStringLiteral("install"), Qt::CaseInsensitive))) {
+        return false;
+    }
     SmartChannel *sc = findSmartChannelMut(currentChannelId());
     if (!sc || sc->items.isEmpty())
         return false;
