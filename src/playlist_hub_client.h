@@ -25,12 +25,25 @@ public:
 
     void searchPlaylistsAsync(const QString &query, const QString &tag, const QString &sort, int limit,
                               JsonCallback cb);
+    void searchPlaylistsAsync(const QString &query, const QString &tag, const QString &genre,
+                              const QString &mood, bool featuredOnly, const QString &sort, int limit,
+                              JsonCallback cb);
 
     void fetchPlaylistAsync(const QString &idOrSlug, bool recordImport, ImportCallback cb);
 
     void publishPlaylistAsync(const SmartChannel &channel, const QString &authorHandle,
                               const QString &description, const QStringList &tags,
-                              const QString &bearerToken, JsonCallback cb);
+                              const QString &bearerToken, JsonCallback cb,
+                              const QString &deviceId = {}, const QString &creatorDid = {});
+
+    void ratePlaylistAsync(const QString &idOrSlug, int score, const QString &bearerToken,
+                           const QString &deviceId, const QString &creatorDid, JsonCallback cb);
+
+    void fetchCommentsAsync(const QString &idOrSlug, int limit, JsonCallback cb);
+
+    void postCommentAsync(const QString &idOrSlug, const QString &body, const QString &authorHandle,
+                          const QString &bearerToken, const QString &deviceId,
+                          const QString &creatorDid, JsonCallback cb);
 
     void monitorFeedAsync(const QString &sinceIso, const QStringList &tags, int limit, JsonCallback cb);
 

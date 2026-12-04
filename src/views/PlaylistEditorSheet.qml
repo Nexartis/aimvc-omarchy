@@ -3,9 +3,8 @@ import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import OmarchyUI
 
-// Playlist Studio modal: inspect tracks, drag-and-drop reorder, delete items,
-// edit title/folder/playMode, shuffle, deduplicate, health-check links, or
-// expand with Bezz recursive discovery.
+// Playlist Studio: effortless creation, metadata authoring, drag or 1-click
+// track reordering, quick URL additions, link health checks, and Bezz expansion.
 ModalSheet {
     id: root
     objectName: "playlistEditorSheet"
@@ -14,16 +13,24 @@ ModalSheet {
 
     title: qsTr("Playlist Studio")
     subtitle: backend.editorModel.count > 0
-              ? qsTr("%Ln tracks · %1 · Drag handle to reorder", "", backend.editorModel.count)
+              ? qsTr("%Ln tracks · %1 · Drag or use ↑↓ to reorder", "", backend.editorModel.count)
                     .arg(backend.editorModel.totalDurationLabel)
-              : qsTr("Organize tracks, reorder, check links, or expand with Bezz")
+              : qsTr("Add metadata, drop URLs, reorder tracks, or expand with Bezz")
     iconName: "layers"
-    sheetWidth: 680
+    sheetWidth: 720
 
     property int selectedRow: -1
     property int draggingRow: -1
     property string draggingTitle: ""
-    readonly property bool editingMetaText: titleInput.activeFocusField || folderInput.activeFocusField
+    property bool showDetails: false
+    readonly property bool editingMetaText: titleInput.activeFocusField
+                                            || folderInput.activeFocusField
+                                            || genreInput.activeFocusField
+                                            || moodInput.activeFocusField
+                                            || tagsInput.activeFocusField
+                                            || descInput.activeFocusField
+                                            || noteInput.activeFocusField
+                                            || addUrlInput.activeFocusField
 
     Shortcut {
         sequence: "Up"
@@ -65,6 +72,13 @@ ModalSheet {
     onOpened: {
         titleInput.text = backend.editorTitle
         folderInput.text = backend.editorFolder
+        genreInput.text = backend.editorGenre
+        moodInput.text = backend.editorMood
+        tagsInput.text = backend.editorTagsCsv
+        descInput.text = backend.editorDescription
+        noteInput.text = backend.editorCuratorNote
+        addUrlInput.text = ""
+        showDetails = (backend.editorModel.count === 0)
         selectedRow = backend.editorModel.count > 0 ? 0 : -1
         draggingRow = -1
     }
@@ -72,6 +86,12 @@ ModalSheet {
     onClosed: {
         titleInput.clearFocus()
         folderInput.clearFocus()
+        genreInput.clearFocus()
+        moodInput.clearFocus()
+        tagsInput.clearFocus()
+        descInput.clearFocus()
+        noteInput.clearFocus()
+        addUrlInput.clearFocus()
         draggingRow = -1
         backend.closePlaylistEditor()
     }
@@ -80,10 +100,20 @@ ModalSheet {
         if (backend.editorChannelId.length === 0)
             return
         const mode = overrideMode !== undefined ? overrideMode : backend.editorPlayMode
-        backend.updatePlaylistMeta(backend.editorChannelId, titleInput.text, folderInput.text, mode)
+        backend.updatePlaylistMeta(
+            backend.editorChannelId,
+            titleInput.text,
+            folderInput.text,
+            mode,
+            descInput.text,
+            genreInput.text,
+            moodInput.text,
+            tagsInput.text,
+            noteInput.text
+        )
     }
 
-    // Metadata editor row (wraps gracefully on narrow Hyprland tiles)
+    // Primary metadata row: Title, Folder, Play Mode
     GridLayout {
         Layout.fillWidth: true
         columns: root.width < 520 ? 1 : 3
@@ -102,7 +132,7 @@ ModalSheet {
         SearchField {
             id: folderInput
             Layout.fillWidth: root.width < 520
-            Layout.preferredWidth: root.width < 520 ? -1 : 158
+            Layout.preferredWidth: root.width < 520 ? -1 : 150
             iconName: "folder"
             placeholderText: qsTr("Folder")
             onEditingFinished: root.commitMeta()
@@ -161,6 +191,76 @@ ModalSheet {
         }
     }
 
+    // Collapsible Rich Metadata Panel (Genre, Mood, Tags, Description, Curator Note)
+    Rectangle {
+        Layout.fillWidth: true
+        visible: root.showDetails
+        implicitHeight: metaCol.implicitHeight + 16
+        radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+        color: theme.surface1
+        border.width: 1
+        border.color: theme.hairline
+
+        ColumnLayout {
+            id: metaCol
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 6
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.width < 520 ? 1 : 3
+                columnSpacing: 6
+                rowSpacing: 6
+
+                SearchField {
+                    id: genreInput
+                    Layout.fillWidth: true
+                    iconName: "film"
+                    placeholderText: qsTr("Genre (e.g. e/acc & Future)")
+                    onEditingFinished: root.commitMeta()
+                    onAccepted: root.commitMeta()
+                }
+
+                SearchField {
+                    id: moodInput
+                    Layout.fillWidth: true
+                    iconName: "sparkles"
+                    placeholderText: qsTr("Mood (e.g. Nocturnal)")
+                    onEditingFinished: root.commitMeta()
+                    onAccepted: root.commitMeta()
+                }
+
+                SearchField {
+                    id: tagsInput
+                    Layout.fillWidth: true
+                    iconName: "layers"
+                    placeholderText: qsTr("Tags (omarchy, e/acc, synth)")
+                    onEditingFinished: root.commitMeta()
+                    onAccepted: root.commitMeta()
+                }
+            }
+
+            SearchField {
+                id: descInput
+                Layout.fillWidth: true
+                iconName: "edit-3"
+                placeholderText: qsTr("Short description for discovery & sharing...")
+                onEditingFinished: root.commitMeta()
+                onAccepted: root.commitMeta()
+            }
+
+            SearchField {
+                id: noteInput
+                Layout.fillWidth: true
+                iconName: "star"
+                placeholderText: qsTr("Curator note or viewing tip (optional)...")
+                onEditingFinished: root.commitMeta()
+                onAccepted: root.commitMeta()
+            }
+        }
+    }
+
     // Action toolbar
     Flow {
         Layout.fillWidth: true
@@ -172,9 +272,17 @@ ModalSheet {
             text: qsTr("Play")
             enabled: backend.editorModel.count > 0
             onClicked: {
+                root.commitMeta()
                 backend.tuneChannelById(backend.editorChannelId, false)
                 root.close()
             }
+        }
+
+        ActionButton {
+            variant: root.showDetails ? "primary" : "ghost"
+            iconName: "edit-3"
+            text: root.showDetails ? qsTr("Hide Metadata") : qsTr("Metadata")
+            onClicked: root.showDetails = !root.showDetails
         }
 
         ActionButton {
@@ -213,7 +321,10 @@ ModalSheet {
             variant: "ghost"
             iconName: "share-2"
             text: qsTr("Share")
-            onClicked: root.shareRequested(backend.editorChannelId)
+            onClicked: {
+                root.commitMeta()
+                root.shareRequested(backend.editorChannelId)
+            }
         }
 
         ActionButton {
@@ -236,11 +347,39 @@ ModalSheet {
         }
     }
 
-    // Track list container with drag-and-drop reordering (responsive height for short tiles)
+    // Quick-add track URL bar
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+
+        SearchField {
+            id: addUrlInput
+            Layout.fillWidth: true
+            iconName: "plus"
+            placeholderText: qsTr("Paste a YouTube, PeerTube, Archive, or HLS video URL to append...")
+            onAccepted: {
+                if (backend.editorAddTrackUrl(addUrlInput.text))
+                    addUrlInput.text = ""
+            }
+        }
+
+        ActionButton {
+            variant: "ghost"
+            iconName: "plus"
+            text: qsTr("Add URL")
+            enabled: addUrlInput.text.trim().length > 0
+            onClicked: {
+                if (backend.editorAddTrackUrl(addUrlInput.text))
+                    addUrlInput.text = ""
+            }
+        }
+    }
+
+    // Track list container with drag-and-drop + instant ↑↓ reordering
     Item {
         id: listContainer
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(120, Math.min(320, root.maxSheetHeight - 315))
+        Layout.preferredHeight: Math.max(120, Math.min(root.showDetails ? 210 : 310, root.maxSheetHeight - (root.showDetails ? 450 : 345)))
 
         Rectangle {
             anchors.fill: parent
@@ -335,11 +474,11 @@ ModalSheet {
                         anchors.fill: parent
                         anchors.leftMargin: 8
                         anchors.rightMargin: 8
-                        spacing: 8
+                        spacing: 6
 
                         // Drag handle
                         Item {
-                            implicitWidth: 22
+                            implicitWidth: 20
                             implicitHeight: 34
 
                             Icon {
@@ -379,7 +518,7 @@ ModalSheet {
 
                         // Position index
                         Text {
-                            Layout.preferredWidth: 22
+                            Layout.preferredWidth: 20
                             text: String(trackRow.rowIndex + 1).padStart(2, "0")
                             font.family: Tokens.monoFamily
                             font.pixelSize: 11
@@ -423,27 +562,88 @@ ModalSheet {
                             }
                         }
 
-                        // Connector badge (hidden on ultra-narrow tiles to preserve title readability)
+                        // Connector badge
                         PillBadge {
-                            visible: root.width >= 480
+                            visible: root.width >= 540
                             text: trackRow.connector.toUpperCase()
                             variant: trackRow.connector === "iptv_org" ? "live" : "subtle"
                         }
 
                         // Duration label
                         Text {
-                            visible: root.width >= 440 && trackRow.durationLabel.length > 0
+                            visible: root.width >= 480 && trackRow.durationLabel.length > 0
                             text: trackRow.durationLabel
                             font.family: Tokens.monoFamily
                             font.pixelSize: 11
                             color: theme.mutedText
                         }
 
+                        // Instant 1-click Move Up / Move Down buttons
+                        Rectangle {
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            radius: 6
+                            color: upMouse.containsMouse && trackRow.rowIndex > 0 ? theme.accentSoft : "transparent"
+                            opacity: trackRow.rowIndex > 0 ? 1.0 : 0.25
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "↑"
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                                color: upMouse.containsMouse && trackRow.rowIndex > 0 ? theme.accent : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                id: upMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: trackRow.rowIndex > 0
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    const target = trackRow.rowIndex - 1
+                                    backend.editorMoveItem(trackRow.rowIndex, target)
+                                    root.selectedRow = target
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            radius: 6
+                            color: downMouse.containsMouse && trackRow.rowIndex < backend.editorModel.count - 1 ? theme.accentSoft : "transparent"
+                            opacity: trackRow.rowIndex < backend.editorModel.count - 1 ? 1.0 : 0.25
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "↓"
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                                color: downMouse.containsMouse && trackRow.rowIndex < backend.editorModel.count - 1 ? theme.accent : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                id: downMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: trackRow.rowIndex < backend.editorModel.count - 1
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    const target = trackRow.rowIndex + 1
+                                    backend.editorMoveItem(trackRow.rowIndex, target)
+                                    root.selectedRow = target
+                                }
+                            }
+                        }
+
                         // Play this track
                         IconButton {
                             iconName: "play"
                             iconSize: 13
-                            buttonSize: 28
+                            buttonSize: 26
                             circular: true
                             tooltip: qsTr("Play track")
                             onClicked: {
@@ -456,7 +656,7 @@ ModalSheet {
                         IconButton {
                             iconName: "trash"
                             iconSize: 13
-                            buttonSize: 28
+                            buttonSize: 26
                             circular: true
                             tooltip: qsTr("Remove track")
                             onClicked: backend.editorRemoveItem(trackRow.rowIndex)
@@ -481,12 +681,13 @@ ModalSheet {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("This playlist is empty")
+                    text: qsTr("This playlist is empty — paste a URL above or let Bezz fill it")
                     horizontalAlignment: Text.AlignHCenter
                     font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontBody
+                    font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.Medium
                     color: theme.secondaryText
+                    wrapMode: Text.Wrap
                 }
 
                 ActionButton {
@@ -548,7 +749,7 @@ ModalSheet {
 
         Text {
             Layout.fillWidth: true
-            text: qsTr("Double-click a track to play immediately · Ctrl+Z undoes edits")
+            text: qsTr("Drag handle, click ↑↓, or press Alt+↑/↓ to reorder · Ctrl+Z undoes edits")
             font.family: Tokens.sansFamily
             font.pixelSize: 11
             color: theme.mutedText

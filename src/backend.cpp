@@ -490,6 +490,31 @@ QString Backend::editorPlayMode() const {
     return sc ? sc->playMode : QStringLiteral("sequential");
 }
 
+QString Backend::editorDescription() const {
+    const SmartChannel *sc = findSmartChannel(m_editorChannelId);
+    return sc ? sc->description : QString();
+}
+
+QString Backend::editorGenre() const {
+    const SmartChannel *sc = findSmartChannel(m_editorChannelId);
+    return sc ? sc->genre : QString();
+}
+
+QString Backend::editorMood() const {
+    const SmartChannel *sc = findSmartChannel(m_editorChannelId);
+    return sc ? sc->mood : QString();
+}
+
+QString Backend::editorTagsCsv() const {
+    const SmartChannel *sc = findSmartChannel(m_editorChannelId);
+    return sc ? sc->tags.join(QStringLiteral(", ")) : QString();
+}
+
+QString Backend::editorCuratorNote() const {
+    const SmartChannel *sc = findSmartChannel(m_editorChannelId);
+    return sc ? sc->curatorNote : QString();
+}
+
 void Backend::setPlaying(bool playing) {
     if (m_playing == playing)
         return;
@@ -877,7 +902,8 @@ QString Backend::createPlaylist(const QString &title, const QString &folder) {
 }
 
 bool Backend::updatePlaylistMeta(const QString &channelId, const QString &title, const QString &folder,
-                                 const QString &playMode) {
+                                 const QString &playMode, const QString &description, const QString &genre,
+                                 const QString &mood, const QString &tagsCsv, const QString &curatorNote) {
     SmartChannel *sc = findSmartChannelMut(channelId);
     if (!sc)
         return false;
@@ -888,6 +914,23 @@ bool Backend::updatePlaylistMeta(const QString &channelId, const QString &title,
     const QString mode = playMode.trimmed().toLower();
     if (mode == QStringLiteral("sequential") || mode == QStringLiteral("shuffle") || mode == QStringLiteral("loop"))
         sc->playMode = mode;
+    if (!description.isNull())
+        sc->description = description.trimmed().left(600);
+    if (!genre.isNull())
+        sc->genre = genre.trimmed().left(48);
+    if (!mood.isNull())
+        sc->mood = mood.trimmed().left(48);
+    if (!tagsCsv.isNull()) {
+        QStringList nextTags;
+        for (const QString &part : tagsCsv.split(QRegularExpression(QStringLiteral("[,;]")))) {
+            const QString t = part.trimmed().toLower().left(32);
+            if (t.size() >= 2 && !nextTags.contains(t) && nextTags.size() < 12)
+                nextTags.append(t);
+        }
+        sc->tags = nextTags;
+    }
+    if (!curatorNote.isNull())
+        sc->curatorNote = curatorNote.trimmed().left(400);
     sc->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     refreshSmartChannelSubtitle(*sc);
     saveSmartChannels();
@@ -1059,6 +1102,52 @@ void Backend::editorRemoveItem(int row) {
     pushUndoSnapshot(tr("Remove track"));
     if (m_editorModel.removeItem(row))
         syncEditorToSmartChannel();
+}
+
+bool Backend::editorAddTrackUrl(const QString &url, const QString &title) {
+    if (m_editorChannelId.isEmpty())
+        return false;
+    const QString cleanedUrl = url.trimmed();
+    if (!PlaylistCodec::isSafeExternalUrl(cleanedUrl, false)) {
+        showToast(tr("Enter a valid public https:// video or stream URL"), QStringLiteral("error"));
+        return false;
+    }
+
+    const QUrl parsed(cleanedUrl);
+    const QString host = parsed.host().toLower();
+    QString connector = QStringLiteral("iptv");
+    if (host.contains(QStringLiteral("youtube.com")) || host.contains(QStringLiteral("youtu.be")))
+        connector = QStringLiteral("youtube");
+    else if (host.contains(QStringLiteral("archive.org")))
+        connector = QStringLiteral("archive");
+    else if (host.contains(QStringLiteral("media.ccc.de")))
+        connector = QStringLiteral("ccc");
+    else if (host.contains(QStringLiteral("peertube")) || parsed.path().contains(QStringLiteral("/videos/watch/")))
+        connector = QStringLiteral("peertube");
+
+    MediaItem item;
+    item.id = QStringLiteral("usr-%1").arg(QDateTime::currentMSecsSinceEpoch());
+    item.connector = connector;
+    item.sourceUri = cleanedUrl;
+    if (cleanedUrl.endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive)
+        || cleanedUrl.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)
+        || cleanedUrl.endsWith(QStringLiteral(".webm"), Qt::CaseInsensitive)) {
+        item.playableUrl = cleanedUrl;
+    }
+    item.title = title.trimmed().isEmpty() ? (host + QStringLiteral(" · ") + parsed.fileName()) : title.trimmed().left(160);
+    if (item.title.endsWith(QStringLiteral(" · ")))
+        item.title = host;
+    item.creator = host;
+
+    pushUndoSnapshot(tr("Add track"));
+    const int added = m_editorModel.appendItems({item}, true);
+    if (added == 0) {
+        showToast(tr("That track is already in this playlist"));
+        return false;
+    }
+    syncEditorToSmartChannel();
+    showToast(tr("Added track to playlist"), QStringLiteral("success"));
+    return true;
 }
 
 void Backend::editorShuffle() {
@@ -1248,6 +1337,14 @@ void Backend::publishPlaylistToHub(const QString &channelId, const QString &auth
     const SmartChannel *sc = findSmartChannel(channelId);
     if (!sc || m_communityShareBusy)
         return;
+
+    if (!enrolled()) {
+        showToast(tr("Enroll this Omarchy machine to share playlists in the Community Hub"), QStringLiteral("info"));
+        emit enrollmentRequiredForSharing();
+        return;
+    }
+
+    const SmartChannel scCopy = *sc;
     m_communityShareBusy = true;
     m_lastCommunityShareUrl.clear();
     emit shareChanged();
@@ -1263,22 +1360,177 @@ void Backend::publishPlaylistToHub(const QString &channelId, const QString &auth
             tags.append(t);
     }
 
-    m_playlistHub.publishPlaylistAsync(
-        *sc, handle, description, tags, m_sentinelAccessToken,
-        [this](bool ok, const QJsonObject &payload, const QString &err) {
+    ensureSentinelAccessToken([this, scCopy, handle, description, tags](bool tokOk, const QString &token,
+                                                                        const QString &tokErr) {
+        if (!tokOk || token.isEmpty()) {
             m_communityShareBusy = false;
-            const QJsonObject pl = payload.value(QStringLiteral("playlist")).toObject();
-            const QString url = pl.value(QStringLiteral("url")).toString().trimmed();
-            if (ok && !url.isEmpty()) {
-                m_lastCommunityShareUrl = url;
-                if (QClipboard *cb = QGuiApplication::clipboard())
-                    cb->setText(url);
-                showToast(tr("Shared to Community Hub & copied URL"), QStringLiteral("success"));
-            } else {
-                showToast(err.isEmpty() ? tr("Community Hub publish failed") : err, QStringLiteral("error"));
-            }
             emit shareChanged();
+            showToast(tokErr.isEmpty() ? tr("Verify your machine enrollment to share playlists.") : tokErr,
+                      QStringLiteral("error"));
+            emit enrollmentRequiredForSharing();
+            return;
+        }
+        m_playlistHub.publishPlaylistAsync(
+            scCopy, handle, description, tags, token,
+            [this](bool ok, const QJsonObject &payload, const QString &err) {
+                m_communityShareBusy = false;
+                const QJsonObject pl = payload.value(QStringLiteral("playlist")).toObject();
+                const QString url = pl.value(QStringLiteral("url")).toString().trimmed();
+                if (ok && !url.isEmpty()) {
+                    m_lastCommunityShareUrl = url;
+                    if (QClipboard *cb = QGuiApplication::clipboard())
+                        cb->setText(url);
+                    showToast(tr("Published to Community Hub & copied link"), QStringLiteral("success"));
+                } else {
+                    showToast(err.isEmpty() ? tr("Community Hub publish failed") : err, QStringLiteral("error"));
+                }
+                emit shareChanged();
+            },
+            m_enrolledDeviceId, m_enrolledCreatorDid);
+    });
+}
+
+void Backend::refreshCommunityPlaylists(const QString &query, const QString &tag, const QString &genre,
+                                        bool featuredOnly, const QString &sort) {
+    m_communityLoading = true;
+    m_communityError.clear();
+    emit communityHubChanged();
+
+    m_playlistHub.searchPlaylistsAsync(
+        query, tag, genre, QString(), featuredOnly, sort, 24,
+        [this](bool ok, const QJsonObject &payload, const QString &err) {
+            m_communityLoading = false;
+            if (!ok) {
+                m_communityError = err.isEmpty() ? tr("Could not reach the Community Hub.") : err;
+                emit communityHubChanged();
+                return;
+            }
+            QVariantList list;
+            for (const QJsonValue &v : payload.value(QStringLiteral("playlists")).toArray())
+                list.append(v.toObject().toVariantMap());
+            m_communityPlaylists = list;
+            m_communityError.clear();
+            emit communityHubChanged();
         });
+}
+
+void Backend::importCommunityPlaylist(const QString &idOrSlug, bool tuneNow) {
+    m_playlistHub.fetchPlaylistAsync(
+        idOrSlug, true, [this, tuneNow](bool ok, const SmartChannel &ch, const QJsonObject &, const QString &err) {
+            if (!ok) {
+                showToast(err.isEmpty() ? tr("Could not import community playlist") : err, QStringLiteral("error"));
+                return;
+            }
+            const QString savedId = saveSmartChannel(ch);
+            showToast(tr("Imported \"%1\" (%Ln tracks)", "", static_cast<int>(ch.items.size())).arg(ch.title),
+                      QStringLiteral("success"));
+            if (tuneNow && !savedId.isEmpty())
+                tuneChannelById(savedId, false);
+        });
+}
+
+void Backend::rateCommunityPlaylist(const QString &idOrSlug, int score) {
+    if (!enrolled()) {
+        showToast(tr("Enroll this Omarchy machine to rate community playlists"), QStringLiteral("info"));
+        emit enrollmentRequiredForSharing();
+        return;
+    }
+    const int clamped = qBound(1, score, 5);
+    ensureSentinelAccessToken([this, idOrSlug, clamped](bool tokOk, const QString &token, const QString &tokErr) {
+        if (!tokOk || token.isEmpty()) {
+            showToast(tokErr.isEmpty() ? tr("Verify your machine enrollment to rate playlists.") : tokErr,
+                      QStringLiteral("error"));
+            emit enrollmentRequiredForSharing();
+            return;
+        }
+        m_playlistHub.ratePlaylistAsync(
+            idOrSlug, clamped, token, m_enrolledDeviceId, m_enrolledCreatorDid,
+            [this, idOrSlug](bool ok, const QJsonObject &payload, const QString &err) {
+                if (!ok) {
+                    showToast(err.isEmpty() ? tr("Could not submit rating") : err, QStringLiteral("error"));
+                    return;
+                }
+                const double avg = payload.value(QStringLiteral("ratingAvg")).toDouble();
+                const int cnt = payload.value(QStringLiteral("ratingCount")).toInt();
+                for (int i = 0; i < m_communityPlaylists.size(); ++i) {
+                    QVariantMap row = m_communityPlaylists.at(i).toMap();
+                    if (row.value(QStringLiteral("id")).toString() == idOrSlug
+                        || row.value(QStringLiteral("slug")).toString() == idOrSlug) {
+                        row.insert(QStringLiteral("ratingAvg"), avg);
+                        row.insert(QStringLiteral("ratingCount"), cnt);
+                        m_communityPlaylists[i] = row;
+                        break;
+                    }
+                }
+                emit communityHubChanged();
+                showToast(tr("Rating saved (%1★)").arg(QString::number(avg, 'f', 1)), QStringLiteral("success"));
+            });
+    });
+}
+
+void Backend::loadCommunityComments(const QString &idOrSlug) {
+    m_activeCommentsPlaylistId = idOrSlug;
+    m_communityCommentsLoading = true;
+    m_communityComments.clear();
+    emit communityHubChanged();
+
+    m_playlistHub.fetchCommentsAsync(idOrSlug, 30, [this, idOrSlug](bool ok, const QJsonObject &payload, const QString &) {
+        if (m_activeCommentsPlaylistId != idOrSlug)
+            return;
+        m_communityCommentsLoading = false;
+        if (ok) {
+            QVariantList list;
+            for (const QJsonValue &v : payload.value(QStringLiteral("comments")).toArray())
+                list.append(v.toObject().toVariantMap());
+            m_communityComments = list;
+        }
+        emit communityHubChanged();
+    });
+}
+
+void Backend::commentCommunityPlaylist(const QString &idOrSlug, const QString &body) {
+    if (!enrolled()) {
+        showToast(tr("Enroll this Omarchy machine to comment on playlists"), QStringLiteral("info"));
+        emit enrollmentRequiredForSharing();
+        return;
+    }
+    const QString clean = body.trimmed();
+    if (clean.size() < 2) {
+        showToast(tr("Write at least 2 characters to post a comment"), QStringLiteral("info"));
+        return;
+    }
+    const QString handle = m_enrolledEmail.section(QLatin1Char('@'), 0, 0);
+    ensureSentinelAccessToken([this, idOrSlug, clean, handle](bool tokOk, const QString &token, const QString &tokErr) {
+        if (!tokOk || token.isEmpty()) {
+            showToast(tokErr.isEmpty() ? tr("Verify your machine enrollment to comment.") : tokErr,
+                      QStringLiteral("error"));
+            emit enrollmentRequiredForSharing();
+            return;
+        }
+        m_playlistHub.postCommentAsync(
+            idOrSlug, clean, handle, token, m_enrolledDeviceId, m_enrolledCreatorDid,
+            [this, idOrSlug](bool ok, const QJsonObject &payload, const QString &err) {
+                if (!ok) {
+                    showToast(err.isEmpty() ? tr("Could not post comment") : err, QStringLiteral("error"));
+                    return;
+                }
+                const QJsonObject cmt = payload.value(QStringLiteral("comment")).toObject();
+                if (!cmt.isEmpty() && m_activeCommentsPlaylistId == idOrSlug)
+                    m_communityComments.prepend(cmt.toVariantMap());
+                const int total = payload.value(QStringLiteral("commentCount")).toInt();
+                for (int i = 0; i < m_communityPlaylists.size(); ++i) {
+                    QVariantMap row = m_communityPlaylists.at(i).toMap();
+                    if (row.value(QStringLiteral("id")).toString() == idOrSlug
+                        || row.value(QStringLiteral("slug")).toString() == idOrSlug) {
+                        row.insert(QStringLiteral("commentCount"), total);
+                        m_communityPlaylists[i] = row;
+                        break;
+                    }
+                }
+                emit communityHubChanged();
+                showToast(tr("Comment posted"), QStringLiteral("success"));
+            });
+    });
 }
 
 bool Backend::previewImportFromString(const QString &uriOrPath) {

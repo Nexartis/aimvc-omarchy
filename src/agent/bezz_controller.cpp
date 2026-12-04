@@ -675,7 +675,7 @@ QString BezzController::buildSystemContext() const {
     lines << QStringLiteral("Voice & style: warm, playful, sharp, and concise (2-3 punchy sentences max). Use **bold** for show/track highlights or short bullets when helpful. NEVER dump raw URLs or walls of text.");
     lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 live broadcast (`mvc-live`). You help the operator explore what's on air AND curate their personal VoD archive from open sources.");
     lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, `bezz_merge_playlists`, or `bezz_import_community_playlist`, AIMVC automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
-    lines << QStringLiteral("COMMUNITY PLAYLIST HUB (omarchyrocks.com D1): You can search community-shared playlists (`bezz_search_community_playlists`), import any community playlist into the user's guide (`bezz_import_community_playlist`), share a local Smart Channel to the community (`bezz_publish_playlist`), and monitor for newly dropped playlists & tracks (`bezz_monitor_community_feed`).");
+    lines << QStringLiteral("COMMUNITY PLAYLIST HUB (omarchyrocks.com D1): You can search featured & community playlists (`bezz_search_community_playlists`), import any playlist into the user's library (`bezz_import_community_playlist`), monitor new drops (`bezz_monitor_community_feed`), and — on enrolled Omarchy machines — publish local Smart Channels with rich metadata (`bezz_publish_playlist`), rate shared playlists 1-5 stars (`bezz_rate_community_playlist`), and post community comments (`bezz_comment_community_playlist`).");
     lines << QStringLiteral("Therefore: ALWAYS call `bezz_search_sources` (and `bezz_create_smart_channel` when asked to build/save a channel or playlist) instead of inventing titles, then write a short, fun VJ intro riffing on the vibe without listing raw URLs.");
     lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
     lines << QStringLiteral("Current driving mode: ") + m_drivingMode;
@@ -935,9 +935,16 @@ QJsonArray BezzController::mcpToolSpecs() {
              {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Channel ID to tune")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_create_smart_channel"),
-             QStringLiteral("Create or update a persistent local Smart Channel from curated MediaItems."),
+             QStringLiteral("Create or update a persistent local Smart Channel from curated MediaItems with optional metadata (description, genre, mood, tags, curatorNote)."),
              {{QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Playlist display title")}}},
               {QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Originating search query or vibe")}}},
+              {QStringLiteral("description"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Short description of the playlist")}}},
+              {QStringLiteral("genre"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Primary genre (e.g. e/acc & Future, Industrial & Goth)")}}},
+              {QStringLiteral("mood"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Mood or atmosphere (e.g. Visionary, Nocturnal, Electric)")}}},
+              {QStringLiteral("curatorNote"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional curator note or listening tip")}}},
+              {QStringLiteral("tags"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                    {QStringLiteral("description"), QStringLiteral("Optional tags (e.g. ['omarchy', 'e/acc'])")},
+                                                    {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
               {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
                                                     {QStringLiteral("description"), QStringLiteral("Curated playable media items")},
                                                     {QStringLiteral("items"), mediaItemSchema}}},
@@ -967,10 +974,13 @@ QJsonArray BezzController::mcpToolSpecs() {
              {{QStringLiteral("skinId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Skin identifier to activate (e.g. aimvc-lunar or solunaria)")}}}},
              {QStringLiteral("skinId")}),
         spec(QStringLiteral("bezz_search_community_playlists"),
-             QStringLiteral("Full-text search community-shared playlists on the omarchyrocks.com D1 hub by keyword, artist, track, or tag."),
-             {{QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional search keywords (title, track, artist, vibe)")}}},
+             QStringLiteral("Full-text search featured & community-shared playlists on the omarchyrocks.com D1 hub by keyword, genre, mood, artist, track, or tag."),
+             {{QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional search keywords (title, track, artist, genre, mood)")}}},
               {QStringLiteral("tag"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional single tag filter (e.g. omarchy, e/acc, goth)")}}},
-              {QStringLiteral("sort"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Sort order: recent, popular, or imports")}}},
+              {QStringLiteral("genre"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional genre filter")}}},
+              {QStringLiteral("mood"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional mood filter")}}},
+              {QStringLiteral("featuredOnly"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Return only curated featured playlists")}}},
+              {QStringLiteral("sort"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Sort order: featured, recent, rating, popular, or imports")}}},
               {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Max playlists to return (1-25, default 10)")}}}}),
         spec(QStringLiteral("bezz_import_community_playlist"),
              QStringLiteral("Import a community playlist from the omarchyrocks.com D1 hub by ID or slug into the local AIMVC guide."),
@@ -978,14 +988,27 @@ QJsonArray BezzController::mcpToolSpecs() {
               {QStringLiteral("tune"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Start playing the imported playlist immediately")}}}},
              {QStringLiteral("playlistId")}),
         spec(QStringLiteral("bezz_publish_playlist"),
-             QStringLiteral("Share one of the user's local Smart Channels to the public omarchyrocks.com D1 Community Playlist Hub."),
+             QStringLiteral("Share one of the user's local Smart Channels (with metadata) to the omarchyrocks.com D1 Community Playlist Hub. Requires an enrolled Omarchy machine."),
              {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Local Smart Channel ID to publish")}}},
               {QStringLiteral("authorHandle"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional creator handle or nickname")}}},
               {QStringLiteral("description"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional short description of the playlist")}}},
+              {QStringLiteral("genre"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional primary genre")}}},
+              {QStringLiteral("mood"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional mood")}}},
+              {QStringLiteral("curatorNote"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional curator note")}}},
               {QStringLiteral("tags"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
                                                     {QStringLiteral("description"), QStringLiteral("Optional list of tags (e.g. ['omarchy', 'e/acc'])")},
                                                     {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}}},
              {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_rate_community_playlist"),
+             QStringLiteral("Rate a shared community playlist 1-5 stars on the omarchyrocks.com D1 hub. Requires an enrolled Omarchy machine."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Community playlist ID (pl_...) or slug")}}},
+              {QStringLiteral("score"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Star rating from 1 to 5")}}}},
+             {QStringLiteral("playlistId"), QStringLiteral("score")}),
+        spec(QStringLiteral("bezz_comment_community_playlist"),
+             QStringLiteral("Post a comment on a shared community playlist on the omarchyrocks.com D1 hub. Requires an enrolled Omarchy machine."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Community playlist ID (pl_...) or slug")}}},
+              {QStringLiteral("body"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Comment body (2-600 characters)")}}}},
+             {QStringLiteral("playlistId"), QStringLiteral("body")}),
         spec(QStringLiteral("bezz_monitor_community_feed"),
              QStringLiteral("Monitor the omarchyrocks.com D1 Community Playlist Hub for newly shared or updated playlists and tracks since the last check."),
              {{QStringLiteral("since"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional ISO-8601 UTC timestamp; defaults to the last saved monitor cursor")}}},
@@ -1064,11 +1087,14 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     if (toolName == QStringLiteral("bezz_search_community_playlists")) {
         const QString query = args.value(QStringLiteral("query")).toString().trimmed();
         const QString tag = args.value(QStringLiteral("tag")).toString().trimmed();
-        const QString sort = args.value(QStringLiteral("sort")).toString(QStringLiteral("recent")).trimmed();
+        const QString genre = args.value(QStringLiteral("genre")).toString().trimmed();
+        const QString mood = args.value(QStringLiteral("mood")).toString().trimmed();
+        const bool featuredOnly = args.value(QStringLiteral("featuredOnly")).toBool(false);
+        const QString sort = args.value(QStringLiteral("sort")).toString(QStringLiteral("featured")).trimmed();
         const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(10), 25);
 
         m_backend->playlistHub()->searchPlaylistsAsync(
-            query, tag, sort, limit,
+            query, tag, genre, mood, featuredOnly, sort, limit,
             [respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
                 if (!ok) {
                     respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
@@ -1119,12 +1145,26 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
             return;
         }
+        if (!m_backend->enrolled()) {
+            respond({{QStringLiteral("ok"), false},
+                     {QStringLiteral("error"), QStringLiteral("enrollment_required")},
+                     {QStringLiteral("message"), QStringLiteral("Enroll this Omarchy machine in aimvc to publish playlists to the Community Hub.")}});
+            return;
+        }
         const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
         const SmartChannel *sc = m_backend->findSmartChannel(chId);
         if (!sc) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}});
             return;
         }
+        SmartChannel scCopy = *sc;
+        if (!args.value(QStringLiteral("genre")).toString().trimmed().isEmpty())
+            scCopy.genre = args.value(QStringLiteral("genre")).toString().trimmed();
+        if (!args.value(QStringLiteral("mood")).toString().trimmed().isEmpty())
+            scCopy.mood = args.value(QStringLiteral("mood")).toString().trimmed();
+        if (!args.value(QStringLiteral("curatorNote")).toString().trimmed().isEmpty())
+            scCopy.curatorNote = args.value(QStringLiteral("curatorNote")).toString().trimmed();
+
         QString author = args.value(QStringLiteral("authorHandle")).toString().trimmed();
         if (author.isEmpty() && !m_backend->enrolledEmail().isEmpty())
             author = m_backend->enrolledEmail().section(QLatin1Char('@'), 0, 0);
@@ -1136,15 +1176,107 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
                 tags.append(t);
         }
 
-        m_backend->playlistHub()->publishPlaylistAsync(
-            *sc, author, desc, tags, m_backend->sentinelAccessToken(),
-            [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
-                if (!ok) {
-                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+        m_backend->ensureSentinelAccessToken(
+            [this, scCopy, author, desc, tags, respond = std::move(respond)](bool tokOk, const QString &token,
+                                                                              const QString &tokErr) mutable {
+                if (!tokOk || token.isEmpty()) {
+                    respond({{QStringLiteral("ok"), false},
+                             {QStringLiteral("error"), QStringLiteral("enrollment_required")},
+                             {QStringLiteral("message"), tokErr}});
                     return;
                 }
-                m_agentActedRecently = true;
-                respond(payload);
+                m_backend->playlistHub()->publishPlaylistAsync(
+                    scCopy, author, desc, tags, token,
+                    [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+                        if (!ok) {
+                            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+                            return;
+                        }
+                        m_agentActedRecently = true;
+                        respond(payload);
+                    },
+                    m_backend->enrolledDeviceId(), m_backend->enrolledCreatorDid());
+            });
+        return;
+    }
+
+    if (toolName == QStringLiteral("bezz_rate_community_playlist")) {
+        if (!allowSafeWrite()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
+            return;
+        }
+        if (!m_backend->enrolled()) {
+            respond({{QStringLiteral("ok"), false},
+                     {QStringLiteral("error"), QStringLiteral("enrollment_required")},
+                     {QStringLiteral("message"), QStringLiteral("Enroll this Omarchy machine to rate community playlists.")}});
+            return;
+        }
+        const QString plId = args.value(QStringLiteral("playlistId")).toString().trimmed();
+        const int score = args.value(QStringLiteral("score")).toInt(0);
+        if (plId.isEmpty() || score < 1 || score > 5) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_playlist_or_score")}});
+            return;
+        }
+        m_backend->ensureSentinelAccessToken(
+            [this, plId, score, respond = std::move(respond)](bool tokOk, const QString &token,
+                                                              const QString &tokErr) mutable {
+                if (!tokOk || token.isEmpty()) {
+                    respond({{QStringLiteral("ok"), false},
+                             {QStringLiteral("error"), QStringLiteral("enrollment_required")},
+                             {QStringLiteral("message"), tokErr}});
+                    return;
+                }
+                m_backend->playlistHub()->ratePlaylistAsync(
+                    plId, score, token, m_backend->enrolledDeviceId(), m_backend->enrolledCreatorDid(),
+                    [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+                        if (!ok) {
+                            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+                            return;
+                        }
+                        m_agentActedRecently = true;
+                        respond(payload);
+                    });
+            });
+        return;
+    }
+
+    if (toolName == QStringLiteral("bezz_comment_community_playlist")) {
+        if (!allowSafeWrite()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
+            return;
+        }
+        if (!m_backend->enrolled()) {
+            respond({{QStringLiteral("ok"), false},
+                     {QStringLiteral("error"), QStringLiteral("enrollment_required")},
+                     {QStringLiteral("message"), QStringLiteral("Enroll this Omarchy machine to comment on community playlists.")}});
+            return;
+        }
+        const QString plId = args.value(QStringLiteral("playlistId")).toString().trimmed();
+        const QString body = args.value(QStringLiteral("body")).toString().trimmed();
+        if (plId.isEmpty() || body.size() < 2) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_playlist_or_comment")}});
+            return;
+        }
+        const QString author = m_backend->enrolledEmail().section(QLatin1Char('@'), 0, 0);
+        m_backend->ensureSentinelAccessToken(
+            [this, plId, body, author, respond = std::move(respond)](bool tokOk, const QString &token,
+                                                                     const QString &tokErr) mutable {
+                if (!tokOk || token.isEmpty()) {
+                    respond({{QStringLiteral("ok"), false},
+                             {QStringLiteral("error"), QStringLiteral("enrollment_required")},
+                             {QStringLiteral("message"), tokErr}});
+                    return;
+                }
+                m_backend->playlistHub()->postCommentAsync(
+                    plId, body, author, token, m_backend->enrolledDeviceId(), m_backend->enrolledCreatorDid(),
+                    [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+                        if (!ok) {
+                            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
+                            return;
+                        }
+                        m_agentActedRecently = true;
+                        respond(payload);
+                    });
             });
         return;
     }
@@ -1268,6 +1400,15 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         SmartChannel sc;
         sc.title = args.value(QStringLiteral("title")).toString().trimmed();
         sc.query = args.value(QStringLiteral("query")).toString().trimmed();
+        sc.description = args.value(QStringLiteral("description")).toString().trimmed();
+        sc.genre = args.value(QStringLiteral("genre")).toString().trimmed();
+        sc.mood = args.value(QStringLiteral("mood")).toString().trimmed();
+        sc.curatorNote = args.value(QStringLiteral("curatorNote")).toString().trimmed();
+        for (const QJsonValue &tv : args.value(QStringLiteral("tags")).toArray()) {
+            const QString t = tv.toString().trimmed().toLower();
+            if (t.size() >= 2 && !sc.tags.contains(t) && sc.tags.size() < 12)
+                sc.tags.append(t);
+        }
         QSet<QString> conns;
         for (const QJsonValue &v : args.value(QStringLiteral("items")).toArray()) {
             const MediaItem item = MediaItem::fromJson(v.toObject());

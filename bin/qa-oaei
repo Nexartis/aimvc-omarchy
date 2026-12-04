@@ -54,6 +54,8 @@ EXPECTED_TOOLS = {
     "bezz_search_community_playlists",
     "bezz_import_community_playlist",
     "bezz_publish_playlist",
+    "bezz_rate_community_playlist",
+    "bezz_comment_community_playlist",
     "bezz_monitor_community_feed",
 }
 

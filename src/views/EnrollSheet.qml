@@ -10,8 +10,8 @@ ModalSheet {
     id: root
     objectName: "enrollSheet"
 
-    title: qsTr("Optional · Connect AI Music Video Channel")
-    subtitle: qsTr("Only needed for the 24/7 AI Music Video Channel broadcast & OCME uploads")
+    title: qsTr("Enroll This Omarchy Machine")
+    subtitle: qsTr("Unlock the 24/7 AI Music Video Channel, Community Playlist Hub sharing, and Creator Uploads")
     iconName: "radio"
     sheetWidth: 550
 
@@ -58,7 +58,7 @@ ModalSheet {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Optional — Bezz, playlists & open channels need no account")
+                    text: qsTr("Watching, Bezz curation, and local playlists work right away")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold
@@ -69,7 +69,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Bezz AI curation, your playlists, YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, custom M3U streams, local videos, and LAN casting all work right away with no sign-in.")
+                text: qsTr("Bezz curation, your local playlists, featured discovery, YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, custom M3U streams, local videos, and LAN casting all work right away without enrolling.")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.secondaryText
@@ -269,7 +269,7 @@ ModalSheet {
 
     Text {
         Layout.fillWidth: true
-        text: qsTr("*Presence tier 180-day free trial; first-year standard .link registration. Powered by Sentinel Authentication.")
+        text: qsTr("*Presence tier 180-day introductory access; first-year standard .link registration. Powered by Sentinel Authentication.")
         font.family: Tokens.sansFamily
         font.pixelSize: Math.max(10, Tokens.fontCaption - 1)
         color: theme.mutedText

@@ -11,6 +11,7 @@
 namespace {
 
 constexpr const char *kDefaultPlaylistHubUrl = "https://aimvc-playlists-api.nexartis.workers.dev";
+constexpr const char *kHubUserAgent = "AIMVC-Omarchy/0.4.0 (Linux; Omarchy)";
 constexpr int kRequestTimeoutMs = 15000;
 
 QString normalizeHubBase(const QString &raw) {
@@ -18,6 +19,38 @@ QString normalizeHubBase(const QString &raw) {
     while (trimmed.endsWith(QLatin1Char('/')))
         trimmed.chop(1);
     return trimmed;
+}
+
+QNetworkRequest makeJsonRequest(const QUrl &url, const QString &bearerToken = {},
+                                const QString &deviceId = {}, const QString &creatorDid = {}) {
+    QNetworkRequest req(url);
+    req.setTransferTimeout(kRequestTimeoutMs);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    req.setRawHeader("Accept", "application/json");
+    req.setRawHeader("User-Agent", kHubUserAgent);
+    if (!bearerToken.trimmed().isEmpty())
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + bearerToken.trimmed().toUtf8());
+    if (!deviceId.trimmed().isEmpty())
+        req.setRawHeader("X-AIMVC-Device-Id", deviceId.trimmed().toUtf8());
+    if (!creatorDid.trimmed().isEmpty())
+        req.setRawHeader("X-AIMVC-Creator-Did", creatorDid.trimmed().toUtf8());
+    return req;
+}
+
+void finishJsonReply(QNetworkReply *reply, const QString &fallbackErr, PlaylistHubClient::JsonCallback cb) {
+    const QByteArray raw = reply->readAll();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QString netErr = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
+    reply->deleteLater();
+
+    const QJsonObject obj = QJsonDocument::fromJson(raw).object();
+    if (!netErr.isEmpty() || status < 200 || status >= 300 || !obj.value(QStringLiteral("ok")).toBool()) {
+        const QString msg = obj.value(QStringLiteral("message")).toString(
+            obj.value(QStringLiteral("error")).toString(netErr.isEmpty() ? fallbackErr : netErr));
+        cb(false, obj, msg);
+        return;
+    }
+    cb(true, obj, QString());
 }
 
 } // namespace
@@ -56,8 +89,9 @@ QJsonObject PlaylistHubClient::buildPublishPayload(const SmartChannel &channel, 
         itemsArr.append(obj);
     }
 
+    QStringList mergedTags = tags.isEmpty() ? channel.tags : tags;
     QJsonArray tagsArr;
-    for (const QString &t : tags) {
+    for (const QString &t : mergedTags) {
         const QString cleaned = t.trimmed();
         if (!cleaned.isEmpty())
             tagsArr.append(cleaned);
@@ -65,10 +99,23 @@ QJsonObject PlaylistHubClient::buildPublishPayload(const SmartChannel &channel, 
     if (tagsArr.isEmpty() && !channel.folder.trimmed().isEmpty())
         tagsArr.append(channel.folder.trimmed());
 
+    QString resolvedDesc = description.trimmed();
+    if (resolvedDesc.isEmpty())
+        resolvedDesc = channel.description.trimmed();
+    if (resolvedDesc.isEmpty())
+        resolvedDesc = channel.query.trimmed();
+
     QJsonObject payload;
     payload.insert(QStringLiteral("title"), channel.title.trimmed());
-    payload.insert(QStringLiteral("description"),
-                   description.trimmed().isEmpty() ? channel.query.trimmed() : description.trimmed());
+    if (!channel.subtitle.trimmed().isEmpty())
+        payload.insert(QStringLiteral("subtitle"), channel.subtitle.trimmed());
+    payload.insert(QStringLiteral("description"), resolvedDesc);
+    if (!channel.genre.trimmed().isEmpty())
+        payload.insert(QStringLiteral("genre"), channel.genre.trimmed());
+    if (!channel.mood.trimmed().isEmpty())
+        payload.insert(QStringLiteral("mood"), channel.mood.trimmed());
+    if (!channel.curatorNote.trimmed().isEmpty())
+        payload.insert(QStringLiteral("curatorNote"), channel.curatorNote.trimmed());
     if (!authorHandle.trimmed().isEmpty())
         payload.insert(QStringLiteral("authorHandle"), authorHandle.trimmed());
     payload.insert(QStringLiteral("tags"), tagsArr);
@@ -93,10 +140,25 @@ bool PlaylistHubClient::parseRemotePlaylist(const QJsonObject &playlistObj, Smar
     SmartChannel ch;
     const QString remoteId = playlistObj.value(QStringLiteral("id")).toString().trimmed();
     ch.id = remoteId.isEmpty() ? QStringLiteral("smart-community") : QStringLiteral("smart-") + remoteId;
+    ch.communityId = remoteId;
+    ch.communitySlug = playlistObj.value(QStringLiteral("slug")).toString().trimmed();
     ch.title = title;
-    ch.query = playlistObj.value(QStringLiteral("description")).toString().trimmed();
-    ch.folder = QStringLiteral("Community");
+    ch.subtitle = playlistObj.value(QStringLiteral("subtitle")).toString().trimmed();
+    ch.description = playlistObj.value(QStringLiteral("description")).toString().trimmed();
+    ch.genre = playlistObj.value(QStringLiteral("genre")).toString().trimmed();
+    ch.mood = playlistObj.value(QStringLiteral("mood")).toString().trimmed();
+    ch.curatorNote = playlistObj.value(QStringLiteral("curatorNote")).toString().trimmed();
+    ch.featured = playlistObj.value(QStringLiteral("featured")).toBool(false);
+    ch.featuredRank = playlistObj.value(QStringLiteral("featuredRank")).toInt(0);
+    ch.query = ch.description;
+    ch.folder = ch.genre.isEmpty() ? QStringLiteral("Community") : ch.genre;
     ch.playMode = QStringLiteral("sequential");
+
+    for (const QJsonValue &tv : playlistObj.value(QStringLiteral("tags")).toArray()) {
+        const QString t = tv.toString().trimmed();
+        if (!t.isEmpty() && !ch.tags.contains(t))
+            ch.tags.append(t);
+    }
 
     QStringList connectors;
     for (const QJsonValue &v : itemsArr) {
@@ -139,37 +201,32 @@ bool PlaylistHubClient::parseRemotePlaylist(const QJsonObject &playlistObj, Smar
 
 void PlaylistHubClient::searchPlaylistsAsync(const QString &query, const QString &tag, const QString &sort,
                                              int limit, JsonCallback cb) {
+    searchPlaylistsAsync(query, tag, QString(), QString(), false, sort, limit, std::move(cb));
+}
+
+void PlaylistHubClient::searchPlaylistsAsync(const QString &query, const QString &tag, const QString &genre,
+                                             const QString &mood, bool featuredOnly, const QString &sort,
+                                             int limit, JsonCallback cb) {
     QUrl url(m_hubUrl + QStringLiteral("/v1/playlists"));
     QUrlQuery q;
     if (!query.trimmed().isEmpty())
         q.addQueryItem(QStringLiteral("q"), query.trimmed());
     if (!tag.trimmed().isEmpty())
         q.addQueryItem(QStringLiteral("tag"), tag.trimmed());
+    if (!genre.trimmed().isEmpty())
+        q.addQueryItem(QStringLiteral("genre"), genre.trimmed());
+    if (!mood.trimmed().isEmpty())
+        q.addQueryItem(QStringLiteral("mood"), mood.trimmed());
+    if (featuredOnly)
+        q.addQueryItem(QStringLiteral("featured"), QStringLiteral("1"));
     if (!sort.trimmed().isEmpty())
         q.addQueryItem(QStringLiteral("sort"), sort.trimmed());
     q.addQueryItem(QStringLiteral("limit"), QString::number(qBound(1, limit, 30)));
     url.setQuery(q);
 
-    QNetworkRequest req(url);
-    req.setTransferTimeout(kRequestTimeoutMs);
-    req.setRawHeader("Accept", "application/json");
-    req.setRawHeader("User-Agent", "OmarchyTV/0.4.0 (Linux; Omarchy)");
-
-    QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)] {
-        const QByteArray raw = reply->readAll();
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QString netErr = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
-        reply->deleteLater();
-
-        const QJsonObject obj = QJsonDocument::fromJson(raw).object();
-        if (!netErr.isEmpty() || status < 200 || status >= 300 || !obj.value(QStringLiteral("ok")).toBool()) {
-            const QString msg = obj.value(QStringLiteral("message")).toString(
-                obj.value(QStringLiteral("error")).toString(netErr.isEmpty() ? QStringLiteral("Search failed") : netErr));
-            cb(false, obj, msg);
-            return;
-        }
-        cb(true, obj, QString());
+    QNetworkReply *reply = m_nam.get(makeJsonRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+        finishJsonReply(reply, QStringLiteral("Search failed"), std::move(cb));
     });
 }
 
@@ -180,17 +237,14 @@ void PlaylistHubClient::fetchPlaylistAsync(const QString &idOrSlug, bool recordI
         return;
     }
 
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(cleanId));
     const QString suffix = recordImport
-                               ? QStringLiteral("/v1/playlists/") + QString::fromUtf8(QUrl::toPercentEncoding(cleanId)) + QStringLiteral("/import")
-                               : QStringLiteral("/v1/playlists/") + QString::fromUtf8(QUrl::toPercentEncoding(cleanId));
+                               ? QStringLiteral("/v1/playlists/") + encoded + QStringLiteral("/import")
+                               : QStringLiteral("/v1/playlists/") + encoded;
 
-    QNetworkRequest req(QUrl(m_hubUrl + suffix));
-    req.setTransferTimeout(kRequestTimeoutMs);
-    req.setRawHeader("Accept", "application/json");
-    req.setRawHeader("User-Agent", "OmarchyTV/0.4.0 (Linux; Omarchy)");
-
+    const QNetworkRequest req = makeJsonRequest(QUrl(m_hubUrl + suffix));
     QNetworkReply *reply = recordImport ? m_nam.post(req, QByteArray{}) : m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)] {
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
         const QByteArray raw = reply->readAll();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QString netErr = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
@@ -199,54 +253,97 @@ void PlaylistHubClient::fetchPlaylistAsync(const QString &idOrSlug, bool recordI
         const QJsonObject obj = QJsonDocument::fromJson(raw).object();
         if (!netErr.isEmpty() || status < 200 || status >= 300 || !obj.value(QStringLiteral("ok")).toBool()) {
             const QString msg = obj.value(QStringLiteral("message")).toString(
-                obj.value(QStringLiteral("error")).toString(netErr.isEmpty() ? QStringLiteral("Playlist fetch failed") : netErr));
+                obj.value(QStringLiteral("error")).toString(netErr.isEmpty() ? QStringLiteral("Fetch failed") : netErr));
             cb(false, SmartChannel{}, obj, msg);
             return;
         }
 
-        const QJsonObject plObj = obj.value(QStringLiteral("playlist")).toObject();
-        SmartChannel ch;
+        const QJsonObject playlistObj = obj.value(QStringLiteral("playlist")).toObject();
+        SmartChannel parsed;
         QString parseErr;
-        if (!parseRemotePlaylist(plObj, &ch, &parseErr)) {
-            cb(false, SmartChannel{}, plObj, parseErr);
+        if (!parseRemotePlaylist(playlistObj, &parsed, &parseErr)) {
+            cb(false, SmartChannel{}, playlistObj, parseErr);
             return;
         }
-        cb(true, ch, plObj, QString());
+        cb(true, parsed, playlistObj, QString());
     });
 }
 
 void PlaylistHubClient::publishPlaylistAsync(const SmartChannel &channel, const QString &authorHandle,
                                              const QString &description, const QStringList &tags,
-                                             const QString &bearerToken, JsonCallback cb) {
+                                             const QString &bearerToken, JsonCallback cb,
+                                             const QString &deviceId, const QString &creatorDid) {
     const QJsonObject payload = buildPublishPayload(channel, authorHandle, description, tags);
     if (payload.value(QStringLiteral("items")).toArray().isEmpty()) {
-        cb(false, QJsonObject{}, QStringLiteral("Playlist has no shareable public http(s) tracks."));
+        cb(false, QJsonObject{}, QStringLiteral("Playlist has no public http(s) media tracks to share."));
         return;
     }
 
-    QNetworkRequest req(QUrl(m_hubUrl + QStringLiteral("/v1/playlists")));
-    req.setTransferTimeout(kRequestTimeoutMs);
-    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    req.setRawHeader("Accept", "application/json");
-    req.setRawHeader("User-Agent", "OmarchyTV/0.4.0 (Linux; Omarchy)");
-    if (!bearerToken.trimmed().isEmpty())
-        req.setRawHeader("Authorization", "Bearer " + bearerToken.trimmed().toUtf8());
-
+    const QNetworkRequest req =
+        makeJsonRequest(QUrl(m_hubUrl + QStringLiteral("/v1/playlists")), bearerToken, deviceId, creatorDid);
     QNetworkReply *reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)] {
-        const QByteArray raw = reply->readAll();
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QString netErr = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
-        reply->deleteLater();
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+        finishJsonReply(reply, QStringLiteral("Publish failed"), std::move(cb));
+    });
+}
 
-        const QJsonObject obj = QJsonDocument::fromJson(raw).object();
-        if (!netErr.isEmpty() || status < 200 || status >= 300 || !obj.value(QStringLiteral("ok")).toBool()) {
-            const QString msg = obj.value(QStringLiteral("message")).toString(
-                obj.value(QStringLiteral("error")).toString(netErr.isEmpty() ? QStringLiteral("Publish failed") : netErr));
-            cb(false, obj, msg);
-            return;
-        }
-        cb(true, obj, QString());
+void PlaylistHubClient::ratePlaylistAsync(const QString &idOrSlug, int score, const QString &bearerToken,
+                                          const QString &deviceId, const QString &creatorDid, JsonCallback cb) {
+    const QString cleanId = idOrSlug.trimmed();
+    if (cleanId.isEmpty() || score < 1 || score > 5) {
+        cb(false, QJsonObject{}, QStringLiteral("Provide a playlist ID and a rating from 1 to 5."));
+        return;
+    }
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(cleanId));
+    const QNetworkRequest req = makeJsonRequest(
+        QUrl(m_hubUrl + QStringLiteral("/v1/playlists/") + encoded + QStringLiteral("/rate")),
+        bearerToken, deviceId, creatorDid);
+    QJsonObject body;
+    body.insert(QStringLiteral("score"), score);
+    QNetworkReply *reply = m_nam.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+        finishJsonReply(reply, QStringLiteral("Rating failed"), std::move(cb));
+    });
+}
+
+void PlaylistHubClient::fetchCommentsAsync(const QString &idOrSlug, int limit, JsonCallback cb) {
+    const QString cleanId = idOrSlug.trimmed();
+    if (cleanId.isEmpty()) {
+        cb(false, QJsonObject{}, QStringLiteral("Missing playlist ID."));
+        return;
+    }
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(cleanId));
+    QUrl url(m_hubUrl + QStringLiteral("/v1/playlists/") + encoded + QStringLiteral("/comments"));
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("limit"), QString::number(qBound(1, limit, 50)));
+    url.setQuery(q);
+
+    QNetworkReply *reply = m_nam.get(makeJsonRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+        finishJsonReply(reply, QStringLiteral("Could not load comments"), std::move(cb));
+    });
+}
+
+void PlaylistHubClient::postCommentAsync(const QString &idOrSlug, const QString &body, const QString &authorHandle,
+                                         const QString &bearerToken, const QString &deviceId,
+                                         const QString &creatorDid, JsonCallback cb) {
+    const QString cleanId = idOrSlug.trimmed();
+    const QString cleanBody = body.trimmed();
+    if (cleanId.isEmpty() || cleanBody.size() < 2) {
+        cb(false, QJsonObject{}, QStringLiteral("Comment must be at least 2 characters."));
+        return;
+    }
+    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(cleanId));
+    const QNetworkRequest req = makeJsonRequest(
+        QUrl(m_hubUrl + QStringLiteral("/v1/playlists/") + encoded + QStringLiteral("/comments")),
+        bearerToken, deviceId, creatorDid);
+    QJsonObject payload;
+    payload.insert(QStringLiteral("body"), cleanBody);
+    if (!authorHandle.trimmed().isEmpty())
+        payload.insert(QStringLiteral("authorHandle"), authorHandle.trimmed());
+    QNetworkReply *reply = m_nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+        finishJsonReply(reply, QStringLiteral("Could not post comment"), std::move(cb));
     });
 }
 
@@ -256,35 +353,13 @@ void PlaylistHubClient::monitorFeedAsync(const QString &sinceIso, const QStringL
     QUrlQuery q;
     if (!sinceIso.trimmed().isEmpty())
         q.addQueryItem(QStringLiteral("since"), sinceIso.trimmed());
-    QStringList cleanTags;
-    for (const QString &t : tags) {
-        if (!t.trimmed().isEmpty())
-            cleanTags.append(t.trimmed());
-    }
-    if (!cleanTags.isEmpty())
-        q.addQueryItem(QStringLiteral("tags"), cleanTags.join(QLatin1Char(',')));
+    if (!tags.isEmpty())
+        q.addQueryItem(QStringLiteral("tags"), tags.join(QLatin1Char(',')));
     q.addQueryItem(QStringLiteral("limit"), QString::number(qBound(1, limit, 30)));
     url.setQuery(q);
 
-    QNetworkRequest req(url);
-    req.setTransferTimeout(kRequestTimeoutMs);
-    req.setRawHeader("Accept", "application/json");
-    req.setRawHeader("User-Agent", "OmarchyTV/0.4.0 (Linux; Omarchy)");
-
-    QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)] {
-        const QByteArray raw = reply->readAll();
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QString netErr = reply->error() == QNetworkReply::NoError ? QString() : reply->errorString();
-        reply->deleteLater();
-
-        const QJsonObject obj = QJsonDocument::fromJson(raw).object();
-        if (!netErr.isEmpty() || status < 200 || status >= 300 || !obj.value(QStringLiteral("ok")).toBool()) {
-            const QString msg = obj.value(QStringLiteral("message")).toString(
-                obj.value(QStringLiteral("error")).toString(netErr.isEmpty() ? QStringLiteral("Feed check failed") : netErr));
-            cb(false, obj, msg);
-            return;
-        }
-        cb(true, obj, QString());
+    QNetworkReply *reply = m_nam.get(makeJsonRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() mutable {
+        finishJsonReply(reply, QStringLiteral("Monitor feed failed"), std::move(cb));
     });
 }

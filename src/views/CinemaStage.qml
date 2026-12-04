@@ -778,10 +778,10 @@ Item {
             z: 4
             radius: root.videoInHome ? 12 : 0
             color: "transparent"
-            border.width: root.videoInHome ? (tvHover.hovered ? 2 : 1.5) : 0
+            border.width: root.videoInHome ? (tvHover.hovered ? 2 : 1) : 0
             border.color: tvHover.hovered
                           ? theme.accent
-                          : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.26)
+                          : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
             visible: root.videoInHome || root.compactShell
             Behavior on border.color { ColorAnimation { duration: Tokens.durationFast } }
 
@@ -833,7 +833,7 @@ Item {
                 color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.76)
                 border.width: 1
                 border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
-                opacity: (root.compactShell ? (tvHover.hovered ? 1.0 : 0.0) : (tvHover.hovered ? 1.0 : 0.86))
+                opacity: tvHover.hovered ? 1.0 : 0.0
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
 
@@ -879,7 +879,7 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.margins: 10
                 spacing: 6
-                opacity: root.compactShell ? (tvHover.hovered ? 1.0 : 0.0) : (tvHover.hovered ? 1.0 : 0.84)
+                opacity: tvHover.hovered ? 1.0 : 0.0
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
 

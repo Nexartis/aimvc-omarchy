@@ -11,7 +11,12 @@ export interface PlaylistTrack {
 
 export interface NormalizedPlaylistInput {
 	title: string;
+	subtitle: string;
 	description: string;
+	genre: string;
+	mood: string;
+	language: string;
+	curatorNote: string;
 	authorHandle: string;
 	tags: string[];
 	sourceDomains: string[];
@@ -21,11 +26,32 @@ export interface NormalizedPlaylistInput {
 	coverUrl: string;
 	shareUri: string;
 	featured: boolean;
+	featuredRank: number;
+}
+
+export interface NormalizedCommentInput {
+	body: string;
+	authorHandle: string;
 }
 
 export const MAX_BODY_BYTES = 256 * 1024;
 export const MAX_ITEMS = 250;
 export const MAX_TAGS = 12;
+
+export const ALLOWED_GENRES = [
+	'AI Music Videos',
+	'e/acc & Future',
+	'Tech & Linux',
+	'Industrial & Goth',
+	'80s Music Videos',
+	'AI & Ideas',
+	'Sci-Fi Cinema',
+	'Action & Surf',
+	'Electronic & Synth',
+	'Documentary',
+	'Live & Visuals',
+	'Curated Mix'
+] as const;
 
 function isPrivateOrLocalHost(hostname: string): boolean {
 	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -103,7 +129,51 @@ export function buildFtsMatchQuery(rawQuery: string): string {
 
 function clampString(val: unknown, maxLen: number): string {
 	if (typeof val !== 'string') return '';
-	return val.trim().replace(/\s+/g, ' ').slice(0, maxLen);
+	return val
+		.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+		.trim()
+		.replace(/\s+/g, ' ')
+		.slice(0, maxLen);
+}
+
+function clampMultiline(val: unknown, maxLen: number): string {
+	if (typeof val !== 'string') return '';
+	return val
+		.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+		.replace(/\r\n/g, '\n')
+		.trim()
+		.replace(/\n{3,}/g, '\n\n')
+		.slice(0, maxLen);
+}
+
+export function validateRatingInput(
+	body: unknown
+): { ok: true; score: number } | { ok: false; error: string } {
+	if (!body || typeof body !== 'object') {
+		return { ok: false, error: 'Request body must be a JSON object.' };
+	}
+	const rawScore = (body as Record<string, unknown>).score;
+	const num = typeof rawScore === 'number' ? rawScore : Number(rawScore);
+	if (!Number.isInteger(num) || num < 1 || num > 5) {
+		return { ok: false, error: 'score must be an integer between 1 and 5.' };
+	}
+	return { ok: true, score: num };
+}
+
+export function validateCommentInput(
+	body: unknown
+): { ok: true; data: NormalizedCommentInput } | { ok: false; error: string } {
+	if (!body || typeof body !== 'object') {
+		return { ok: false, error: 'Request body must be a JSON object.' };
+	}
+	const obj = body as Record<string, unknown>;
+	const text = clampMultiline(obj.body ?? obj.comment ?? obj.text ?? '', 600);
+	if (text.length < 2) {
+		return { ok: false, error: 'Comment must be between 2 and 600 characters.' };
+	}
+	const rawAuthor = clampString(obj.authorHandle ?? obj.author_handle ?? '', 48);
+	const authorHandle = rawAuthor.replace(/^@+/, '');
+	return { ok: true, data: { body: text, authorHandle } };
 }
 
 export function validateAndNormalizePlaylist(
@@ -125,16 +195,25 @@ export function validateAndNormalizePlaylist(
 		return { ok: false, error: 'title must be between 2 and 120 characters.' };
 	}
 
+	const subtitle = clampString(root.subtitle ?? source.subtitle ?? '', 140);
 	const description = clampString(
-		root.description ?? source.description ?? source.subtitle ?? '',
+		root.description ?? source.description ?? subtitle ?? '',
 		600
+	);
+	const genre = clampString(root.genre ?? source.genre ?? '', 48);
+	const mood = clampString(root.mood ?? source.mood ?? '', 48);
+	const rawLang = clampString(root.language ?? source.language ?? 'en', 12).toLowerCase();
+	const language = /^[a-z]{2}(-[a-z]{2})?$/.test(rawLang) ? rawLang : 'en';
+	const curatorNote = clampMultiline(
+		root.curatorNote ?? root.curator_note ?? source.curatorNote ?? source.curator_note ?? '',
+		400
 	);
 
 	const rawAuthor = clampString(
-		root.authorHandle ?? root.author_handle ?? root.author ?? source.author ?? 'anonymous',
+		root.authorHandle ?? root.author_handle ?? root.author ?? source.author ?? '',
 		48
 	);
-	const authorHandle = rawAuthor.replace(/^@+/, '') || 'anonymous';
+	const authorHandle = rawAuthor.replace(/^@+/, '');
 
 	const rawItems = Array.isArray(root.items)
 		? root.items
@@ -158,11 +237,12 @@ export function validateAndNormalizePlaylist(
 		const raw = rawItems[i];
 		if (!raw || typeof raw !== 'object') continue;
 		const row = raw as Record<string, unknown>;
-		const sourceUri = typeof row.sourceUri === 'string'
-			? row.sourceUri.trim()
-			: typeof row.url === 'string'
-				? row.url.trim()
-				: '';
+		const sourceUri =
+			typeof row.sourceUri === 'string'
+				? row.sourceUri.trim()
+				: typeof row.url === 'string'
+					? row.url.trim()
+					: '';
 
 		if (!isSafeMediaUrl(sourceUri)) {
 			// Skip local file:// paths silently if mixed in; reject outright if zero safe tracks remain
@@ -207,13 +287,11 @@ export function validateAndNormalizePlaylist(
 	}
 
 	const rawTags: string[] = [];
-	if (Array.isArray(root.tags)) {
-		for (const t of root.tags) if (typeof t === 'string') rawTags.push(t);
-	} else if (typeof root.tags === 'string') {
-		rawTags.push(...root.tags.split(/[,;]/));
-	}
-	if (typeof source.query === 'string' && source.query.trim()) {
-		rawTags.push(source.query.trim());
+	const tagSource = root.tags ?? source.tags;
+	if (Array.isArray(tagSource)) {
+		for (const t of tagSource) if (typeof t === 'string') rawTags.push(t);
+	} else if (typeof tagSource === 'string') {
+		rawTags.push(...tagSource.split(/[,;]/));
 	}
 
 	const tagsSet = new Set<string>();
@@ -235,11 +313,22 @@ export function validateAndNormalizePlaylist(
 			? shareUriRaw
 			: '';
 
+	const featuredRankRaw = Number(root.featuredRank ?? root.featured_rank ?? 0);
+	const featuredRank =
+		Number.isFinite(featuredRankRaw) && featuredRankRaw >= 0
+			? Math.min(999, Math.floor(featuredRankRaw))
+			: 0;
+
 	return {
 		ok: true,
 		data: {
 			title,
+			subtitle,
 			description,
+			genre,
+			mood,
+			language,
+			curatorNote,
 			authorHandle,
 			tags: Array.from(tagsSet),
 			sourceDomains: Array.from(domainsSet).sort(),
@@ -248,7 +337,8 @@ export function validateAndNormalizePlaylist(
 			totalDurationSec,
 			coverUrl,
 			shareUri,
-			featured: root.featured === true
+			featured: root.featured === true,
+			featuredRank
 		}
 	};
 }

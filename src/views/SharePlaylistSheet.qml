@@ -2,14 +2,16 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// 4-way zero-lock-in sharing & quick import sheet:
-// 1. Compressed serverless omarchytv://playlist?... share link
-// 2. Universal extended .m3u8 export (VLC / mpv / Kodi)
-// 3. Lossless .omarchytv.json bundle export
-// 4. Optional one-click GitHub Gist publish via `gh`
+// Ecosystem Community Hub publishing + portable playlist sharing & quick import:
+// 1. Enrolled-machine Community Hub publish (omarchyrocks.com D1 + Bezz MCP)
+// 2. Serverless aimvc://playlist?... share link
+// 3. Universal .m3u8 & lossless .aimvc.json exports
+// 4. Optional GitHub Gist publish
 ModalSheet {
     id: root
     objectName: "sharePlaylistSheet"
+
+    signal enrollRequested()
 
     property string channelId: ""
     property var summary: ({})
@@ -21,25 +23,127 @@ ModalSheet {
         open()
     }
 
-    title: qsTr("Share & Export Playlist")
+    title: qsTr("Share Playlist")
     subtitle: summary.title
               ? qsTr("%1 · %2 tracks · %3")
                     .arg(summary.title)
                     .arg(summary.itemCount || 0)
                     .arg(summary.totalDurationLabel || "0m")
-              : qsTr("Share via serverless link, portable file, or GitHub Gist")
+              : qsTr("Publish to the Community Hub or export a portable link")
     iconName: "share-2"
-    sheetWidth: 540
+    sheetWidth: 560
 
     onClosed: importInput.clearFocus()
 
-    // 1. Serverless share link
+    // 1. Ecosystem Community Hub (Authorized Enrolled Machines Only)
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: hubCol.implicitHeight + 20
+        radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+        color: theme.surface1
+        border.width: 1
+        border.color: backend.enrolled ? theme.accent : theme.hairline
+
+        ColumnLayout {
+            id: hubCol
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Icon {
+                    name: backend.enrolled ? "shield" : "sparkles"
+                    size: 15
+                    color: theme.accent
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Community Playlist Hub (omarchyrocks.com)")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBodySmall
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                    elide: Text.ElideRight
+                }
+
+                PillBadge {
+                    text: backend.enrolled ? qsTr("ENROLLED") : qsTr("ENROLL REQUIRED")
+                    variant: backend.enrolled ? "accent" : "subtle"
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: backend.enrolled
+                      ? qsTr("Publish with full metadata (%1) so other Omarchy machines and Bezz can discover, rate, and comment.")
+                            .arg((root.summary.genre && root.summary.genre.length > 0)
+                                 ? (root.summary.genre + (root.summary.mood ? (" · " + root.summary.mood) : ""))
+                                 : qsTr("edit metadata in Playlist Studio anytime"))
+                      : qsTr("Publishing, rating, and commenting in the Community Hub are reserved for enrolled Omarchy machines.")
+                font.family: Tokens.sansFamily
+                font.pixelSize: 11
+                color: theme.secondaryText
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                ActionButton {
+                    visible: backend.enrolled
+                    variant: "primary"
+                    iconName: "share-2"
+                    text: backend.communityShareBusy ? qsTr("Publishing...") : qsTr("Publish to Community Hub")
+                    enabled: !backend.communityShareBusy
+                    onClicked: backend.publishPlaylistToHub(root.channelId)
+                }
+
+                ActionButton {
+                    visible: !backend.enrolled
+                    variant: "primary"
+                    iconName: "shield"
+                    text: qsTr("Enroll This Machine")
+                    onClicked: {
+                        root.close()
+                        root.enrollRequested()
+                    }
+                }
+
+                Text {
+                    visible: backend.enrolled && backend.enrolledEmail.length > 0
+                    Layout.fillWidth: true
+                    text: qsTr("as %1").arg(backend.enrolledEmail)
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 11
+                    color: theme.mutedText
+                    elide: Text.ElideRight
+                }
+            }
+
+            Text {
+                visible: backend.lastCommunityShareUrl.length > 0
+                Layout.fillWidth: true
+                text: qsTr("Live on Hub: %1").arg(backend.lastCommunityShareUrl)
+                font.family: Tokens.monoFamily
+                font.pixelSize: 11
+                color: theme.accent
+                elide: Text.ElideMiddle
+            }
+        }
+    }
+
+    // 2. Direct aimvc:// link & portable exports
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
 
         Text {
-            text: qsTr("Serverless share link (zero cloud account required)")
+            text: qsTr("Direct aimvc:// link")
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBodySmall
             font.weight: Font.Medium
@@ -75,26 +179,12 @@ ModalSheet {
             }
 
             ActionButton {
-                variant: "primary"
+                variant: "ghost"
                 iconName: "copy"
                 text: qsTr("Copy link")
                 enabled: (root.summary.shareUri || "").length > 0
                 onClicked: backend.copyShareLink(root.channelId)
             }
-        }
-    }
-
-    // 2. Portable file exports & GitHub Gist
-    ColumnLayout {
-        Layout.fillWidth: true
-        spacing: 6
-
-        Text {
-            text: qsTr("Portable exports")
-            font.family: Tokens.sansFamily
-            font.pixelSize: Tokens.fontBodySmall
-            font.weight: Font.Medium
-            color: theme.secondaryText
         }
 
         Flow {
@@ -116,14 +206,6 @@ ModalSheet {
             }
 
             ActionButton {
-                variant: "primary"
-                iconName: "share-2"
-                text: backend.communityShareBusy ? qsTr("Sharing to Hub...") : qsTr("Share to Community Hub")
-                enabled: !backend.communityShareBusy
-                onClicked: backend.publishPlaylistToHub(root.channelId)
-            }
-
-            ActionButton {
                 variant: "ghost"
                 iconName: "external-link"
                 text: backend.shareGistBusy ? qsTr("Publishing Gist...") : qsTr("Publish GitHub Gist")
@@ -133,19 +215,9 @@ ModalSheet {
         }
 
         Text {
-            visible: backend.lastCommunityShareUrl.length > 0
-            Layout.fillWidth: true
-            text: qsTr("Community Hub: %1").arg(backend.lastCommunityShareUrl)
-            font.family: Tokens.monoFamily
-            font.pixelSize: 11
-            color: theme.accent
-            elide: Text.ElideMiddle
-        }
-
-        Text {
             visible: backend.lastGistUrl.length > 0
             Layout.fillWidth: true
-            text: qsTr("Published: %1").arg(backend.lastGistUrl)
+            text: qsTr("Gist: %1").arg(backend.lastGistUrl)
             font.family: Tokens.monoFamily
             font.pixelSize: 11
             color: theme.accent
@@ -165,7 +237,7 @@ ModalSheet {
         spacing: 6
 
         Text {
-            text: qsTr("Import shared playlist")
+            text: qsTr("Import a shared playlist")
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBodySmall
             font.weight: Font.Medium
@@ -182,7 +254,7 @@ ModalSheet {
                 id: importInput
                 Layout.fillWidth: true
                 iconName: "upload"
-                placeholderText: qsTr("Paste aimvc:// link or .m3u8 / .json path...")
+                placeholderText: qsTr("Paste aimvc:// link or .m3u8 / .aimvc.json path...")
                 onAccepted: {
                     if (backend.previewImportFromString(importInput.text))
                         root.close()

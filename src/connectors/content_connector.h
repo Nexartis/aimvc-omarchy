@@ -35,6 +35,10 @@ struct SmartChannel {
     QString id;
     QString title;
     QString subtitle;
+    QString description;
+    QString genre;
+    QString mood;
+    QString curatorNote;
     QString folder;
     QStringList tags;
     QString playMode = QStringLiteral("sequential"); // "sequential", "shuffle", "loop"
@@ -42,6 +46,10 @@ struct SmartChannel {
     QStringList connectors;
     QList<MediaItem> items;
     int cursor = 0;
+    bool featured = false;
+    int featuredRank = 0;
+    QString communityId;
+    QString communitySlug;
     QString updatedAt;
 
     QJsonObject toJson() const;

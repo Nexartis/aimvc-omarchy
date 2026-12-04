@@ -87,9 +87,9 @@ Basic.ApplicationWindow {
             return false
         if (zenMode)
             return false
-        if (drawerOpen || bezzOpen || !backend.autoHideHud)
+        if (drawerOpen)
             return true
-        return hudActive
+        return stageHover.hovered && (hudActive || !backend.autoHideHud)
     }
 
     function returnHome() {
@@ -268,19 +268,39 @@ Basic.ApplicationWindow {
 
     Timer {
         id: hudHideTimer
-        interval: 2800
+        interval: 2400
         onTriggered: {
             if (backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && backend.autoHideHud && !win.drawerOpen && !win.modalOpen)
                 win.hudActive = false
         }
     }
 
-    // Global pointer tracking for auto-hiding HUD + blank cursor during fullscreen cinema playback.
-    HoverHandler {
-        id: windowHover
-        onPointChanged: win.pokeHud()
-        cursorShape: (backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.shouldShowHud && !win.modalOpen)
-                         ? Qt.BlankCursor : Qt.ArrowCursor
+    // Stage-bounded pointer tracking: all cinema overlays stay strictly hidden unless
+    // the mouse is over the video stage, and hide immediately when leaving the stage.
+    Item {
+        x: stage.x
+        y: stage.y
+        width: stage.width
+        height: stage.height
+        z: 100
+
+        HoverHandler {
+            id: stageHover
+            onHoveredChanged: {
+                if (hovered) {
+                    win.pokeHud()
+                } else {
+                    hudHideTimer.stop()
+                    win.hudActive = false
+                }
+            }
+            onPointChanged: {
+                if (hovered)
+                    win.pokeHud()
+            }
+            cursorShape: (backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.shouldShowHud && !win.modalOpen)
+                             ? Qt.BlankCursor : Qt.ArrowCursor
+        }
     }
 
     // Open Safe Import Preview & flash retro-modern Channel Zap OSD on channel switch.
@@ -839,6 +859,7 @@ Basic.ApplicationWindow {
         rightToLeft: win.rightToLeft
         onCloseRequested: win.drawerOpen = false
         onOpenAddPlaylistRequested: addSheet.open()
+        onEnrollRequested: enrollSheet.open()
         onOpenSettingsRequested: settingsSheet.open()
         onChannelSelected: function(sourceIndex) {
             backend.tuneChannel(sourceIndex)
@@ -976,10 +997,11 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 7d. 4-Way Share & Export Sheet.
+    // 7d. Ecosystem Share & Export Sheet.
     SharePlaylistSheet {
         id: sharePlaylistSheet
         rightToLeft: win.rightToLeft
+        onEnrollRequested: enrollSheet.open()
     }
 
     // 7e. Safe Import Preview Sheet (omarchytv:// links, .omarchytv.json, .m3u8 drops).
@@ -1013,6 +1035,9 @@ Basic.ApplicationWindow {
     Connections {
         target: backend
         function onEnrollmentRequired() {
+            enrollSheet.open()
+        }
+        function onEnrollmentRequiredForSharing() {
             enrollSheet.open()
         }
     }

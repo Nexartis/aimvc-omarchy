@@ -1590,7 +1590,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 17);
+        QCOMPARE(specs.size(), 19);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -1983,8 +1983,13 @@ private slots:
         SmartChannel pubCh;
         pubCh.id = QStringLiteral("smart-omarchy-test");
         pubCh.title = QStringLiteral("Omarchy e/acc Lab");
+        pubCh.description = QStringLiteral("High-signal builder videos");
+        pubCh.genre = QStringLiteral("e/acc & Future");
+        pubCh.mood = QStringLiteral("Visionary");
+        pubCh.curatorNote = QStringLiteral("Best on Lunar skin");
         pubCh.query = QStringLiteral("omarchy e/acc");
         pubCh.folder = QStringLiteral("Omarchy");
+        pubCh.tags = {QStringLiteral("omarchy"), QStringLiteral("e/acc")};
         MediaItem safeTrack;
         safeTrack.id = QStringLiteral("yt-safe");
         safeTrack.title = QStringLiteral("Bauhaus - Bela Lugosi's Dead");
@@ -2002,15 +2007,59 @@ private slots:
             pubCh, QStringLiteral("djsquircle"), QStringLiteral("Curated mix"),
             {QStringLiteral("omarchy"), QStringLiteral("e/acc")});
         QCOMPARE(pubPayload.value(QStringLiteral("title")).toString(), QStringLiteral("Omarchy e/acc Lab"));
+        QCOMPARE(pubPayload.value(QStringLiteral("genre")).toString(), QStringLiteral("e/acc & Future"));
+        QCOMPARE(pubPayload.value(QStringLiteral("mood")).toString(), QStringLiteral("Visionary"));
+        QCOMPARE(pubPayload.value(QStringLiteral("curatorNote")).toString(), QStringLiteral("Best on Lunar skin"));
         QCOMPARE(pubPayload.value(QStringLiteral("items")).toArray().size(), 1);
         QVERIFY(pubPayload.value(QStringLiteral("shareUri")).toString().startsWith(QStringLiteral("aimvc://")));
+
+        // Verify share URI preserves rich metadata cleanly
+        const PlaylistDecodeResult uriDecoded =
+            PlaylistCodec::decodeShareUri(pubPayload.value(QStringLiteral("shareUri")).toString());
+        QVERIFY(uriDecoded.ok);
+        QCOMPARE(uriDecoded.channel.genre, QStringLiteral("e/acc & Future"));
+        QCOMPARE(uriDecoded.channel.mood, QStringLiteral("Visionary"));
+        QCOMPARE(uriDecoded.channel.curatorNote, QStringLiteral("Best on Lunar skin"));
 
         SmartChannel parsedRemote;
         QString parseErr;
         QVERIFY2(PlaylistHubClient::parseRemotePlaylist(pubPayload, &parsedRemote, &parseErr), qPrintable(parseErr));
         QCOMPARE(parsedRemote.title, QStringLiteral("Omarchy e/acc Lab"));
+        QCOMPARE(parsedRemote.genre, QStringLiteral("e/acc & Future"));
+        QCOMPARE(parsedRemote.mood, QStringLiteral("Visionary"));
+        QCOMPARE(parsedRemote.curatorNote, QStringLiteral("Best on Lunar skin"));
         QCOMPARE(parsedRemote.items.size(), 1);
         QCOMPARE(parsedRemote.items.first().sourceUri, safeTrack.sourceUri);
+
+        // Verify Playlist Studio metadata edit, quick-add URL, reorder, and unenrolled ecosystem guard
+        QTemporaryDir dir;
+        Backend be(dir.path());
+        const QString chId = be.createPlaylist(QStringLiteral("Studio Test"));
+        QVERIFY(!chId.isEmpty());
+        QVERIFY(be.openPlaylistEditor(chId));
+        QVERIFY(be.updatePlaylistMeta(chId, QStringLiteral("Studio Updated"), QStringLiteral("Lab"),
+                                      QStringLiteral("shuffle"), QStringLiteral("Rich description"),
+                                      QStringLiteral("Tech & Linux"), QStringLiteral("Sharp"),
+                                      QStringLiteral("omarchy, linux"), QStringLiteral("Great for coding")));
+        QCOMPARE(be.editorTitle(), QStringLiteral("Studio Updated"));
+        QCOMPARE(be.editorGenre(), QStringLiteral("Tech & Linux"));
+        QCOMPARE(be.editorMood(), QStringLiteral("Sharp"));
+        QCOMPARE(be.editorDescription(), QStringLiteral("Rich description"));
+        QCOMPARE(be.editorCuratorNote(), QStringLiteral("Great for coding"));
+
+        QVERIFY(be.editorAddTrackUrl(QStringLiteral("https://www.youtube.com/watch?v=m1cRGVaJF7Y"), QStringLiteral("Track One")));
+        QVERIFY(be.editorAddTrackUrl(QStringLiteral("https://www.youtube.com/watch?v=OMOKpcY12jI"), QStringLiteral("Track Two")));
+        QVERIFY(!be.editorAddTrackUrl(QStringLiteral("file:///etc/passwd"), QStringLiteral("Blocked")));
+        QCOMPARE(be.editorModel()->count(), 2);
+        be.editorMoveItem(1, 0);
+        QCOMPARE(be.editorModel()->items().first().title, QStringLiteral("Track Two"));
+
+        // Unenrolled machine is strictly blocked from publishing, rating, or commenting in the Community Hub
+        QSignalSpy shareEnrollSpy(&be, &Backend::enrollmentRequiredForSharing);
+        be.publishPlaylistToHub(chId);
+        be.rateCommunityPlaylist(QStringLiteral("pl_demo"), 5);
+        be.commentCommunityPlaylist(QStringLiteral("pl_demo"), QStringLiteral("Awesome!"));
+        QCOMPARE(shareEnrollSpy.count(), 3);
     }
 };
 

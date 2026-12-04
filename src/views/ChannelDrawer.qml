@@ -14,7 +14,10 @@ Item {
 
     property string draggingChannelId: ""
     property string draggingChannelTitle: ""
-    property string activeTab: "archive" // "archive" | "schedule"
+    property string activeTab: "archive" // "archive" | "discover" | "schedule"
+    property string discoverSort: "featured" // "featured" | "rating" | "recent"
+    property bool discoverFeaturedOnly: false
+    property string expandedCommunityId: ""
 
     signal closeRequested()
     signal openAddPlaylistRequested()
@@ -22,17 +25,37 @@ Item {
     signal channelSelected(int sourceIndex)
     signal editPlaylistRequested(string channelId)
     signal sharePlaylistRequested(string channelId)
+    signal enrollRequested()
 
     function focusSearch() {
-        searchField.focusInput()
+        if (root.activeTab === "discover")
+            discoverSearchField.focusInput()
+        else
+            searchField.focusInput()
     }
 
-    readonly property bool searchFocused: root.open && searchField.activeFocusField
+    function refreshDiscover() {
+        backend.refreshCommunityPlaylists(
+            discoverSearchField.text,
+            "",
+            "",
+            root.discoverFeaturedOnly,
+            root.discoverSort
+        )
+    }
+
+    readonly property bool searchFocused: root.open && (searchField.activeFocusField
+                                                        || discoverSearchField.activeFocusField
+                                                        || communityCommentInput.activeFocusField)
 
     onOpenChanged: {
         if (!open) {
             searchField.clearFocus()
+            discoverSearchField.clearFocus()
+            communityCommentInput.clearFocus()
             draggingChannelId = ""
+        } else if (activeTab === "discover" && backend.communityPlaylists.length === 0) {
+            refreshDiscover()
         }
     }
 
@@ -236,8 +259,9 @@ Item {
 
                     Repeater {
                         model: [
-                            { key: "archive", label: qsTr("My Archive") },
-                            { key: "schedule", label: qsTr("AIMVC Schedule") }
+                            { key: "archive", label: qsTr("Library") },
+                            { key: "discover", label: qsTr("Discover") },
+                            { key: "schedule", label: qsTr("Schedule") }
                         ]
 
                         Rectangle {
@@ -264,6 +288,8 @@ Item {
                                     root.activeTab = modelData.key
                                     if (modelData.key === "schedule")
                                         backend.refreshBroadcastGuide()
+                                    else if (modelData.key === "discover")
+                                        root.refreshDiscover()
                                 }
                             }
                         }
@@ -724,6 +750,427 @@ Item {
                             variant: "accent"
                         }
                     }
+                }
+            }
+
+            // Live Community Playlist Hub Discovery tab (Cloudflare D1 + Sentinel Auth)
+            ColumnLayout {
+                id: discoverColumn
+                visible: root.activeTab === "discover"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: Tokens.spaceSm
+
+                Timer {
+                    id: discoverDebounce
+                    interval: 260
+                    onTriggered: root.refreshDiscover()
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    SearchField {
+                        id: discoverSearchField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Search community & featured playlists...")
+                        onTextChanged: discoverDebounce.restart()
+                        onAccepted: {
+                            discoverDebounce.stop()
+                            root.refreshDiscover()
+                        }
+                    }
+
+                    IconButton {
+                        iconName: "refresh"
+                        iconSize: 14
+                        buttonSize: 34
+                        circular: true
+                        tooltip: qsTr("Refresh Community Hub")
+                        onClicked: root.refreshDiscover()
+                    }
+                }
+
+                // Sort / Featured filter pills
+                Row {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { key: "featured", label: qsTr("Featured"), only: true },
+                            { key: "rating", label: qsTr("Top Rated"), only: false },
+                            { key: "recent", label: qsTr("Recent"), only: false }
+                        ]
+
+                        Rectangle {
+                            required property var modelData
+                            readonly property bool selected: root.discoverSort === modelData.key
+                                                           && root.discoverFeaturedOnly === modelData.only
+                            height: 26
+                            width: dChipText.implicitWidth + 18
+                            radius: theme.radius > 0 ? Math.min(theme.radius, 13) : 6
+                            color: selected ? theme.accent : theme.surface2
+                            border.width: selected ? 0 : 1
+                            border.color: theme.hairline
+
+                            Text {
+                                id: dChipText
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                font.weight: selected ? Font.DemiBold : Font.Medium
+                                color: selected ? theme.accentForeground : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.discoverSort = modelData.key
+                                    root.discoverFeaturedOnly = modelData.only
+                                    root.refreshDiscover()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Community playlist cards + expandable Rate & Comments drawer
+                ListView {
+                    id: discoverList
+                    objectName: "communityDiscoverList"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 8
+                    model: backend.communityPlaylists
+
+                    delegate: Rectangle {
+                        id: commCard
+                        required property var modelData
+                        readonly property string plId: modelData.id || ""
+                        readonly property bool expanded: root.expandedCommunityId === plId
+                        readonly property real avgRating: Number(modelData.ratingAvg || 0)
+                        readonly property int ratingCnt: Number(modelData.ratingCount || 0)
+                        readonly property int commentCnt: Number(modelData.commentCount || 0)
+
+                        width: discoverList.width
+                        height: cardCol.implicitHeight + 20
+                        radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+                        color: expanded ? theme.surfaceRaised : theme.surface2
+                        border.width: 1
+                        border.color: expanded ? theme.accent : (modelData.featured ? theme.accentGlow : theme.hairline)
+
+                        ColumnLayout {
+                            id: cardCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+
+                                PillBadge {
+                                    visible: Boolean(modelData.featured)
+                                    text: qsTr("FEATURED")
+                                    variant: "accent"
+                                }
+
+                                PillBadge {
+                                    visible: (modelData.genre || "").length > 0
+                                    text: modelData.genre || ""
+                                    variant: "subtle"
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Text {
+                                    text: commCard.ratingCnt > 0
+                                          ? ("★ " + commCard.avgRating.toFixed(1) + " (" + commCard.ratingCnt + ")")
+                                          : qsTr("★ New")
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: theme.accent
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.title || ""
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: Tokens.fontBodySmall
+                                font.weight: Font.Bold
+                                color: theme.foreground
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                visible: (modelData.description || "").length > 0
+                                text: modelData.description || ""
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                color: theme.secondaryText
+                                wrapMode: Text.Wrap
+                                maximumLineCount: commCard.expanded ? 4 : 2
+                                elide: Text.ElideRight
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1 tracks · @%2 · %3 comments")
+                                          .arg(modelData.trackCount || 0)
+                                          .arg(modelData.authorHandle || "omarchyrocks")
+                                          .arg(commCard.commentCnt)
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    color: theme.mutedText
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                ActionButton {
+                                    variant: "primary"
+                                    iconName: "play"
+                                    text: qsTr("Import & Watch")
+                                    onClicked: {
+                                        backend.importCommunityPlaylist(commCard.plId, true)
+                                        root.closeRequested()
+                                    }
+                                }
+
+                                ActionButton {
+                                    variant: "ghost"
+                                    iconName: "star"
+                                    text: commCard.expanded ? qsTr("Hide") : qsTr("Rate & Discuss")
+                                    onClicked: {
+                                        if (commCard.expanded) {
+                                            root.expandedCommunityId = ""
+                                        } else {
+                                            root.expandedCommunityId = commCard.plId
+                                            backend.loadCommunityComments(commCard.plId)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline expanded Rate (1-5★) & Comments section
+                            ColumnLayout {
+                                visible: commCard.expanded
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 1
+                                    color: theme.hairline
+                                }
+
+                                Text {
+                                    visible: (modelData.curatorNote || "").length > 0
+                                    Layout.fillWidth: true
+                                    text: qsTr("Curator note: %1").arg(modelData.curatorNote || "")
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 11
+                                    font.italic: true
+                                    color: theme.secondaryText
+                                    wrapMode: Text.Wrap
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    Text {
+                                        text: qsTr("Rate:")
+                                        font.family: Tokens.monoFamily
+                                        font.pixelSize: 11
+                                        color: theme.mutedText
+                                    }
+
+                                    Repeater {
+                                        model: [1, 2, 3, 4, 5]
+
+                                        Rectangle {
+                                            required property int modelData
+                                            implicitWidth: 26
+                                            implicitHeight: 24
+                                            radius: 6
+                                            color: starMouse.containsMouse ? theme.accentSoft : theme.surface1
+                                            border.width: 1
+                                            border.color: starMouse.containsMouse ? theme.accent : theme.hairline
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: String(modelData) + "★"
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 10
+                                                font.weight: Font.Bold
+                                                color: theme.accent
+                                            }
+
+                                            MouseArea {
+                                                id: starMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.rateCommunityPlaylist(commCard.plId, modelData)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Comments list
+                                Text {
+                                    visible: backend.communityCommentsLoading
+                                    text: qsTr("Loading comments...")
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    color: theme.mutedText
+                                }
+
+                                Repeater {
+                                    model: commCard.expanded ? backend.communityComments : []
+
+                                    Rectangle {
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        implicitHeight: cmtCol.implicitHeight + 12
+                                        radius: 6
+                                        color: theme.surface1
+                                        border.width: 1
+                                        border.color: theme.hairline
+
+                                        ColumnLayout {
+                                            id: cmtCol
+                                            anchors.fill: parent
+                                            anchors.margins: 6
+                                            spacing: 2
+
+                                            Text {
+                                                text: "@" + (modelData.authorHandle || "member")
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 10
+                                                font.weight: Font.Bold
+                                                color: theme.accent
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: modelData.body || ""
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 11
+                                                color: theme.foreground
+                                                wrapMode: Text.Wrap
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    visible: !backend.communityCommentsLoading && backend.communityComments.length === 0
+                                    text: qsTr("No comments yet — be the first enrolled member to share a note.")
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 10
+                                    color: theme.mutedText
+                                    wrapMode: Text.Wrap
+                                }
+
+                                // Enrolled-only comment composer
+                                RowLayout {
+                                    visible: backend.enrolled
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    SearchField {
+                                        id: commentBox
+                                        Layout.fillWidth: true
+                                        iconName: "edit-3"
+                                        placeholderText: qsTr("Add a comment...")
+                                        onAccepted: {
+                                            if (text.trim().length >= 2) {
+                                                backend.commentCommunityPlaylist(commCard.plId, text)
+                                                text = ""
+                                            }
+                                        }
+                                    }
+
+                                    IconButton {
+                                        iconName: "send"
+                                        iconSize: 13
+                                        buttonSize: 32
+                                        circular: true
+                                        tooltip: qsTr("Post comment")
+                                        onClicked: {
+                                            if (commentBox.text.trim().length >= 2) {
+                                                backend.commentCommunityPlaylist(commCard.plId, commentBox.text)
+                                                commentBox.text = ""
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ActionButton {
+                                    visible: !backend.enrolled
+                                    variant: "ghost"
+                                    iconName: "shield"
+                                    text: qsTr("Enroll machine to rate & comment")
+                                    onClicked: root.enrollRequested()
+                                }
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        width: parent.width - 24
+                        visible: discoverList.count === 0
+                        spacing: Tokens.spaceSm
+
+                        Text {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: backend.communityLoading
+                                  ? qsTr("Loading Community Playlist Hub...")
+                                  : (backend.communityError.length > 0 ? backend.communityError : qsTr("No playlists matched your search."))
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBodySmall
+                            color: theme.secondaryText
+                            wrapMode: Text.Wrap
+                        }
+
+                        ActionButton {
+                            visible: !backend.communityLoading
+                            Layout.alignment: Qt.AlignHCenter
+                            variant: "ghost"
+                            iconName: "refresh"
+                            text: qsTr("Retry")
+                            onClicked: root.refreshDiscover()
+                        }
+                    }
+                }
+
+                // Hidden focus-tracker placeholder for root.searchFocused compatibility
+                SearchField {
+                    id: communityCommentInput
+                    visible: false
                 }
             }
 

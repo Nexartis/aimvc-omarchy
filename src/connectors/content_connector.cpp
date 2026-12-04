@@ -135,6 +135,10 @@ QJsonObject SmartChannel::toJson() const {
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
         {QStringLiteral("subtitle"), subtitle},
+        {QStringLiteral("description"), description},
+        {QStringLiteral("genre"), genre},
+        {QStringLiteral("mood"), mood},
+        {QStringLiteral("curatorNote"), curatorNote},
         {QStringLiteral("folder"), folder},
         {QStringLiteral("tags"), tagArr},
         {QStringLiteral("playMode"), playMode},
@@ -142,6 +146,10 @@ QJsonObject SmartChannel::toJson() const {
         {QStringLiteral("connectors"), connArr},
         {QStringLiteral("items"), itemArr},
         {QStringLiteral("cursor"), cursor},
+        {QStringLiteral("featured"), featured},
+        {QStringLiteral("featuredRank"), featuredRank},
+        {QStringLiteral("communityId"), communityId},
+        {QStringLiteral("communitySlug"), communitySlug},
         {QStringLiteral("updatedAt"), updatedAt},
     };
 }
@@ -151,10 +159,18 @@ SmartChannel SmartChannel::fromJson(const QJsonObject &obj) {
     sc.id = obj.value(QStringLiteral("id")).toString();
     sc.title = obj.value(QStringLiteral("title")).toString();
     sc.subtitle = obj.value(QStringLiteral("subtitle")).toString();
+    sc.description = obj.value(QStringLiteral("description")).toString();
+    sc.genre = obj.value(QStringLiteral("genre")).toString();
+    sc.mood = obj.value(QStringLiteral("mood")).toString();
+    sc.curatorNote = obj.value(QStringLiteral("curatorNote")).toString();
     sc.folder = obj.value(QStringLiteral("folder")).toString();
     sc.playMode = obj.value(QStringLiteral("playMode")).toString(QStringLiteral("sequential"));
     sc.query = obj.value(QStringLiteral("query")).toString();
     sc.cursor = obj.value(QStringLiteral("cursor")).toInt(0);
+    sc.featured = obj.value(QStringLiteral("featured")).toBool(false);
+    sc.featuredRank = obj.value(QStringLiteral("featuredRank")).toInt(0);
+    sc.communityId = obj.value(QStringLiteral("communityId")).toString();
+    sc.communitySlug = obj.value(QStringLiteral("communitySlug")).toString();
     sc.updatedAt = obj.value(QStringLiteral("updatedAt")).toString();
     for (const QJsonValue &v : obj.value(QStringLiteral("tags")).toArray())
         sc.tags.append(v.toString());
@@ -180,6 +196,10 @@ QVariantMap SmartChannel::toVariantMap() const {
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
         {QStringLiteral("subtitle"), subtitle},
+        {QStringLiteral("description"), description},
+        {QStringLiteral("genre"), genre},
+        {QStringLiteral("mood"), mood},
+        {QStringLiteral("curatorNote"), curatorNote},
         {QStringLiteral("folder"), folder},
         {QStringLiteral("tags"), tags},
         {QStringLiteral("playMode"), playMode},
@@ -190,6 +210,10 @@ QVariantMap SmartChannel::toVariantMap() const {
         {QStringLiteral("totalDurationSec"), totalDurationSec()},
         {QStringLiteral("totalDurationLabel"), formatDurationLabel(totalDurationSec())},
         {QStringLiteral("cursor"), cursor},
+        {QStringLiteral("featured"), featured},
+        {QStringLiteral("featuredRank"), featuredRank},
+        {QStringLiteral("communityId"), communityId},
+        {QStringLiteral("communitySlug"), communitySlug},
         {QStringLiteral("updatedAt"), updatedAt},
     };
 }

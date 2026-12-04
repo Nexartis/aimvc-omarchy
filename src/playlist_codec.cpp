@@ -97,6 +97,14 @@ QString PlaylistCodec::encodeShareUri(const SmartChannel &channel) {
         root.insert(QStringLiteral("m"), channel.playMode);
     if (!channel.query.isEmpty())
         root.insert(QStringLiteral("q"), channel.query.left(120));
+    if (!channel.description.isEmpty())
+        root.insert(QStringLiteral("ds"), channel.description.left(320));
+    if (!channel.genre.isEmpty())
+        root.insert(QStringLiteral("gn"), channel.genre.left(48));
+    if (!channel.mood.isEmpty())
+        root.insert(QStringLiteral("md"), channel.mood.left(48));
+    if (!channel.curatorNote.isEmpty())
+        root.insert(QStringLiteral("cn"), channel.curatorNote.left(240));
     if (!channel.tags.isEmpty()) {
         QJsonArray tarr;
         for (const QString &tag : channel.tags.mid(0, 12))
@@ -196,6 +204,10 @@ PlaylistDecodeResult PlaylistCodec::decodeShareUri(const QString &uri) {
     if (sc.playMode != QStringLiteral("shuffle") && sc.playMode != QStringLiteral("loop"))
         sc.playMode = QStringLiteral("sequential");
     sc.query = root.value(QStringLiteral("q")).toString().trimmed().left(120);
+    sc.description = root.value(QStringLiteral("ds")).toString().trimmed().left(600);
+    sc.genre = root.value(QStringLiteral("gn")).toString().trimmed().left(48);
+    sc.mood = root.value(QStringLiteral("md")).toString().trimmed().left(48);
+    sc.curatorNote = root.value(QStringLiteral("cn")).toString().trimmed().left(400);
     for (const QJsonValue &tv : root.value(QStringLiteral("g")).toArray()) {
         const QString tag = tv.toString().trimmed();
         if (!tag.isEmpty() && sc.tags.size() < 12)
@@ -261,7 +273,7 @@ PlaylistDecodeResult PlaylistCodec::fromBundleJson(const QByteArray &jsonBytes, 
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        out.error = QStringLiteral("Invalid OmarchyTV JSON playlist");
+        out.error = QStringLiteral("Invalid AIMVC JSON playlist");
         return out;
     }
 

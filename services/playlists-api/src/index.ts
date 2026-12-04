@@ -4,6 +4,8 @@ import {
 	normalizeTag,
 	slugify,
 	validateAndNormalizePlaylist,
+	validateCommentInput,
+	validateRatingInput,
 	type PlaylistTrack
 } from './validation';
 
@@ -19,8 +21,15 @@ interface PlaylistRow {
 	id: string;
 	slug: string;
 	title: string;
+	subtitle: string;
 	description: string;
+	genre: string;
+	mood: string;
+	language: string;
+	curator_note: string;
 	author_handle: string;
+	author_did: string;
+	author_device_id: string;
 	author_verified: number;
 	tags_json: string;
 	source_domains_json: string;
@@ -32,19 +41,55 @@ interface PlaylistRow {
 	share_uri: string;
 	imports_count: number;
 	upvotes_count: number;
+	rating_avg: number;
+	rating_count: number;
+	comment_count: number;
 	featured: number;
+	featured_rank: number;
 	created_at: string;
 	updated_at: string;
 }
 
+interface CommentRow {
+	id: string;
+	playlist_id: string;
+	author_handle: string;
+	author_did: string;
+	author_device_id: string;
+	author_verified: number;
+	body: string;
+	created_at: string;
+}
+
+interface AuthorizedIdentity {
+	ok: true;
+	isSeedAdmin: boolean;
+	userId: string;
+	email: string;
+	defaultHandle: string;
+	creatorDid: string;
+	deviceId: string;
+}
+
+type AuthResult =
+	| AuthorizedIdentity
+	| { ok: false; status: number; error: string; message: string };
+
+const DEFAULT_PUBLIC_BASE_URL = 'https://aimvc-playlists-api.nexartis.workers.dev';
+
 const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
-	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Seed-Key, Mcp-Session-Id',
+	'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
+	'Access-Control-Allow-Headers':
+		'Content-Type, Authorization, X-Seed-Key, X-AIMVC-Device-Id, X-AIMVC-Creator-Did, Mcp-Session-Id',
 	'Access-Control-Max-Age': '86400'
 };
 
-function jsonResponse(payload: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+function jsonResponse(
+	payload: unknown,
+	status = 200,
+	extraHeaders?: Record<string, string>
+): Response {
 	return new Response(JSON.stringify(payload), {
 		status,
 		headers: {
@@ -83,6 +128,11 @@ function safeJsonArray<T>(raw: string): T[] {
 	}
 }
 
+function cleanHeaderValue(raw: string | null, maxLen: number): string {
+	if (!raw) return '';
+	return raw.trim().replace(/[\r\n\u0000-\u001F\u007F]/g, '').slice(0, maxLen);
+}
+
 function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: string) {
 	const tags = safeJsonArray<string>(row.tags_json);
 	const sourceDomains = safeJsonArray<string>(row.source_domains_json);
@@ -91,8 +141,14 @@ function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: str
 		id: row.id,
 		slug: row.slug,
 		title: row.title,
-		description: row.description,
+		subtitle: row.subtitle || '',
+		description: row.description || '',
+		genre: row.genre || '',
+		mood: row.mood || '',
+		language: row.language || 'en',
+		curatorNote: row.curator_note || '',
 		authorHandle: row.author_handle,
+		authorDid: row.author_did || '',
 		authorVerified: row.author_verified === 1,
 		tags,
 		sourceDomains,
@@ -102,7 +158,11 @@ function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: str
 		shareUri: row.share_uri,
 		importsCount: row.imports_count,
 		upvotesCount: row.upvotes_count,
+		ratingAvg: Number((row.rating_avg ?? 0).toFixed(2)),
+		ratingCount: row.rating_count ?? 0,
+		commentCount: row.comment_count ?? 0,
 		featured: row.featured === 1,
+		featuredRank: row.featured_rank ?? 0,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
 		url: `${base}/v1/playlists/${row.id}`
@@ -113,16 +173,28 @@ function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: str
 	return obj;
 }
 
+function serializeComment(row: CommentRow) {
+	return {
+		id: row.id,
+		playlistId: row.playlist_id,
+		authorHandle: row.author_handle,
+		authorDid: row.author_did || '',
+		authorVerified: row.author_verified === 1,
+		body: row.body,
+		createdAt: row.created_at
+	};
+}
+
 async function checkRateLimit(
 	db: D1Database,
 	action: string,
-	ip: string,
+	subject: string,
 	maxPerHour: number
 ): Promise<boolean> {
 	const nowSec = Math.floor(Date.now() / 1000);
 	const hourBucket = Math.floor(nowSec / 3600);
-	const ipHash = (await sha256Hex(`${action}:${ip}:${hourBucket}`)).slice(0, 24);
-	const bucketKey = `${action}:${hourBucket}:${ipHash}`;
+	const hash = (await sha256Hex(`${action}:${subject}:${hourBucket}`)).slice(0, 24);
+	const bucketKey = `${action}:${hourBucket}:${hash}`;
 	const expiresAt = (hourBucket + 2) * 3600;
 
 	const existing = await db
@@ -141,22 +213,69 @@ async function checkRateLimit(
 		.bind(bucketKey, expiresAt)
 		.run();
 
-	// Opportunistic cleanup of expired buckets (~5% of writes)
 	if ((nowSec & 15) === 0) {
 		await db.prepare('DELETE FROM rate_limits WHERE expires_at < ?1').bind(nowSec).run();
 	}
 	return true;
 }
 
-async function verifyOptionalSentinelToken(
-	authHeader: string | null,
-	sentinelApiUrl: string
-): Promise<{ verified: boolean; email?: string }> {
-	if (!authHeader || !authHeader.startsWith('Bearer ')) return { verified: false };
-	const token = authHeader.slice(7).trim();
-	if (token.length < 20) return { verified: false };
+/**
+ * Enforces ecosystem participation: write actions (publish, edit, rate, upvote, comment)
+ * require either a valid Sentinel Bearer JWT from an enrolled Omarchy machine / signed-in
+ * Sentinel session, or an official SEED_ADMIN_KEY header for curated first-release seeding.
+ */
+async function requireAuthorizedIdentity(
+	opts: {
+		authHeader: string | null;
+		seedKey: string | null;
+		deviceIdHeader: string | null;
+		creatorDidHeader: string | null;
+	},
+	env: Env
+): Promise<AuthResult> {
+	const deviceId = cleanHeaderValue(opts.deviceIdHeader, 128);
+	const creatorDid = cleanHeaderValue(opts.creatorDidHeader, 160);
+
+	if (env.SEED_ADMIN_KEY && opts.seedKey && opts.seedKey === env.SEED_ADMIN_KEY) {
+		return {
+			ok: true,
+			isSeedAdmin: true,
+			userId: 'seed-admin',
+			email: 'curator@omarchyrocks.com',
+			defaultHandle: 'omarchyrocks',
+			creatorDid: creatorDid || 'did:webvh:prod.ocmeregistry.com:showrunner:c26u',
+			deviceId: deviceId || 'seed-admin'
+		};
+	}
+
+	if (!opts.authHeader || !opts.authHeader.startsWith('Bearer ')) {
+		return {
+			ok: false,
+			status: 401,
+			error: 'enrollment_required',
+			message:
+				'Connect your enrolled Omarchy machine or sign in with Sentinel to share, rate, or comment on playlists.'
+		};
+	}
+
+	const token = opts.authHeader.slice(7).trim();
+	if (token.length < 20) {
+		return {
+			ok: false,
+			status: 401,
+			error: 'invalid_token',
+			message: 'Invalid authorization token. Sign in or re-enroll your machine to participate.'
+		};
+	}
+
+	const sentinelBase = (env.SENTINEL_API_URL || 'https://sentinel.ocmeregistry.com').replace(
+		/\/+$/,
+		''
+	);
+	const apiBase = sentinelBase.endsWith('/api') ? sentinelBase : `${sentinelBase}/api`;
+
 	try {
-		const resp = await fetch(`${sentinelApiUrl.replace(/\/+$/, '')}/api/auth/validate`, {
+		const resp = await fetch(`${apiBase}/auth/validate`, {
 			method: 'POST',
 			headers: {
 				'Content-Type': 'application/json',
@@ -164,16 +283,79 @@ async function verifyOptionalSentinelToken(
 			},
 			body: JSON.stringify({ token })
 		});
-		if (!resp.ok) return { verified: false };
-		const data = (await resp.json()) as { valid?: boolean; user?: { email?: string }; email?: string };
-		const email = data?.user?.email || data?.email;
-		if (data?.valid || email) {
-			return { verified: true, email };
+		if (!resp.ok) {
+			return {
+				ok: false,
+				status: 401,
+				error: 'session_invalid',
+				message: 'Your Sentinel session is invalid or expired. Sign in or re-enroll your machine.'
+			};
 		}
+		const data = (await resp.json()) as {
+			valid?: boolean;
+			user?: { id?: string; email?: string };
+			payload?: { sub?: string; email?: string };
+			email?: string;
+		};
+		if (!data?.valid && !data?.user?.email && !data?.email) {
+			return {
+				ok: false,
+				status: 401,
+				error: 'session_invalid',
+				message: 'Your Sentinel session could not be verified.'
+			};
+		}
+
+		let email = data.user?.email || data.payload?.email || data.email || '';
+		let userId = data.user?.id || data.payload?.sub || '';
+
+		if (!email) {
+			try {
+				const meResp = await fetch(`${apiBase}/users/me`, {
+					method: 'GET',
+					headers: { Authorization: `Bearer ${token}` }
+				});
+				if (meResp.ok) {
+					const me = (await meResp.json()) as { id?: string; email?: string };
+					if (me.email) email = me.email;
+					if (!userId && me.id) userId = me.id;
+				}
+			} catch {
+				// Best-effort profile lookup
+			}
+		}
+
+		const identitySeed = email || userId;
+		if (!identitySeed) {
+			return {
+				ok: false,
+				status: 401,
+				error: 'session_invalid',
+				message: 'Verified session did not include an account identity.'
+			};
+		}
+
+		const defaultHandle = email
+			? email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 32) || 'member'
+			: 'member';
+
+		return {
+			ok: true,
+			isSeedAdmin: false,
+			userId: userId || (await sha256Hex(identitySeed)).slice(0, 24),
+			email: email.toLowerCase(),
+			defaultHandle,
+			creatorDid,
+			deviceId
+		};
 	} catch {
-		// Treat Sentinel lookup failures as unverified rather than blocking public sharing
+		return {
+			ok: false,
+			status: 503,
+			error: 'auth_unavailable',
+			message: 'Unable to reach Sentinel authentication right now. Please try again.'
+		};
 	}
-	return { verified: false };
 }
 
 async function queryPlaylists(
@@ -181,6 +363,9 @@ async function queryPlaylists(
 	params: {
 		q?: string;
 		tag?: string;
+		genre?: string;
+		mood?: string;
+		featuredOnly?: boolean;
 		sort?: string;
 		since?: string;
 		limit?: number;
@@ -192,15 +377,21 @@ async function queryPlaylists(
 	const offset = Math.max(0, Math.floor(params.offset ?? 0));
 	const q = (params.q ?? '').trim();
 	const tag = normalizeTag(params.tag ?? '');
+	const genre = (params.genre ?? '').trim();
+	const mood = (params.mood ?? '').trim();
 	const since = (params.since ?? '').trim();
-	const sort = (params.sort ?? 'recent').toLowerCase();
+	const sort = (params.sort ?? 'featured').toLowerCase();
 
 	const orderSql =
 		sort === 'popular'
-			? 'p.upvotes_count DESC, p.imports_count DESC, p.created_at DESC'
-			: sort === 'imports'
-				? 'p.imports_count DESC, p.created_at DESC'
-				: 'p.featured DESC, p.created_at DESC';
+			? 'p.upvotes_count DESC, p.rating_avg DESC, p.imports_count DESC, p.created_at DESC'
+			: sort === 'rating'
+				? 'p.rating_avg DESC, p.rating_count DESC, p.imports_count DESC, p.created_at DESC'
+				: sort === 'imports'
+					? 'p.imports_count DESC, p.created_at DESC'
+					: sort === 'recent'
+						? 'p.created_at DESC'
+						: 'p.featured DESC, CASE WHEN p.featured = 1 AND p.featured_rank > 0 THEN p.featured_rank ELSE 999 END ASC, p.rating_avg DESC, p.created_at DESC';
 
 	const ftsQuery = buildFtsMatchQuery(q);
 	const where: string[] = [];
@@ -213,9 +404,23 @@ async function queryPlaylists(
 		where.push(`playlists_fts MATCH ?${binds.length}`);
 	}
 
+	if (params.featuredOnly) {
+		where.push('p.featured = 1');
+	}
+
 	if (tag) {
 		binds.push(`%"${tag}"%`);
 		where.push(`p.tags_json LIKE ?${binds.length}`);
+	}
+
+	if (genre) {
+		binds.push(genre.toLowerCase());
+		where.push(`LOWER(p.genre) = ?${binds.length}`);
+	}
+
+	if (mood) {
+		binds.push(mood.toLowerCase());
+		where.push(`LOWER(p.mood) = ?${binds.length}`);
 	}
 
 	if (since) {
@@ -231,7 +436,7 @@ async function queryPlaylists(
 		.bind(...binds)
 		.all<PlaylistRow>();
 
-	const baseUrl = env.PUBLIC_BASE_URL || 'https://playlists.omarchyrocks.com';
+	const baseUrl = env.PUBLIC_BASE_URL || DEFAULT_PUBLIC_BASE_URL;
 	const playlists = (result.results ?? []).map((row) =>
 		serializePlaylist(row, Boolean(params.includeItems), baseUrl)
 	);
@@ -251,25 +456,79 @@ async function getPlaylistByIdOrSlug(env: Env, idOrSlug: string): Promise<Playli
 		.first<PlaylistRow>();
 }
 
+function ftsInsertStatement(
+	db: D1Database,
+	id: string,
+	data: {
+		title: string;
+		subtitle: string;
+		description: string;
+		genre: string;
+		mood: string;
+		curatorNote: string;
+		tags: string[];
+		authorHandle: string;
+		items: PlaylistTrack[];
+	}
+) {
+	const trackTitlesText = data.items.map((t) => `${t.title} ${t.creator}`).join(' ');
+	return db
+		.prepare(
+			`INSERT INTO playlists_fts (
+				playlist_id, title, subtitle, description, genre, mood, curator_note,
+				tags_text, author_handle, track_titles_text
+			) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
+		)
+		.bind(
+			id,
+			data.title,
+			data.subtitle,
+			data.description,
+			data.genre,
+			data.mood,
+			data.curatorNote,
+			data.tags.join(' '),
+			data.authorHandle,
+			trackTitlesText
+		);
+}
+
 async function publishPlaylistCore(
 	env: Env,
 	body: unknown,
-	opts: { ip: string; authHeader: string | null; seedKey: string | null }
+	opts: {
+		ip: string;
+		authHeader: string | null;
+		seedKey: string | null;
+		deviceIdHeader: string | null;
+		creatorDidHeader: string | null;
+	}
 ): Promise<{ status: number; payload: Record<string, unknown> }> {
-	const isSeedCall = Boolean(env.SEED_ADMIN_KEY && opts.seedKey === env.SEED_ADMIN_KEY);
-	if (!isSeedCall) {
-		const allowed = await checkRateLimit(env.DB, 'publish', opts.ip, 20);
+	const auth = await requireAuthorizedIdentity(opts, env);
+	if (!auth.ok) {
+		return { status: auth.status, payload: { ok: false, error: auth.error, message: auth.message } };
+	}
+
+	if (!auth.isSeedAdmin) {
+		const allowed = await checkRateLimit(env.DB, 'publish', `${auth.userId}:${opts.ip}`, 25);
 		if (!allowed) {
 			return {
 				status: 429,
-				payload: { ok: false, error: 'rate_limited', message: 'Too many playlists shared from this IP. Try again later.' }
+				payload: {
+					ok: false,
+					error: 'rate_limited',
+					message: 'Too many playlists shared recently. Try again shortly.'
+				}
 			};
 		}
 	}
 
 	const parsed = validateAndNormalizePlaylist(body);
 	if (!parsed.ok) {
-		return { status: 400, payload: { ok: false, error: 'validation_error', message: parsed.error } };
+		return {
+			status: 400,
+			payload: { ok: false, error: 'validation_error', message: parsed.error }
+		};
 	}
 
 	const data = parsed.data;
@@ -278,13 +537,83 @@ async function publishPlaylistCore(
 		uris: data.items.map((it) => it.sourceUri)
 	});
 	const contentHash = await sha256Hex(canonicalForHash);
-	const baseUrl = env.PUBLIC_BASE_URL || 'https://playlists.omarchyrocks.com';
+	const baseUrl = env.PUBLIC_BASE_URL || DEFAULT_PUBLIC_BASE_URL;
+	const authorHandle = data.authorHandle || auth.defaultHandle;
+	const nowIso = new Date().toISOString();
+	const tagsJson = JSON.stringify(data.tags);
+	const domainsJson = JSON.stringify(data.sourceDomains);
+	const itemsJson = JSON.stringify(data.items);
+	const featuredFlag = auth.isSeedAdmin && data.featured ? 1 : 0;
+	const featuredRank = auth.isSeedAdmin ? data.featuredRank : 0;
 
-	// Deduplicate identical playlists gracefully
 	const existing = await env.DB.prepare('SELECT * FROM playlists WHERE content_hash = ?1 LIMIT 1')
 		.bind(contentHash)
 		.first<PlaylistRow>();
+
 	if (existing) {
+		// Allow official seed curation or the original author to enrich metadata in place
+		const canEnrich =
+			auth.isSeedAdmin ||
+			(auth.creatorDid && existing.author_did === auth.creatorDid) ||
+			existing.author_handle.toLowerCase() === authorHandle.toLowerCase();
+
+		if (canEnrich) {
+			await env.DB.batch([
+				env.DB.prepare(
+					`UPDATE playlists SET
+						subtitle = ?2, description = ?3, genre = ?4, mood = ?5, language = ?6,
+						curator_note = ?7, tags_json = ?8, source_domains_json = ?9, items_json = ?10,
+						track_count = ?11, total_duration_sec = ?12, cover_url = ?13, share_uri = CASE WHEN ?14 != '' THEN ?14 ELSE share_uri END,
+						featured = CASE WHEN ?15 = 1 THEN 1 ELSE featured END,
+						featured_rank = CASE WHEN ?15 = 1 THEN ?16 ELSE featured_rank END,
+						author_verified = 1,
+						updated_at = ?17
+					WHERE id = ?1`
+				).bind(
+					existing.id,
+					data.subtitle,
+					data.description,
+					data.genre,
+					data.mood,
+					data.language,
+					data.curatorNote,
+					tagsJson,
+					domainsJson,
+					itemsJson,
+					data.trackCount,
+					data.totalDurationSec,
+					data.coverUrl,
+					data.shareUri,
+					featuredFlag,
+					featuredRank,
+					nowIso
+				),
+				env.DB.prepare('DELETE FROM playlists_fts WHERE playlist_id = ?1').bind(existing.id),
+				ftsInsertStatement(env.DB, existing.id, {
+					title: existing.title,
+					subtitle: data.subtitle,
+					description: data.description,
+					genre: data.genre,
+					mood: data.mood,
+					curatorNote: data.curatorNote,
+					tags: data.tags,
+					authorHandle: existing.author_handle,
+					items: data.items
+				})
+			]);
+			const updated = await getPlaylistByIdOrSlug(env, existing.id);
+			return {
+				status: 200,
+				payload: {
+					ok: true,
+					created: false,
+					updated: true,
+					deduplicated: true,
+					playlist: serializePlaylist(updated ?? existing, true, baseUrl)
+				}
+			};
+		}
+
 		return {
 			status: 200,
 			payload: {
@@ -296,42 +625,40 @@ async function publishPlaylistCore(
 		};
 	}
 
-	const sentinelCheck = await verifyOptionalSentinelToken(
-		opts.authHeader,
-		env.SENTINEL_API_URL || 'https://sentinel.ocmeregistry.com'
-	);
-	const authorHandle =
-		data.authorHandle !== 'anonymous'
-			? data.authorHandle
-			: sentinelCheck.email
-				? sentinelCheck.email.split('@')[0]
-				: 'anonymous';
-
 	const id = randomId('pl');
 	const slugBase = slugify(data.title);
 	const slug = `${slugBase}-${id.slice(-4)}`;
-	const nowIso = new Date().toISOString();
-	const tagsJson = JSON.stringify(data.tags);
-	const domainsJson = JSON.stringify(data.sourceDomains);
-	const itemsJson = JSON.stringify(data.items);
-	const trackTitlesText = data.items.map((t) => `${t.title} ${t.creator}`).join(' ');
-	const featuredFlag = isSeedCall && data.featured ? 1 : 0;
 
 	await env.DB.batch([
 		env.DB.prepare(
 			`INSERT INTO playlists (
-				id, slug, title, description, author_handle, author_verified,
+				id, slug, title, subtitle, description, genre, mood, language, curator_note,
+				author_handle, author_did, author_device_id, author_verified,
 				tags_json, source_domains_json, items_json, track_count, total_duration_sec,
-				cover_url, content_hash, share_uri, imports_count, upvotes_count, featured,
+				cover_url, content_hash, share_uri, imports_count, upvotes_count,
+				rating_avg, rating_count, comment_count, featured, featured_rank,
 				created_at, updated_at
-			) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, 0, ?15, ?16, ?16)`
+			) VALUES (
+				?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+				?10, ?11, ?12, 1,
+				?13, ?14, ?15, ?16, ?17,
+				?18, ?19, ?20, 0, 0,
+				0, 0, 0, ?21, ?22,
+				?23, ?23
+			)`
 		).bind(
 			id,
 			slug,
 			data.title,
+			data.subtitle,
 			data.description,
+			data.genre,
+			data.mood,
+			data.language,
+			data.curatorNote,
 			authorHandle,
-			sentinelCheck.verified ? 1 : 0,
+			auth.creatorDid,
+			auth.deviceId,
 			tagsJson,
 			domainsJson,
 			itemsJson,
@@ -341,12 +668,20 @@ async function publishPlaylistCore(
 			contentHash,
 			data.shareUri,
 			featuredFlag,
+			featuredRank,
 			nowIso
 		),
-		env.DB.prepare(
-			`INSERT INTO playlists_fts (playlist_id, title, description, tags_text, author_handle, track_titles_text)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
-		).bind(id, data.title, data.description, data.tags.join(' '), authorHandle, trackTitlesText)
+		ftsInsertStatement(env.DB, id, {
+			title: data.title,
+			subtitle: data.subtitle,
+			description: data.description,
+			genre: data.genre,
+			mood: data.mood,
+			curatorNote: data.curatorNote,
+			tags: data.tags,
+			authorHandle,
+			items: data.items
+		})
 	]);
 
 	const created = await getPlaylistByIdOrSlug(env, id);
@@ -356,6 +691,182 @@ async function publishPlaylistCore(
 			ok: true,
 			created: true,
 			playlist: created ? serializePlaylist(created, true, baseUrl) : { id, slug }
+		}
+	};
+}
+
+async function ratePlaylistCore(
+	env: Env,
+	idOrSlug: string,
+	body: unknown,
+	opts: {
+		ip: string;
+		authHeader: string | null;
+		seedKey: string | null;
+		deviceIdHeader: string | null;
+		creatorDidHeader: string | null;
+	}
+): Promise<{ status: number; payload: Record<string, unknown> }> {
+	const auth = await requireAuthorizedIdentity(opts, env);
+	if (!auth.ok) {
+		return { status: auth.status, payload: { ok: false, error: auth.error, message: auth.message } };
+	}
+
+	const row = await getPlaylistByIdOrSlug(env, idOrSlug);
+	if (!row) {
+		return { status: 404, payload: { ok: false, error: 'not_found', message: 'Playlist not found.' } };
+	}
+
+	const parsed = validateRatingInput(body);
+	if (!parsed.ok) {
+		return { status: 400, payload: { ok: false, error: 'validation_error', message: parsed.error } };
+	}
+
+	if (!auth.isSeedAdmin) {
+		const allowed = await checkRateLimit(env.DB, 'rate', `${auth.userId}:${opts.ip}`, 60);
+		if (!allowed) {
+			return { status: 429, payload: { ok: false, error: 'rate_limited', message: 'Too many ratings. Try again shortly.' } };
+		}
+	}
+
+	const raterKey = (await sha256Hex(`rater:${auth.email || auth.userId}`)).slice(0, 32);
+	const nowIso = new Date().toISOString();
+
+	await env.DB.prepare(
+		`INSERT INTO playlist_ratings (playlist_id, rater_key, rater_handle, rater_did, score, created_at, updated_at)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+		 ON CONFLICT(playlist_id, rater_key) DO UPDATE SET
+		   score = excluded.score,
+		   rater_handle = excluded.rater_handle,
+		   updated_at = excluded.updated_at`
+	)
+		.bind(row.id, raterKey, auth.defaultHandle, auth.creatorDid, parsed.score, nowIso)
+		.run();
+
+	const agg = await env.DB.prepare(
+		'SELECT COUNT(*) AS cnt, COALESCE(AVG(score), 0) AS avg_score FROM playlist_ratings WHERE playlist_id = ?1'
+	)
+		.bind(row.id)
+		.first<{ cnt: number; avg_score: number }>();
+
+	const ratingCount = agg?.cnt ?? 1;
+	const ratingAvg = Number((agg?.avg_score ?? parsed.score).toFixed(2));
+
+	await env.DB.prepare(
+		'UPDATE playlists SET rating_avg = ?2, rating_count = ?3, updated_at = ?4 WHERE id = ?1'
+	)
+		.bind(row.id, ratingAvg, ratingCount, nowIso)
+		.run();
+
+	return {
+		status: 200,
+		payload: {
+			ok: true,
+			playlistId: row.id,
+			yourScore: parsed.score,
+			ratingAvg,
+			ratingCount
+		}
+	};
+}
+
+async function listCommentsCore(env: Env, idOrSlug: string, limit = 30, offset = 0) {
+	const row = await getPlaylistByIdOrSlug(env, idOrSlug);
+	if (!row) {
+		return { status: 404, payload: { ok: false, error: 'not_found', message: 'Playlist not found.' } };
+	}
+	const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+	const safeOffset = Math.max(0, Math.floor(offset));
+	const res = await env.DB.prepare(
+		'SELECT * FROM playlist_comments WHERE playlist_id = ?1 ORDER BY created_at DESC LIMIT ?2 OFFSET ?3'
+	)
+		.bind(row.id, safeLimit, safeOffset)
+		.all<CommentRow>();
+
+	return {
+		status: 200,
+		payload: {
+			ok: true,
+			playlistId: row.id,
+			total: row.comment_count ?? 0,
+			comments: (res.results ?? []).map(serializeComment)
+		}
+	};
+}
+
+async function addCommentCore(
+	env: Env,
+	idOrSlug: string,
+	body: unknown,
+	opts: {
+		ip: string;
+		authHeader: string | null;
+		seedKey: string | null;
+		deviceIdHeader: string | null;
+		creatorDidHeader: string | null;
+	}
+): Promise<{ status: number; payload: Record<string, unknown> }> {
+	const auth = await requireAuthorizedIdentity(opts, env);
+	if (!auth.ok) {
+		return { status: auth.status, payload: { ok: false, error: auth.error, message: auth.message } };
+	}
+
+	const row = await getPlaylistByIdOrSlug(env, idOrSlug);
+	if (!row) {
+		return { status: 404, payload: { ok: false, error: 'not_found', message: 'Playlist not found.' } };
+	}
+
+	const parsed = validateCommentInput(body);
+	if (!parsed.ok) {
+		return { status: 400, payload: { ok: false, error: 'validation_error', message: parsed.error } };
+	}
+
+	if (!auth.isSeedAdmin) {
+		const allowed = await checkRateLimit(env.DB, 'comment', `${auth.userId}:${opts.ip}`, 30);
+		if (!allowed) {
+			return {
+				status: 429,
+				payload: { ok: false, error: 'rate_limited', message: 'Too many comments recently. Try again shortly.' }
+			};
+		}
+	}
+
+	const id = randomId('cmt');
+	const nowIso = new Date().toISOString();
+	const authorHandle = parsed.data.authorHandle || auth.defaultHandle;
+
+	await env.DB.batch([
+		env.DB.prepare(
+			`INSERT INTO playlist_comments (
+				id, playlist_id, author_handle, author_did, author_device_id, author_verified, body, created_at
+			) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)`
+		).bind(id, row.id, authorHandle, auth.creatorDid, auth.deviceId, parsed.data.body, nowIso),
+		env.DB.prepare(
+			'UPDATE playlists SET comment_count = comment_count + 1, updated_at = ?2 WHERE id = ?1'
+		).bind(row.id, nowIso)
+	]);
+
+	const created = await env.DB.prepare('SELECT * FROM playlist_comments WHERE id = ?1')
+		.bind(id)
+		.first<CommentRow>();
+
+	return {
+		status: 201,
+		payload: {
+			ok: true,
+			playlistId: row.id,
+			commentCount: (row.comment_count ?? 0) + 1,
+			comment: created
+				? serializeComment(created)
+				: {
+						id,
+						playlistId: row.id,
+						authorHandle,
+						authorDid: auth.creatorDid,
+						authorVerified: true,
+						body: parsed.data.body,
+						createdAt: nowIso
+					}
 		}
 	};
 }
@@ -393,7 +904,7 @@ async function queryMonitorFeed(
 		.bind(...binds)
 		.all<PlaylistRow>();
 
-	const baseUrl = env.PUBLIC_BASE_URL || 'https://playlists.omarchyrocks.com';
+	const baseUrl = env.PUBLIC_BASE_URL || DEFAULT_PUBLIC_BASE_URL;
 	const rows = result.results ?? [];
 	const playlists = rows.map((row) => serializePlaylist(row, true, baseUrl));
 	const nextCursor = rows.length > 0 ? rows[0].updated_at : since || new Date().toISOString();
@@ -408,8 +919,9 @@ async function queryMonitorFeed(
 }
 
 async function queryTopTags(env: Env) {
-	const rows = await env.DB.prepare('SELECT tags_json FROM playlists ORDER BY created_at DESC LIMIT 500')
-		.all<{ tags_json: string }>();
+	const rows = await env.DB.prepare(
+		'SELECT tags_json FROM playlists ORDER BY created_at DESC LIMIT 500'
+	).all<{ tags_json: string }>();
 	const counts = new Map<string, number>();
 	for (const row of rows.results ?? []) {
 		for (const tag of safeJsonArray<string>(row.tags_json)) {
@@ -423,24 +935,47 @@ async function queryTopTags(env: Env) {
 	return { ok: true, tags };
 }
 
+async function queryGenresAndMoods(env: Env) {
+	const rows = await env.DB.prepare(
+		'SELECT genre, mood FROM playlists ORDER BY featured DESC, created_at DESC LIMIT 500'
+	).all<{ genre: string; mood: string }>();
+	const genres = new Map<string, number>();
+	const moods = new Map<string, number>();
+	for (const r of rows.results ?? []) {
+		if (r.genre) genres.set(r.genre, (genres.get(r.genre) ?? 0) + 1);
+		if (r.mood) moods.set(r.mood, (moods.get(r.mood) ?? 0) + 1);
+	}
+	return {
+		ok: true,
+		genres: Array.from(genres.entries())
+			.map(([genre, count]) => ({ genre, count }))
+			.sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre)),
+		moods: Array.from(moods.entries())
+			.map(([mood, count]) => ({ mood, count }))
+			.sort((a, b) => b.count - a.count || a.mood.localeCompare(b.mood))
+	};
+}
+
 // ============================================================================
-// Streamable HTTP MCP Endpoint (POST /mcp) — allows Bezz & external OS agents
-// to search, inspect, monitor, and publish playlists directly over JSON-RPC 2.0
+// Streamable HTTP MCP Endpoint (POST /mcp)
 // ============================================================================
 const MCP_TOOLS = [
 	{
 		name: 'playlists_search',
 		description:
-			'Full-text search community-shared video playlists on omarchyrocks.com by keyword, track title, creator, or tag.',
+			'Full-text search community and featured playlists on omarchyrocks.com by keyword, genre, mood, track title, creator, or tag.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				query: { type: 'string', description: 'Search keywords (title, track, artist, vibe).' },
+				query: { type: 'string', description: 'Search keywords (title, track, artist, genre, mood).' },
 				tag: { type: 'string', description: 'Optional single tag filter (e.g. omarchy, e/acc, synthwave).' },
+				genre: { type: 'string', description: 'Optional genre filter.' },
+				mood: { type: 'string', description: 'Optional mood filter.' },
+				featuredOnly: { type: 'boolean', description: 'When true, return only curated featured playlists.' },
 				sort: {
 					type: 'string',
-					enum: ['recent', 'popular', 'imports'],
-					description: 'Sort order (default recent).'
+					enum: ['featured', 'recent', 'rating', 'popular', 'imports'],
+					description: 'Sort order (default featured).'
 				},
 				limit: { type: 'integer', description: 'Max playlists to return (1-30, default 10).' }
 			}
@@ -448,7 +983,7 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'playlists_get',
-		description: 'Fetch a complete community playlist with all playable track URIs by id or slug.',
+		description: 'Fetch a complete community playlist with metadata, ratings, and all playable track URIs by id or slug.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -460,14 +995,11 @@ const MCP_TOOLS = [
 	{
 		name: 'playlists_monitor_feed',
 		description:
-			'Monitor the community D1 playlist hub for newly shared or updated playlists and tracks since an ISO-8601 cursor.',
+			'Monitor the community D1 playlist hub for newly shared or updated playlists since an ISO-8601 cursor.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				since: {
-					type: 'string',
-					description: 'Optional ISO-8601 UTC timestamp cursor from a previous check.'
-				},
+				since: { type: 'string', description: 'Optional ISO-8601 UTC timestamp cursor.' },
 				tags: {
 					type: 'array',
 					items: { type: 'string' },
@@ -479,26 +1011,24 @@ const MCP_TOOLS = [
 	},
 	{
 		name: 'playlists_list_tags',
-		description: 'List active community playlist tags and how many playlists use each tag.',
-		inputSchema: {
-			type: 'object',
-			properties: {}
-		}
+		description: 'List active community playlist tags and counts.',
+		inputSchema: { type: 'object', properties: {} }
 	},
 	{
 		name: 'playlists_publish',
-		description: 'Share a curated playlist of safe public http(s) video URLs to the omarchyrocks.com D1 hub.',
+		description:
+			'Share a curated playlist with rich metadata to the omarchyrocks.com D1 hub. Requires an authorized Sentinel Bearer token.',
 		inputSchema: {
 			type: 'object',
 			properties: {
 				title: { type: 'string', description: 'Playlist title (2-120 chars).' },
-				description: { type: 'string', description: 'Short description of the playlist vibe.' },
-				authorHandle: { type: 'string', description: 'Creator handle or nickname.' },
-				tags: {
-					type: 'array',
-					items: { type: 'string' },
-					description: 'Up to 12 tags.'
-				},
+				subtitle: { type: 'string', description: 'Short subtitle.' },
+				description: { type: 'string', description: 'Description of the playlist.' },
+				genre: { type: 'string', description: 'Primary genre (e.g. e/acc & Future, Industrial & Goth).' },
+				mood: { type: 'string', description: 'Mood/vibe (e.g. Nocturnal, Visionary, Electric).' },
+				curatorNote: { type: 'string', description: 'Optional curator note or viewing tip.' },
+				authorHandle: { type: 'string', description: 'Creator handle.' },
+				tags: { type: 'array', items: { type: 'string' }, description: 'Up to 12 tags.' },
 				items: {
 					type: 'array',
 					description: 'Playable media items with safe public http(s) sourceUri.',
@@ -518,6 +1048,33 @@ const MCP_TOOLS = [
 			},
 			required: ['title', 'items']
 		}
+	},
+	{
+		name: 'playlists_rate',
+		description:
+			'Rate a shared community playlist 1-5 stars. Requires an authorized Sentinel Bearer token.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				id: { type: 'string', description: 'Playlist ID or slug.' },
+				score: { type: 'integer', description: 'Star rating from 1 to 5.' }
+			},
+			required: ['id', 'score']
+		}
+	},
+	{
+		name: 'playlists_comment',
+		description:
+			'Post a comment on a shared community playlist. Requires an authorized Sentinel Bearer token.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				id: { type: 'string', description: 'Playlist ID or slug.' },
+				body: { type: 'string', description: 'Comment text (2-600 characters).' },
+				authorHandle: { type: 'string', description: 'Optional display handle.' }
+			},
+			required: ['id', 'body']
+		}
 	}
 ];
 
@@ -526,7 +1083,10 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 	try {
 		rpc = (await request.json()) as typeof rpc;
 	} catch {
-		return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+		return jsonResponse(
+			{ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+			400
+		);
 	}
 
 	const id = rpc.id ?? null;
@@ -539,7 +1099,7 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 			result: {
 				protocolVersion: '2025-03-26',
 				capabilities: { tools: {} },
-				serverInfo: { name: 'omarchyrocks-playlists-mcp', version: '0.1.0' }
+				serverInfo: { name: 'omarchyrocks-playlists-mcp', version: '0.2.0' }
 			}
 		});
 	}
@@ -555,9 +1115,16 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 	if (method === 'tools/call') {
 		const params = rpc.params ?? {};
 		const name = typeof params.name === 'string' ? params.name : '';
-		const args = (params.arguments && typeof params.arguments === 'object'
-			? params.arguments
-			: {}) as Record<string, unknown>;
+		const args = (
+			params.arguments && typeof params.arguments === 'object' ? params.arguments : {}
+		) as Record<string, unknown>;
+		const authOpts = {
+			ip,
+			authHeader: request.headers.get('Authorization'),
+			seedKey: request.headers.get('X-Seed-Key'),
+			deviceIdHeader: request.headers.get('X-AIMVC-Device-Id'),
+			creatorDidHeader: request.headers.get('X-AIMVC-Creator-Did')
+		};
 
 		let toolResult: unknown;
 		let isError = false;
@@ -567,7 +1134,10 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 				toolResult = await queryPlaylists(env, {
 					q: typeof args.query === 'string' ? args.query : '',
 					tag: typeof args.tag === 'string' ? args.tag : '',
-					sort: typeof args.sort === 'string' ? args.sort : 'recent',
+					genre: typeof args.genre === 'string' ? args.genre : '',
+					mood: typeof args.mood === 'string' ? args.mood : '',
+					featuredOnly: args.featuredOnly === true,
+					sort: typeof args.sort === 'string' ? args.sort : 'featured',
 					limit: typeof args.limit === 'number' ? args.limit : 10,
 					includeItems: false
 				});
@@ -580,25 +1150,33 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 				} else {
 					toolResult = {
 						ok: true,
-						playlist: serializePlaylist(row, true, env.PUBLIC_BASE_URL || 'https://playlists.omarchyrocks.com')
+						playlist: serializePlaylist(row, true, env.PUBLIC_BASE_URL || DEFAULT_PUBLIC_BASE_URL)
 					};
 				}
 			} else if (name === 'playlists_monitor_feed') {
 				toolResult = await queryMonitorFeed(env, {
 					since: typeof args.since === 'string' ? args.since : '',
-					tags: Array.isArray(args.tags) ? args.tags.filter((t): t is string => typeof t === 'string') : [],
+					tags: Array.isArray(args.tags)
+						? args.tags.filter((t): t is string => typeof t === 'string')
+						: [],
 					limit: typeof args.limit === 'number' ? args.limit : 15
 				});
 			} else if (name === 'playlists_list_tags') {
 				toolResult = await queryTopTags(env);
 			} else if (name === 'playlists_publish') {
-				const pub = await publishPlaylistCore(env, args, {
-					ip,
-					authHeader: request.headers.get('Authorization'),
-					seedKey: request.headers.get('X-Seed-Key')
-				});
+				const pub = await publishPlaylistCore(env, args, authOpts);
 				isError = pub.status >= 400;
 				toolResult = pub.payload;
+			} else if (name === 'playlists_rate') {
+				const target = typeof args.id === 'string' ? args.id.trim() : '';
+				const res = await ratePlaylistCore(env, target, args, authOpts);
+				isError = res.status >= 400;
+				toolResult = res.payload;
+			} else if (name === 'playlists_comment') {
+				const target = typeof args.id === 'string' ? args.id.trim() : '';
+				const res = await addCommentCore(env, target, args, authOpts);
+				isError = res.status >= 400;
+				toolResult = res.payload;
 			} else {
 				return jsonResponse({
 					jsonrpc: '2.0',
@@ -628,6 +1206,24 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 	});
 }
 
+async function readJsonBody(
+	request: Request
+): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+	const cl = Number(request.headers.get('Content-Length') ?? '0');
+	if (cl > MAX_BODY_BYTES) {
+		return { ok: false, response: jsonResponse({ ok: false, error: 'payload_too_large' }, 413) };
+	}
+	const rawText = await request.text();
+	if (rawText.length > MAX_BODY_BYTES) {
+		return { ok: false, response: jsonResponse({ ok: false, error: 'payload_too_large' }, 413) };
+	}
+	try {
+		return { ok: true, body: JSON.parse(rawText) };
+	} catch {
+		return { ok: false, response: jsonResponse({ ok: false, error: 'invalid_json' }, 400) };
+	}
+}
+
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		if (request.method === 'OPTIONS') {
@@ -637,15 +1233,25 @@ export default {
 		const url = new URL(request.url);
 		const path = url.pathname.replace(/\/+$/, '') || '/';
 		const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
+		const authOpts = {
+			ip,
+			authHeader: request.headers.get('Authorization'),
+			seedKey: request.headers.get('X-Seed-Key'),
+			deviceIdHeader: request.headers.get('X-AIMVC-Device-Id'),
+			creatorDidHeader: request.headers.get('X-AIMVC-Creator-Did')
+		};
 
 		// Root info card
 		if (request.method === 'GET' && path === '/') {
 			return jsonResponse({
 				service: 'aimvc-playlists-api',
+				version: '0.2.0',
+				ecosystemAuth: 'sentinel-required-for-writes',
 				site: env.SITE_URL || 'https://omarchyrocks.com',
 				endpoints: {
 					health: '/v1/health',
 					playlists: '/v1/playlists',
+					genres: '/v1/genres',
 					feed: '/v1/feed',
 					tags: '/v1/tags',
 					mcp: '/mcp'
@@ -656,14 +1262,30 @@ export default {
 		// Health
 		if (request.method === 'GET' && path === '/v1/health') {
 			const stats = await env.DB.prepare(
-				'SELECT COUNT(*) AS playlists, COALESCE(SUM(track_count), 0) AS tracks FROM playlists'
-			).first<{ playlists: number; tracks: number }>();
+				`SELECT COUNT(*) AS playlists,
+				        COALESCE(SUM(track_count), 0) AS tracks,
+				        COALESCE(SUM(rating_count), 0) AS ratings,
+				        COALESCE(SUM(comment_count), 0) AS comments,
+				        COALESCE(SUM(CASE WHEN featured = 1 THEN 1 ELSE 0 END), 0) AS featured
+				 FROM playlists`
+			).first<{
+				playlists: number;
+				tracks: number;
+				ratings: number;
+				comments: number;
+				featured: number;
+			}>();
 			return jsonResponse({
 				status: 'ok',
 				service: 'aimvc-playlists-api',
+				version: '0.2.0',
 				db: 'd1',
+				ecosystemAuth: true,
 				playlists: stats?.playlists ?? 0,
+				featured: stats?.featured ?? 0,
 				tracks: stats?.tracks ?? 0,
+				ratings: stats?.ratings ?? 0,
+				comments: stats?.comments ?? 0,
 				timestamp: new Date().toISOString()
 			});
 		}
@@ -676,6 +1298,11 @@ export default {
 		// Top tags
 		if (request.method === 'GET' && path === '/v1/tags') {
 			return jsonResponse(await queryTopTags(env));
+		}
+
+		// Genres & moods
+		if (request.method === 'GET' && path === '/v1/genres') {
+			return jsonResponse(await queryGenresAndMoods(env));
 		}
 
 		// Bezz continuous monitoring feed
@@ -692,7 +1319,10 @@ export default {
 			const res = await queryPlaylists(env, {
 				q: url.searchParams.get('q') ?? '',
 				tag: url.searchParams.get('tag') ?? '',
-				sort: url.searchParams.get('sort') ?? 'recent',
+				genre: url.searchParams.get('genre') ?? '',
+				mood: url.searchParams.get('mood') ?? '',
+				featuredOnly: url.searchParams.get('featured') === '1',
+				sort: url.searchParams.get('sort') ?? 'featured',
 				since: url.searchParams.get('since') ?? '',
 				limit: Number(url.searchParams.get('limit') ?? '24'),
 				offset: Number(url.searchParams.get('offset') ?? '0'),
@@ -701,43 +1331,137 @@ export default {
 			return jsonResponse(res);
 		}
 
-		// Publish playlist
+		// Publish playlist (Authorized enrolled machines / Sentinel sessions ONLY)
 		if (request.method === 'POST' && path === '/v1/playlists') {
-			const cl = Number(request.headers.get('Content-Length') ?? '0');
-			if (cl > MAX_BODY_BYTES) {
-				return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
-			}
-			const rawText = await request.text();
-			if (rawText.length > MAX_BODY_BYTES) {
-				return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
-			}
-			let body: unknown;
-			try {
-				body = JSON.parse(rawText);
-			} catch {
-				return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
-			}
-			const pub = await publishPlaylistCore(env, body, {
-				ip,
-				authHeader: request.headers.get('Authorization'),
-				seedKey: request.headers.get('X-Seed-Key')
-			});
+			const parsedBody = await readJsonBody(request);
+			if (!parsedBody.ok) return parsedBody.response;
+			const pub = await publishPlaylistCore(env, parsedBody.body, authOpts);
 			return jsonResponse(pub.payload, pub.status);
 		}
 
-		// Single playlist GET / import / upvote
-		const singleMatch = /^\/v1\/playlists\/([a-zA-Z0-9_-]+)(?:\/(import|upvote))?$/.exec(path);
+		// Single playlist GET / PATCH / import / upvote / rate / comments
+		const singleMatch =
+			/^\/v1\/playlists\/([a-zA-Z0-9_-]+)(?:\/(import|upvote|rate|comments))?$/.exec(path);
 		if (singleMatch) {
 			const idOrSlug = singleMatch[1];
 			const subAction = singleMatch[2];
+			const baseUrl = env.PUBLIC_BASE_URL || DEFAULT_PUBLIC_BASE_URL;
+
+			if (request.method === 'GET' && subAction === 'comments') {
+				const limit = Number(url.searchParams.get('limit') ?? '30');
+				const offset = Number(url.searchParams.get('offset') ?? '0');
+				const res = await listCommentsCore(env, idOrSlug, limit, offset);
+				return jsonResponse(res.payload, res.status);
+			}
+
+			if (request.method === 'POST' && subAction === 'comments') {
+				const parsedBody = await readJsonBody(request);
+				if (!parsedBody.ok) return parsedBody.response;
+				const res = await addCommentCore(env, idOrSlug, parsedBody.body, authOpts);
+				return jsonResponse(res.payload, res.status);
+			}
+
+			if (request.method === 'POST' && subAction === 'rate') {
+				const parsedBody = await readJsonBody(request);
+				if (!parsedBody.ok) return parsedBody.response;
+				const res = await ratePlaylistCore(env, idOrSlug, parsedBody.body, authOpts);
+				return jsonResponse(res.payload, res.status);
+			}
+
 			const row = await getPlaylistByIdOrSlug(env, idOrSlug);
 			if (!row) {
 				return jsonResponse({ ok: false, error: 'not_found' }, 404);
 			}
-			const baseUrl = env.PUBLIC_BASE_URL || 'https://playlists.omarchyrocks.com';
 
 			if (request.method === 'GET' && !subAction) {
 				return jsonResponse({ ok: true, playlist: serializePlaylist(row, true, baseUrl) });
+			}
+
+			if (request.method === 'PATCH' && !subAction) {
+				const auth = await requireAuthorizedIdentity(authOpts, env);
+				if (!auth.ok) {
+					return jsonResponse({ ok: false, error: auth.error, message: auth.message }, auth.status);
+				}
+				const isOwner =
+					auth.isSeedAdmin ||
+					(auth.creatorDid && row.author_did && row.author_did === auth.creatorDid) ||
+					row.author_handle.toLowerCase() === auth.defaultHandle.toLowerCase();
+				if (!isOwner) {
+					return jsonResponse(
+						{ ok: false, error: 'forbidden', message: 'Only the playlist author can edit it.' },
+						403
+					);
+				}
+				const parsedBody = await readJsonBody(request);
+				if (!parsedBody.ok) return parsedBody.response;
+				const mergedBody = {
+					title: row.title,
+					subtitle: row.subtitle,
+					description: row.description,
+					genre: row.genre,
+					mood: row.mood,
+					language: row.language,
+					curatorNote: row.curator_note,
+					authorHandle: row.author_handle,
+					tags: safeJsonArray<string>(row.tags_json),
+					items: safeJsonArray<PlaylistTrack>(row.items_json),
+					coverUrl: row.cover_url,
+					shareUri: row.share_uri,
+					featured: row.featured === 1,
+					featuredRank: row.featured_rank,
+					...(parsedBody.body && typeof parsedBody.body === 'object'
+						? (parsedBody.body as Record<string, unknown>)
+						: {})
+				};
+				const parsed = validateAndNormalizePlaylist(mergedBody);
+				if (!parsed.ok) {
+					return jsonResponse({ ok: false, error: 'validation_error', message: parsed.error }, 400);
+				}
+				const data = parsed.data;
+				const nowIso = new Date().toISOString();
+				await env.DB.batch([
+					env.DB.prepare(
+						`UPDATE playlists SET
+							title = ?2, subtitle = ?3, description = ?4, genre = ?5, mood = ?6,
+							language = ?7, curator_note = ?8, tags_json = ?9, source_domains_json = ?10,
+							items_json = ?11, track_count = ?12, total_duration_sec = ?13, cover_url = ?14,
+							updated_at = ?15
+						WHERE id = ?1`
+					).bind(
+						row.id,
+						data.title,
+						data.subtitle,
+						data.description,
+						data.genre,
+						data.mood,
+						data.language,
+						data.curatorNote,
+						JSON.stringify(data.tags),
+						JSON.stringify(data.sourceDomains),
+						JSON.stringify(data.items),
+						data.trackCount,
+						data.totalDurationSec,
+						data.coverUrl,
+						nowIso
+					),
+					env.DB.prepare('DELETE FROM playlists_fts WHERE playlist_id = ?1').bind(row.id),
+					ftsInsertStatement(env.DB, row.id, {
+						title: data.title,
+						subtitle: data.subtitle,
+						description: data.description,
+						genre: data.genre,
+						mood: data.mood,
+						curatorNote: data.curatorNote,
+						tags: data.tags,
+						authorHandle: row.author_handle,
+						items: data.items
+					})
+				]);
+				const updated = await getPlaylistByIdOrSlug(env, row.id);
+				return jsonResponse({
+					ok: true,
+					playlist: serializePlaylist(updated ?? row, true, baseUrl)
+				});
 			}
 
 			if (request.method === 'POST' && subAction === 'import') {
@@ -749,11 +1473,18 @@ export default {
 			}
 
 			if (request.method === 'POST' && subAction === 'upvote') {
-				const allowed = await checkRateLimit(env.DB, 'upvote', ip, 60);
+				const auth = await requireAuthorizedIdentity(authOpts, env);
+				if (!auth.ok) {
+					return jsonResponse({ ok: false, error: auth.error, message: auth.message }, auth.status);
+				}
+				const allowed = await checkRateLimit(env.DB, 'upvote', `${auth.userId}:${ip}`, 60);
 				if (!allowed) {
 					return jsonResponse({ ok: false, error: 'rate_limited' }, 429);
 				}
-				const voterHash = (await sha256Hex(`vote:${row.id}:${ip}`)).slice(0, 32);
+				const voterHash = (await sha256Hex(`vote:${row.id}:${auth.email || auth.userId}`)).slice(
+					0,
+					32
+				);
 				const insertRes = await env.DB.prepare(
 					'INSERT OR IGNORE INTO playlist_upvotes (playlist_id, voter_hash, created_at) VALUES (?1, ?2, ?3)'
 				)

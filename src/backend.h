@@ -72,8 +72,20 @@ class Backend : public QObject {
     Q_PROPERTY(QString editorTitle READ editorTitle NOTIFY editorChanged)
     Q_PROPERTY(QString editorFolder READ editorFolder NOTIFY editorChanged)
     Q_PROPERTY(QString editorPlayMode READ editorPlayMode NOTIFY editorChanged)
+    Q_PROPERTY(QString editorDescription READ editorDescription NOTIFY editorChanged)
+    Q_PROPERTY(QString editorGenre READ editorGenre NOTIFY editorChanged)
+    Q_PROPERTY(QString editorMood READ editorMood NOTIFY editorChanged)
+    Q_PROPERTY(QString editorTagsCsv READ editorTagsCsv NOTIFY editorChanged)
+    Q_PROPERTY(QString editorCuratorNote READ editorCuratorNote NOTIFY editorChanged)
     Q_PROPERTY(bool editorBusy READ editorBusy NOTIFY editorChanged)
     Q_PROPERTY(bool editorHealthChecking READ editorHealthChecking NOTIFY editorChanged)
+
+    // In-app Community Playlist Hub discovery, ratings & comments.
+    Q_PROPERTY(QVariantList communityPlaylists READ communityPlaylists NOTIFY communityHubChanged)
+    Q_PROPERTY(bool communityLoading READ communityLoading NOTIFY communityHubChanged)
+    Q_PROPERTY(QString communityError READ communityError NOTIFY communityHubChanged)
+    Q_PROPERTY(QVariantList communityComments READ communityComments NOTIFY communityHubChanged)
+    Q_PROPERTY(bool communityCommentsLoading READ communityCommentsLoading NOTIFY communityHubChanged)
 
     // Undo stack for destructive/structural playlist edits.
     Q_PROPERTY(bool canUndoPlaylist READ canUndoPlaylist NOTIFY undoChanged)
@@ -191,8 +203,19 @@ public:
     QString editorTitle() const;
     QString editorFolder() const;
     QString editorPlayMode() const;
+    QString editorDescription() const;
+    QString editorGenre() const;
+    QString editorMood() const;
+    QString editorTagsCsv() const;
+    QString editorCuratorNote() const;
     bool editorBusy() const { return m_editorBusy; }
     bool editorHealthChecking() const { return m_editorHealthChecking; }
+
+    QVariantList communityPlaylists() const { return m_communityPlaylists; }
+    bool communityLoading() const { return m_communityLoading; }
+    QString communityError() const { return m_communityError; }
+    QVariantList communityComments() const { return m_communityComments; }
+    bool communityCommentsLoading() const { return m_communityCommentsLoading; }
 
     bool canUndoPlaylist() const { return !m_undoStack.isEmpty(); }
     QString undoLabel() const { return m_undoStack.isEmpty() ? QString() : m_undoStack.last().label; }
@@ -289,7 +312,9 @@ public:
     // Playlist Studio — create, organize, reorder, merge, undo, edit items.
     Q_INVOKABLE QString createPlaylist(const QString &title, const QString &folder = QString());
     Q_INVOKABLE bool updatePlaylistMeta(const QString &channelId, const QString &title, const QString &folder,
-                                        const QString &playMode);
+                                        const QString &playMode, const QString &description = QString(),
+                                        const QString &genre = QString(), const QString &mood = QString(),
+                                        const QString &tagsCsv = QString(), const QString &curatorNote = QString());
     Q_INVOKABLE bool reorderSmartChannels(const QString &sourceId, const QString &targetId);
     Q_INVOKABLE bool mergePlaylists(const QString &sourceId, const QString &targetId, bool removeSource = false);
     Q_INVOKABLE bool deleteSmartChannel(const QString &channelId);
@@ -299,11 +324,21 @@ public:
     Q_INVOKABLE void closePlaylistEditor();
     Q_INVOKABLE void editorMoveItem(int from, int to);
     Q_INVOKABLE void editorRemoveItem(int row);
+    Q_INVOKABLE bool editorAddTrackUrl(const QString &url, const QString &title = QString());
     Q_INVOKABLE void editorShuffle();
     Q_INVOKABLE void editorDeduplicate();
     Q_INVOKABLE void editorPlayItem(int row);
     Q_INVOKABLE void editorCheckLinks();
     Q_INVOKABLE void editorExpandWithBezz();
+
+    // Community Playlist Hub — discovery, enrolled-only rating, commenting & import.
+    Q_INVOKABLE void refreshCommunityPlaylists(const QString &query = QString(), const QString &tag = QString(),
+                                               const QString &genre = QString(), bool featuredOnly = false,
+                                               const QString &sort = QStringLiteral("featured"));
+    Q_INVOKABLE void importCommunityPlaylist(const QString &idOrSlug, bool tuneNow = true);
+    Q_INVOKABLE void rateCommunityPlaylist(const QString &idOrSlug, int score);
+    Q_INVOKABLE void loadCommunityComments(const QString &idOrSlug);
+    Q_INVOKABLE void commentCommunityPlaylist(const QString &idOrSlug, const QString &body);
 
     // 4-way zero-lock-in sharing & Safe Import preview.
     Q_INVOKABLE QString shareLinkFor(const QString &channelId) const;
@@ -384,9 +419,11 @@ signals:
     void pendingImportChanged();
     void importPreviewReady();
     void shareChanged();
+    void communityHubChanged();
     void broadcastGuideChanged();
     void enrollmentChanged();
     void enrollmentRequired();
+    void enrollmentRequiredForSharing();
     void enrollmentCompleted();
     void operatorManualAction();
     void externalPlayPauseRequested();
@@ -457,6 +494,12 @@ private:
     bool m_communityShareBusy = false;
     QString m_lastCommunityShareUrl;
     QString m_communityFeedCursor;
+    QVariantList m_communityPlaylists;
+    bool m_communityLoading = false;
+    QString m_communityError;
+    QVariantList m_communityComments;
+    bool m_communityCommentsLoading = false;
+    QString m_activeCommentsPlaylistId;
 
     int m_currentIndex = -1;
     QString m_adHocTitle;
