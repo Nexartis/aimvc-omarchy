@@ -13,6 +13,7 @@
 
 #include "channel_model.h"
 #include "connectors/content_connector.h"
+#include "platform/device_identity.h"
 #include "playlist_items_model.h"
 
 struct SessionResult {
@@ -21,6 +22,7 @@ struct SessionResult {
     QString streamUrl;
     QString channelName;
     QString webFallbackUrl;
+    int refreshAfterSec = 0;
     QString error;
 };
 
@@ -95,6 +97,15 @@ class Backend : public QObject {
     Q_PROPERTY(double bufferProgress READ bufferProgress NOTIFY telemetryChanged)
     Q_PROPERTY(QString sessionOriginActive READ sessionOriginActive NOTIFY telemetryChanged)
     Q_PROPERTY(QString sessionMode READ sessionMode NOTIFY telemetryChanged)
+
+    // Sentinel one-time email + Ed25519 machine enrollment state.
+    Q_PROPERTY(bool enrolled READ enrolled NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString enrolledEmail READ enrolledEmail NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString enrolledDeviceId READ enrolledDeviceId NOTIFY enrollmentChanged)
+    Q_PROPERTY(bool enrollBusy READ enrollBusy NOTIFY enrollmentChanged)
+    Q_PROPERTY(bool enrollWaiting READ enrollWaiting NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString enrollStatus READ enrollStatus NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString enrollError READ enrollError NOTIFY enrollmentChanged)
 
     // Non-blocking toast notifications.
     Q_PROPERTY(QString toastText READ toastText NOTIFY toastChanged)
@@ -175,6 +186,14 @@ public:
     QString sessionOriginActive() const { return m_sessionOriginActive; }
     QString sessionMode() const { return m_sessionMode; }
 
+    bool enrolled() const { return !m_enrolledDeviceId.isEmpty(); }
+    QString enrolledEmail() const { return m_enrolledEmail; }
+    QString enrolledDeviceId() const { return m_enrolledDeviceId; }
+    bool enrollBusy() const { return m_enrollBusy; }
+    bool enrollWaiting() const { return m_enrollWaiting; }
+    QString enrollStatus() const { return m_enrollStatus; }
+    QString enrollError() const { return m_enrollError; }
+
     QString toastText() const { return m_toastText; }
     QString toastKind() const { return m_toastKind; }
     int toastSeq() const { return m_toastSeq; }
@@ -247,6 +266,9 @@ public:
 
     Q_INVOKABLE void refreshBroadcastGuide();
     Q_INVOKABLE void startBroadcastGuidePolling();
+    Q_INVOKABLE void startEnrollment(const QString &email);
+    Q_INVOKABLE void cancelEnrollment();
+    Q_INVOKABLE void unlinkDevice();
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
     Q_INVOKABLE void resetZoom();
@@ -277,6 +299,9 @@ signals:
     void importPreviewReady();
     void shareChanged();
     void broadcastGuideChanged();
+    void enrollmentChanged();
+    void enrollmentRequired();
+    void enrollmentCompleted();
     void operatorManualAction();
     void externalPlayPauseRequested();
     void externalPlayRequested();
@@ -295,6 +320,9 @@ private:
     void saveSmartChannels() const;
     void loadWatchHistory();
     void recordWatchHistory(const QString &itemId);
+    void loadEnrollment();
+    void saveEnrollment() const;
+    void pollEnrollmentStatus();
     QString loadOrCreateTvId() const;
     void rebuildChannels();
     void bootstrapMvcSession(int targetIndex, bool isRetry);
@@ -311,6 +339,7 @@ private:
     void refreshSmartChannelSubtitle(SmartChannel &sc) const;
 
     QString m_configDir;
+    DeviceIdentity m_deviceIdentity;
     QNetworkAccessManager m_network;
     ConnectorManager m_connectors;
     QList<ChannelEntry> m_channels;
@@ -377,6 +406,16 @@ private:
     int m_toastSeq = 0;
 
     QString m_tvId;
+    QString m_enrolledDeviceId;
+    QString m_enrolledEmail;
+    QString m_pendingEnrollId;
+    QString m_pendingPollToken;
+    bool m_enrollBusy = false;
+    bool m_enrollWaiting = false;
+    QString m_enrollStatus;
+    QString m_enrollError;
+    QTimer m_enrollPollTimer;
+    QTimer m_sessionRefreshTimer;
     QElapsedTimer m_lastBootstrapTimer;
     bool m_hasBootstrapped = false;
     int m_requestGen = 0;

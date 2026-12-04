@@ -30,6 +30,7 @@
 #include "playlist_codec.h"
 #include "playlist_items_model.h"
 #include "platform/fs_util.h"
+#include "platform/device_identity.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
@@ -558,7 +559,7 @@ private slots:
         }));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "read_file"},
-            {"args", QJsonObject{{"Path", "/home/tony/.gemini/antigravity-cli/mcp/omarchytv/bezz_get_state.json"}}},
+            {"args", QJsonObject{{"Path", "/home/alice/.gemini/antigravity-cli/mcp/omarchytv/bezz_get_state.json"}}},
         }));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
@@ -810,6 +811,35 @@ private slots:
         QVERIFY(inhibitor.isActive());
         inhibitor.setActive(false);
         QVERIFY(!inhibitor.isActive());
+    }
+
+    void deviceIdentityEd25519AndSessionRefresh() {
+        QTemporaryDir dir;
+        DeviceIdentity id1(dir.path());
+        QVERIFY(id1.isValid());
+        const QString pub1 = id1.publicKeyBase64Url();
+        QCOMPARE(DeviceIdentity::fromBase64Url(pub1).size(), 32);
+
+        // Keypair persists atomically with 0600 permissions across restarts.
+        QFileInfo fi(dir.filePath("device.key"));
+        QVERIFY(fi.exists());
+        QCOMPARE(fi.permissions() & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther),
+                 QFileDevice::Permissions{});
+
+        DeviceIdentity id2(dir.path());
+        QCOMPARE(id2.publicKeyBase64Url(), pub1);
+
+        const QByteArray payload("AIMVC_SESSION_V1\ndev-test\n1700000000\nomarchy-linux");
+        const QString sig = id2.signBase64Url(payload);
+        QCOMPARE(DeviceIdentity::fromBase64Url(sig).size(), 64);
+        QVERIFY(DeviceIdentity::verifyBase64Url(pub1, sig, payload));
+        QVERIFY(!DeviceIdentity::verifyBase64Url(pub1, sig, payload + "tampered"));
+
+        // parseSessionResponse extracts proactive refreshAfter interval.
+        const SessionResult sess = Backend::parseSessionResponse(
+            "{\"mode\":\"hls\",\"streamUrl\":\"https://www.musicvideochannel.ai/api/hls/partner/omarchytv/playlist.m3u8?sid=abc\",\"refreshAfter\":3600,\"channel\":{\"name\":\"AIMVC\"}}");
+        QVERIFY(sess.ok);
+        QCOMPARE(sess.refreshAfterSec, 3600);
     }
 
     void themeFallsBack() {
@@ -1150,6 +1180,15 @@ private slots:
         QVERIFY(shareSheet->property("height").toDouble() <= window->height());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!shareSheet->property("visible").toBool());
+
+        auto *enrollSheet = window->findChild<QObject *>("enrollSheet");
+        QVERIFY(enrollSheet);
+        QMetaObject::invokeMethod(enrollSheet, "open");
+        QTRY_VERIFY(enrollSheet->property("opened").toBool());
+        QVERIFY(enrollSheet->property("width").toDouble() <= window->width());
+        QVERIFY(enrollSheet->property("height").toDouble() <= window->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!enrollSheet->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -23,9 +24,13 @@ namespace {
 
 constexpr const char *kDefaultOrigin = "https://www.musicvideochannel.ai";
 constexpr const char *kSessionPath = "/api/omarchy/v1/session";
+constexpr const char *kEnrollStartPath = "/api/omarchy/v1/enroll/start";
+constexpr const char *kEnrollPollPath = "/api/omarchy/v1/enroll/poll";
+constexpr const char *kEnrollRevokePath = "/api/omarchy/v1/enroll/revoke";
 constexpr const char *kNowPlayingPath = "/api/broadcasts/schedule/weekly/now-playing";
 constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
 constexpr const char *kUserAgent = "AIMVC-OmarchyTV/0.4.0";
+constexpr const char *kAppVersion = "0.4.0";
 constexpr int kRequestTimeoutMs = 8000;
 constexpr qint64 kRebootstrapCooldownMs = 60000;
 constexpr int kMaxUndoDepth = 20;
@@ -68,10 +73,12 @@ Backend::Backend(const QString &configDir, QObject *parent)
     : QObject(parent),
       m_configDir(configDir.isEmpty()
                       ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/omarchytv-desktop"
-                      : configDir) {
+                      : configDir),
+      m_deviceIdentity(configDir.isEmpty() ? QString() : configDir) {
     m_filterModel.setSourceModel(&m_channelModel);
     m_tvId = loadOrCreateTvId();
     loadConfig();
+    loadEnrollment();
     loadSmartChannels();
     loadWatchHistory();
     if (m_mvcOrigin.isEmpty()) {
@@ -81,6 +88,15 @@ Backend::Backend(const QString &configDir, QObject *parent)
     }
     m_guideTimer.setInterval(45000);
     connect(&m_guideTimer, &QTimer::timeout, this, &Backend::refreshBroadcastGuide);
+    m_enrollPollTimer.setInterval(2000);
+    connect(&m_enrollPollTimer, &QTimer::timeout, this, &Backend::pollEnrollmentStatus);
+    m_sessionRefreshTimer.setSingleShot(true);
+    connect(&m_sessionRefreshTimer, &QTimer::timeout, this, [this] {
+        if (m_playbackRequested && m_currentIndex >= 0 && m_currentIndex < m_channels.size()
+            && m_channels.at(m_currentIndex).kind == QStringLiteral("mvc")) {
+            bootstrapMvcSession(m_currentIndex, true);
+        }
+    });
     rebuildChannels();
     for (const QString &url : m_playlistUrls)
         fetchM3uUrl(url);
@@ -117,6 +133,7 @@ SessionResult Backend::parseSessionResponse(const QByteArray &jsonBytes) {
     out.mode = obj.value("mode").toString("hls");
     out.streamUrl = obj.value("streamUrl").toString().trimmed();
     out.webFallbackUrl = obj.value("webFallbackUrl").toString().trimmed();
+    out.refreshAfterSec = obj.value("refreshAfter").toInt(0);
     const QJsonObject ch = obj.value("channel").toObject();
     out.channelName = ch.value("name").toString().trimmed();
     if (out.channelName.isEmpty())
@@ -1450,6 +1467,7 @@ void Backend::reloadCurrent() {
 
 void Backend::stopPlayback() {
     ++m_requestGen;
+    m_sessionRefreshTimer.stop();
     m_loading = false;
     m_playing = false;
     m_activeStreamUrl = QUrl();
@@ -1524,7 +1542,19 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
     QJsonObject payload;
     payload.insert("tvId", m_tvId);
     payload.insert("platform", QStringLiteral("omarchy-linux"));
-    payload.insert("appVersion", QStringLiteral("0.3.0"));
+    payload.insert("appVersion", QString::fromLatin1(kAppVersion));
+
+    if (!m_enrolledDeviceId.isEmpty() && m_deviceIdentity.isValid()) {
+        const qint64 tsSec = QDateTime::currentSecsSinceEpoch();
+        const QByteArray msg = QStringLiteral("AIMVC_SESSION_V1\n%1\n%2\nomarchy-linux")
+                                   .arg(m_enrolledDeviceId)
+                                   .arg(tsSec)
+                                   .toUtf8();
+        const QString sig = m_deviceIdentity.signBase64Url(msg);
+        req.setRawHeader("X-AIMVC-Device-Id", m_enrolledDeviceId.toUtf8());
+        req.setRawHeader("X-AIMVC-Timestamp", QByteArray::number(tsSec));
+        req.setRawHeader("X-AIMVC-Signature", sig.toUtf8());
+    }
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, gen, targetIndex] {
@@ -1534,6 +1564,26 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
 
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
+        if (httpStatus == 401) {
+            const QJsonObject errObj = QJsonDocument::fromJson(body).object();
+            const QString errCode = errObj.value(QStringLiteral("error")).toString();
+            if (errCode == QStringLiteral("enrollment_required")
+                || errCode == QStringLiteral("invalid_device_signature")) {
+                if (!m_enrolledDeviceId.isEmpty()) {
+                    m_enrolledDeviceId.clear();
+                    m_enrolledEmail.clear();
+                    saveEnrollment();
+                    emit enrollmentChanged();
+                }
+                m_loading = false;
+                m_playbackRequested = false;
+                m_errorText.clear();
+                emit statusChanged();
+                emit streamChanged();
+                emit enrollmentRequired();
+                return;
+            }
+        }
         if (reply->error() != QNetworkReply::NoError || httpStatus < 200 || httpStatus >= 300) {
             m_loading = false;
             m_errorText = httpStatus > 0 ? tr("Session refused (HTTP %1)").arg(httpStatus)
@@ -1554,9 +1604,183 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
         m_errorText.clear();
         m_statusText = parsed.channelName;
         m_activeStreamUrl = QUrl(parsed.streamUrl);
+        if (parsed.refreshAfterSec >= 60) {
+            const int delaySec = qBound(60, parsed.refreshAfterSec, 43200);
+            m_sessionRefreshTimer.start(delaySec * 1000);
+        }
         emit statusChanged();
         emit streamChanged();
     });
+}
+
+void Backend::loadEnrollment() {
+    QFile f(m_configDir + QStringLiteral("/enrollment.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+    m_enrolledDeviceId = obj.value(QStringLiteral("deviceId")).toString().trimmed();
+    m_enrolledEmail = obj.value(QStringLiteral("email")).toString().trimmed();
+}
+
+void Backend::saveEnrollment() const {
+    const QString path = m_configDir + QStringLiteral("/enrollment.json");
+    if (m_enrolledDeviceId.isEmpty()) {
+        QFile::remove(path);
+        return;
+    }
+    QJsonObject obj;
+    obj.insert(QStringLiteral("deviceId"), m_enrolledDeviceId);
+    obj.insert(QStringLiteral("email"), m_enrolledEmail);
+    obj.insert(QStringLiteral("updatedAt"), QDateTime::currentSecsSinceEpoch());
+    omarchy::fs::writeAtomicFile(path, QJsonDocument(obj).toJson(QJsonDocument::Indented), /*ownerOnly=*/true);
+}
+
+void Backend::startEnrollment(const QString &email) {
+    const QString cleaned = email.trimmed().toLower();
+    static const QRegularExpression emailRe(QStringLiteral("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"));
+    if (!emailRe.match(cleaned).hasMatch()) {
+        m_enrollError = tr("Please enter a valid email address.");
+        emit enrollmentChanged();
+        return;
+    }
+    if (!m_deviceIdentity.isValid()) {
+        m_enrollError = tr("Unable to initialize local Ed25519 device key.");
+        emit enrollmentChanged();
+        return;
+    }
+
+    m_enrollPollTimer.stop();
+    m_enrollBusy = true;
+    m_enrollWaiting = false;
+    m_enrollError.clear();
+    m_enrollStatus = tr("Sending magic link...");
+    emit enrollmentChanged();
+
+    const QString origin = resolveOrigin(m_mvcOrigin);
+    QNetworkRequest req(QUrl(origin + QString::fromLatin1(kEnrollStartPath)));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(10000);
+
+    const QString hostName = QHostInfo::localHostName().trimmed();
+    QJsonObject body;
+    body.insert(QStringLiteral("email"), cleaned);
+    body.insert(QStringLiteral("devicePubKey"), m_deviceIdentity.publicKeyBase64Url());
+    body.insert(QStringLiteral("deviceName"),
+                hostName.isEmpty() ? QStringLiteral("Omarchy Linux") : (QStringLiteral("Omarchy · ") + hostName.left(40)));
+    body.insert(QStringLiteral("platform"), QStringLiteral("omarchy-linux"));
+    body.insert(QStringLiteral("appVersion"), QString::fromLatin1(kAppVersion));
+
+    QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cleaned] {
+        reply->deleteLater();
+        m_enrollBusy = false;
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300 || !res.value(QStringLiteral("ok")).toBool()) {
+            const QString msg = res.value(QStringLiteral("message")).toString();
+            m_enrollError = msg.isEmpty()
+                ? tr("Could not send verification email right now. Please try again.")
+                : msg;
+            m_enrollStatus.clear();
+            emit enrollmentChanged();
+            return;
+        }
+        m_pendingEnrollId = res.value(QStringLiteral("enrollId")).toString();
+        m_pendingPollToken = res.value(QStringLiteral("pollToken")).toString();
+        m_enrollWaiting = true;
+        m_enrollError.clear();
+        m_enrollStatus = tr("Magic link sent to %1 — click it on your computer or phone.").arg(cleaned);
+        const int intervalMs = qBound(1500, res.value(QStringLiteral("pollIntervalMs")).toInt(2000), 10000);
+        m_enrollPollTimer.start(intervalMs);
+        emit enrollmentChanged();
+    });
+}
+
+void Backend::pollEnrollmentStatus() {
+    if (!m_enrollWaiting || m_pendingEnrollId.isEmpty() || m_pendingPollToken.isEmpty()) {
+        m_enrollPollTimer.stop();
+        return;
+    }
+    const QString origin = resolveOrigin(m_mvcOrigin);
+    QNetworkRequest req(QUrl(origin + QString::fromLatin1(kEnrollPollPath)));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setTransferTimeout(6000);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("enrollId"), m_pendingEnrollId);
+    body.insert(QStringLiteral("pollToken"), m_pendingPollToken);
+
+    QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (!m_enrollWaiting)
+            return;
+        const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
+        const QString st = res.value(QStringLiteral("status")).toString();
+        if (st == QStringLiteral("enrolled")) {
+            m_enrollPollTimer.stop();
+            m_pendingEnrollId.clear();
+            m_pendingPollToken.clear();
+            m_enrollWaiting = false;
+            m_enrollBusy = false;
+            m_enrollError.clear();
+            m_enrollStatus.clear();
+            m_enrolledDeviceId = res.value(QStringLiteral("deviceId")).toString();
+            m_enrolledEmail = res.value(QStringLiteral("email")).toString();
+            saveEnrollment();
+            emit enrollmentChanged();
+            emit enrollmentCompleted();
+            showToast(tr("Enrolled as %1 — tuning AI Music Video Channel").arg(m_enrolledEmail),
+                      QStringLiteral("success"));
+            tuneChannelById(QStringLiteral("mvc-live"), false);
+        } else if (st == QStringLiteral("expired")) {
+            m_enrollPollTimer.stop();
+            m_pendingEnrollId.clear();
+            m_pendingPollToken.clear();
+            m_enrollWaiting = false;
+            m_enrollStatus.clear();
+            m_enrollError = tr("Verification link expired. Request a fresh link to continue.");
+            emit enrollmentChanged();
+        }
+    });
+}
+
+void Backend::cancelEnrollment() {
+    m_enrollPollTimer.stop();
+    m_pendingEnrollId.clear();
+    m_pendingPollToken.clear();
+    m_enrollBusy = false;
+    m_enrollWaiting = false;
+    m_enrollStatus.clear();
+    m_enrollError.clear();
+    emit enrollmentChanged();
+}
+
+void Backend::unlinkDevice() {
+    if (!m_enrolledDeviceId.isEmpty() && m_deviceIdentity.isValid()) {
+        const QString origin = resolveOrigin(m_mvcOrigin);
+        QNetworkRequest req(QUrl(origin + QString::fromLatin1(kEnrollRevokePath)));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+        const qint64 tsSec = QDateTime::currentSecsSinceEpoch();
+        const QByteArray msg = QStringLiteral("AIMVC_REVOKE_V1\n%1\n%2")
+                                   .arg(m_enrolledDeviceId)
+                                   .arg(tsSec)
+                                   .toUtf8();
+        req.setRawHeader("X-AIMVC-Device-Id", m_enrolledDeviceId.toUtf8());
+        req.setRawHeader("X-AIMVC-Timestamp", QByteArray::number(tsSec));
+        req.setRawHeader("X-AIMVC-Signature", m_deviceIdentity.signBase64Url(msg).toUtf8());
+        QNetworkReply *reply = m_network.post(req, QByteArray());
+        connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    }
+    m_sessionRefreshTimer.stop();
+    m_enrolledDeviceId.clear();
+    m_enrolledEmail.clear();
+    saveEnrollment();
+    emit enrollmentChanged();
+    showToast(tr("Device unlinked from Sentinel"));
 }
 
 void Backend::addM3uPlaylist(const QString &urlOrPath) {

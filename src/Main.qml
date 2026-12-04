@@ -54,7 +54,7 @@ Basic.ApplicationWindow {
     readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened
                                       || commandPalette.opened || bezzConsentSheet.opened
                                       || playlistEditorSheet.opened || sharePlaylistSheet.opened
-                                      || importPlaylistSheet.opened
+                                      || importPlaylistSheet.opened || enrollSheet.opened
     readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused
     readonly property bool shouldShowHud: {
         if (modalOpen)
@@ -134,6 +134,8 @@ Basic.ApplicationWindow {
             bezz.surpriseMe()
         } else if (actionId === "bezzGrant") {
             bezzConsentSheet.open()
+        } else if (actionId === "enroll") {
+            enrollSheet.open()
         } else if (actionId === "askBezz") {
             bezzOpen = true
             bezzRail.focusPrompt()
@@ -652,6 +654,19 @@ Basic.ApplicationWindow {
         rightToLeft: win.rightToLeft
     }
 
+    // 7f. Sentinel One-Time Email & Ed25519 Machine Enrollment Sheet.
+    EnrollSheet {
+        id: enrollSheet
+        rightToLeft: win.rightToLeft
+    }
+
+    Connections {
+        target: backend
+        function onEnrollmentRequired() {
+            enrollSheet.open()
+        }
+    }
+
     // Global external file DropArea (.m3u8, .omarchytv.json, video files).
     DropArea {
         id: externalDropArea
@@ -780,6 +795,66 @@ Basic.ApplicationWindow {
         onClosed: {
             if (originInput.text !== backend.mvcOrigin)
                 backend.mvcOrigin = originInput.text
+        }
+
+        // Sentinel Account & Device Enrollment status card
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: enrollRow.implicitHeight + 20
+            radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+            color: theme.surface1
+            border.width: 1
+            border.color: backend.enrolled ? theme.accentGlow : theme.hairline
+
+            GridLayout {
+                id: enrollRow
+                anchors.fill: parent
+                anchors.margins: 10
+                columns: settingsSheet.width < 460 ? 1 : 2
+                columnSpacing: Tokens.spaceSm
+                rowSpacing: Tokens.spaceSm
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: backend.enrolled ? qsTr("Sentinel device enrolled") : qsTr("AIMVC Sentinel pass")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBodySmall
+                        font.weight: Font.DemiBold
+                        color: theme.foreground
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: backend.enrolled
+                              ? backend.enrolledEmail
+                              : qsTr("Sign in once with your email to unlock 24/7 AI Music Video Channel")
+                        font.family: backend.enrolled ? Tokens.monoFamily : Tokens.sansFamily
+                        font.pixelSize: Tokens.fontCaption
+                        color: backend.enrolled ? theme.accent : theme.mutedText
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
+                    }
+                }
+
+                ActionButton {
+                    variant: backend.enrolled ? "ghost" : "primary"
+                    iconName: backend.enrolled ? "close" : "shield"
+                    text: backend.enrolled ? qsTr("Unlink device") : qsTr("Enroll device")
+                    implicitHeight: 32
+                    onClicked: {
+                        if (backend.enrolled) {
+                            backend.unlinkDevice()
+                        } else {
+                            settingsSheet.close()
+                            enrollSheet.open()
+                        }
+                    }
+                }
+            }
         }
 
         ToggleRow {

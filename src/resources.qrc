@@ -27,6 +27,7 @@
     <file>views/PlaylistEditorSheet.qml</file>
     <file>views/SharePlaylistSheet.qml</file>
     <file>views/ImportPlaylistSheet.qml</file>
+    <file>views/EnrollSheet.qml</file>
   </qresource>
   <qresource prefix="/icons">
     <file alias="play.svg">../assets/icons/play.svg</file>
@@ -76,8 +77,6 @@
   <qresource prefix="/brand">
     <file alias="aimvc-moon-hero.jpg">../assets/brand/aimvc-moon-hero.jpg</file>
     <file alias="aimvc-horizontal.svg">../assets/brand/aimvc-horizontal.svg</file>
-    <file alias="aimvc-wordmark-white.png">../assets/brand/aimvc-wordmark-white.png</file>
-    <file alias="aimvc-mark-white.png">../assets/brand/aimvc-mark-white.png</file>
   </qresource>
   <qresource prefix="/fonts">
     <file alias="Poppins-Light.ttf">../assets/fonts/Poppins-Light.ttf</file>

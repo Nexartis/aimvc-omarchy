@@ -74,6 +74,11 @@ int main(int argc, char *argv[]) {
             bridgeApp.setApplicationName("aimvc");
             return McpLoopbackServer::runStdioBridge();
         }
+        // Allow `--help` / `--version` in headless SSH/CI shells with no display.
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
+            || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            qputenv("QT_QPA_PLATFORM", "offscreen");
+        }
     }
 
     QGuiApplication app(argc, argv);

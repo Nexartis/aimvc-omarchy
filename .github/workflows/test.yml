@@ -20,7 +20,7 @@ jobs:
       - name: Install build and Qt 6 dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake dbus \
+            git base-devel cmake dbus openssl \
             qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
             qt6-svg qt6-wayland
 
@@ -40,6 +40,16 @@ jobs:
 
       - name: Run unit, security, i18n, and QML tests
         run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'
+
+      - name: Headless CLI and DESTDIR install smoke check
+        run: |
+          su tester -c './build/aimvc --version'
+          su tester -c './build/aimvc --help >/dev/null'
+          DESTDIR=/tmp/aimvc-stage cmake --install build --prefix /usr
+          test -x /tmp/aimvc-stage/usr/bin/aimvc
+          test -f /tmp/aimvc-stage/usr/share/applications/aimvc.desktop
+          test -f /tmp/aimvc-stage/usr/share/licenses/aimvc/LICENSE
+          test -f /tmp/aimvc-stage/usr/share/licenses/aimvc/THIRD_PARTY_LICENSES.md
 
       - name: Static QML lint check
         run: |

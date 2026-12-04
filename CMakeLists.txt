@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omarchytv LANGUAGES CXX)
+project(aimvc VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Multimedia Qml Quick QuickControls2 DBus Test)
+find_package(OpenSSL REQUIRED)
 
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
 
@@ -18,6 +19,8 @@ set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
 # i18n, MPRIS2, idle inhibit, single-instance IPC, and 0600 atomic storage.
 add_library(omarchy_platform STATIC
   src/platform/app_identity.h
+  src/platform/device_identity.h
+  src/platform/device_identity.cpp
   src/platform/fs_util.h
   src/platform/fs_util.cpp
   src/platform/theme.h
@@ -32,7 +35,7 @@ add_library(omarchy_platform STATIC
   src/platform/single_instance.cpp
 )
 target_include_directories(omarchy_platform PUBLIC src)
-target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::DBus)
+target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::DBus OpenSSL::Crypto)
 target_compile_options(omarchy_platform PUBLIC ${OMARCHY_WARN_FLAGS})
 
 # Layer 2 — Reusable Omarchy Agent OS SDK (app-agnostic ACP + Loopback MCP + Consent).
@@ -95,4 +98,4 @@ install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink aimvc \
 install(FILES share/aimvc.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES share/omarchytv.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)
+install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)

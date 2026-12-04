@@ -1,22 +1,18 @@
-# OmarchyTV (Native Omarchy Desktop + Bezz AI Curator Showcase)
+# AI Music Video Channel (`aimvc`) — OmarchyTV Edition
 
-An independent open-source native C++ / Qt 6 Quick live TV & AI-curated channel player built by Nexartis for Omarchy Linux — designed as a **reference architecture and UI/UX showcase** for future Omarchy desktop apps.
+![AI Music Video Channel](docs/screenshot.png)
 
-## Showcase Architecture (Borrowable by Future Omarchy Apps)
+An open-source native **C++17 / Qt 6 Quick** broadcast & personal VoD archive player built for **Omarchy Linux** — pairing the 24/7 **AI Music Video Channel** (`musicvideochannel.ai`) with **Bezz**, an Omarchy Agent OS AI curator for building, organizing, and sharing playlists from open internet video sources.
 
-Zero KDE/KF6 dependencies, zero Material chrome leaks, zero Node/Python runtime — built strictly on pure Qt 6 (`QtQuick.Controls.Basic` + `QtQuick.Effects.MultiEffect` + `Qt6::DBus` + `Qt6::Multimedia`):
+## Highlights
 
-- **`src/OmarchyUI/` (`import OmarchyUI`):** Reusable QML design system mirroring Omarchy shell's grammar — tokenized spacing/typography/motion (`Tokens`), GPU-tinted Retina SVG iconography (`Icon` + 32 MIT Lucide-style SVGs), frosted glass surfaces (`GlassPanel`), `EdgeMist`-inspired gradient scrims (`EdgeScrim`), `ActionButton`, `IconButton`, `PillBadge`, `SearchField`, `ToggleRow`, `ModalSheet`, and `ToastOverlay`.
-- **Native Omarchy Agent OS (`src/agent/`):** Mirrors `dj-squircle-studio`'s native Omarchy Agent OS standard in pure C++20:
-  - `OmarchyHostProbe` — detects `omarchy-default-agent`, installed harnesses, `superwhisper` dictation, `omarchy-local-ai`, `agy mcp`, and `yt-dlp`.
-  - `AcpClient` — persistent `agy acp` stdio JSON-RPC client with zero API-key pasting and strict `session/request_permission` scoping to `bezz_*` / `omarchytv` tools.
-  - `McpLoopbackServer` — embedded `QTcpServer` (`127.0.0.1:<port>/mcp`, `0600` bearer token, `~/.local/state/omarchytv/runtime.json`) + single-binary **`omarchytv --mcp-bridge`** (`agy mcp add omarchytv omarchytv --mcp-bridge`).
-  - `ConsentStore` — `0600` scoped OS-Agent grant (`Observe` / `Co-Drive` / `Autopilot`), instant **Take the Wheel**, and built-in **Local Curator** fallback.
-- **Open & Configurable Connectors (`src/connectors/`):**
-  - **YouTube (`yt-dlp`):** Zero-key flat metadata search, channel/playlist import, and just-in-time stream resolution + next-track prefetch.
-  - **Internet Archive (`archive.org`):** Zero-key public-domain cinema & concert search + direct MP4 resolution.
-  - **Partner Broadcasters, IPTV/M3U, & Local Media (`~/Videos`):** Stateless OmarchyTV partner door (`musicvideochannel.ai`), M3U parser, and local folder scanner.
-- **OS Platform Bridges (`src/`):** Live `Theme` tonal elevation ladder (`colors.toml` + Hyprland rounding), `MprisService` (`org.mpris.MediaPlayer2`), `IdleInhibitor` (`org.freedesktop.ScreenSaver`), `SingleInstance` (`QLocalServer`), and `Translator` (`en`, `da`, RTL).
+- **24/7 Flagship Broadcast:** Live HLS playback from `musicvideochannel.ai` with real-time On Air show/track progress, weekly schedule guide, and **one-time passwordless Sentinel email + Ed25519 machine enrollment** (provisions a Nexartis Sentinel login usable across `musicvideochannel.ai` and `musicvideoshow.ai`).
+- **Bezz — Native Omarchy Agent OS Curator (`J`):** Connects to your configured Omarchy OS agent (`agy`, `opencode`, `claude`, `codex`, `pi`, or local curator fallback) with zero API keys, live `0600` loopback MCP (`aimvc --mcp-bridge`), `Observe` / `Co-Drive` / `Autopilot` authority modes, instant **Take the Wheel**, animated VJ equalizer, **Surprise Me** crate-digging, and interactive playlist cards with **Watch / Save / Edit / Share**.
+- **Personal VoD & Open Internet Archive (100% Local, Zero Account Required):**
+  - Search and curate across **YouTube** (`yt-dlp` + Atom RSS), **PeerTube / SepiaSearch**, **Internet Archive**, **NASA 4K**, **media.ccc.de**, **iptv-org** (legal Free-to-Air live TV), custom **M3U/M3U8**, and local **`~/Videos`**.
+  - **Playlist Studio (`E` or double-click):** Drag-and-drop track reordering, drag-to-merge playlists in the guide, deduplicate, shuffle, link health checking, Bezz recursive expansion, and 20-step Undo (`Ctrl+Z`).
+  - **4-Way Zero-Lock-In Sharing:** Serverless `aimvc://` / `omarchytv://` compressed links, `.m3u8`, `.omarchytv.json`, and optional `gh gist` publishing with safe host-inspection preview on import.
+- **Native Omarchy Craft (`src/OmarchyUI/` & `src/platform/`):** Pure `QtQuick.Controls.Basic` + `MultiEffect` glassmorphism (zero KDE/KF6 or Material chrome), bundled **Poppins** + **JetBrains Mono** fonts, Studio Obsidian brand theme with live Omarchy `colors.toml` toggle, Hyprland window rounding, fluid responsive tiling (`440×340` quarter-tiles up to `4K` with `Ctrl+±`), MPRIS2, idle inhibition, and live Omarchy language switching (`en`, `da`, RTL).
 
 ## Keyboard Shortcuts
 
@@ -25,34 +21,42 @@ Zero KDE/KF6 dependencies, zero Material chrome leaks, zero Node/Python runtime 
 | `Enter` | Watch selected channel |
 | `Space` | Play or pause |
 | `↑` / `↓` or `PgUp` / `PgDn` | Previous / next channel |
-| `G` | Toggle glass channel guide |
-| `J` / `Ctrl+J` | Toggle **Bezz** AI curator & smart channel builder |
+| `G` | Toggle AIMVC Guide & Weekly Schedule |
+| `J` / `Ctrl+J` | Toggle **Bezz** AI curator |
+| `Shift+J` | Bezz OS Agent permissions & harness/model picker |
+| `E` | Edit active smart playlist in Playlist Studio |
+| `Ctrl+Z` | Undo last playlist edit |
 | `Shift+N` | Next track in active Smart Channel |
-| `Ctrl+K` | Open command palette |
-| `/` | Focus channel filter |
+| `Ctrl+K` | Open Command Palette |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Scale / reset UI zoom |
+| `/` | Focus guide search filter |
 | `F` | Toggle fullscreen |
 | `P` | Toggle mini / PiP player |
 | `B` | Toggle ambient cinema glow |
 | `I` | Toggle stream telemetry HUD |
-| `M` | Mute or unmute |
+| `M` | Mute or unmute (mouse wheel over video adjusts volume) |
 | `R` | Reload current stream |
-| `A` | Add M3U playlist (URL or local file) |
-| `S` | Channel & connector settings |
-| `?` | Keyboard shortcuts |
-| `Esc` | Close popup / rail / guide / exit mini or fullscreen |
-| `Q` | Quit |
+| `A` / `S` | Add M3U or share link / Channel settings |
+| `?` / `Esc` / `Q` | Shortcuts / Close overlay / Quit |
 
-## Build, Test & Install
+## Build, Test & Install (Arch / Omarchy Linux)
 
 ```bash
+sudo pacman -S --needed base-devel cmake openssl qt6-base qt6-declarative \
+  qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland yt-dlp
+
 ./bin/test -V
 cmake --install build --prefix ~/.local
 ```
 
-CLI modes & environment overrides:
+CLI modes:
 
 ```bash
-omarchytv --channel mvc-live
-omarchytv --mcp-bridge
-OMARCHYTV_MVC_ORIGIN=http://127.0.0.1:8787 omarchytv
+aimvc --channel mvc-live
+aimvc --mcp-bridge
+aimvc --version
 ```
+
+## License
+
+Source code is licensed under the **MIT License** — see [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for bundled fonts, icons, and Nexartis brand asset notices.

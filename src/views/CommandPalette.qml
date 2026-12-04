@@ -66,6 +66,7 @@ Basic.Popup {
         const cmds = [
             { title: qsTr("Ask Bezz AI curator"), subtitle: qsTr("Co-Drive"), icon: "bot", shortcut: "J", actionId: "bezz" },
             { title: qsTr("Surprise Me (Bezz crate-dig)"), subtitle: qsTr("Bezz VJ"), icon: "sparkles", shortcut: "", actionId: "bezzSurprise" },
+            { title: backend.enrolled ? qsTr("Sentinel device enrolled") : qsTr("Enroll device"), subtitle: "Sentinel", icon: "shield", shortcut: "", actionId: "enroll" },
             { title: qsTr("New playlist"), subtitle: qsTr("Playlist Studio"), icon: "folder", shortcut: "", actionId: "newPlaylist" },
             { title: qsTr("Bezz OS Agent permissions"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "Shift+J", actionId: "bezzGrant" },
             { title: qsTr("Toggle channel guide"), subtitle: qsTr("Navigation"), icon: "guide", shortcut: "G", actionId: "guide" },
