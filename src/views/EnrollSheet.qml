@@ -2,18 +2,19 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// One-time passwordless Sentinel email + Ed25519 machine enrollment modal.
+// One-time passwordless aimvc-omarchy Creator Pass & machine enrollment modal.
 // Unlocks the hosted 24/7 AI Music Video Channel live stream AND provisions
-// a Nexartis Sentinel login usable across musicvideochannel.ai & musicvideoshow.ai.
+// an OCME Creator identity + DID usable across musicvideochannel.ai,
+// musicvideoshow.ai, ocmeco.org, and cubicube.com.
 // Bezz & personal VoD archive features remain 100% local and account-free.
 ModalSheet {
     id: root
     objectName: "enrollSheet"
 
     title: qsTr("Unlock AI Music Video Channel")
-    subtitle: qsTr("Free one-time email verification · creates your passwordless Sentinel login")
+    subtitle: qsTr("Free one-time email verification · aimvc-omarchy Creator Pass")
     iconName: "radio"
-    sheetWidth: 500
+    sheetWidth: 530
 
     onOpened: {
         if (!backend.enrollWaiting)
@@ -31,10 +32,10 @@ ModalSheet {
         }
     }
 
-    // Transparent value + privacy callout
+    // Ecosystem creator value + local privacy callout
     Rectangle {
         Layout.fillWidth: true
-        implicitHeight: infoCol.implicitHeight + 20
+        implicitHeight: infoCol.implicitHeight + 24
         radius: theme.controlRadius > 0 ? theme.controlRadius : 8
         color: theme.surface1
         border.width: 1
@@ -43,8 +44,8 @@ ModalSheet {
         ColumnLayout {
             id: infoCol
             anchors.fill: parent
-            anchors.margins: 10
-            spacing: 6
+            anchors.margins: 12
+            spacing: 8
 
             RowLayout {
                 Layout.fillWidth: true
@@ -58,7 +59,7 @@ ModalSheet {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("One passwordless login across the AIMVC ecosystem")
+                    text: qsTr("Start as a Creator across the Open Commercial Media Ecosystem (OCME)")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold
@@ -69,10 +70,30 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("We bind this machine with a local Ed25519 key so you never have to sign in again, and your Sentinel account works on musicvideochannel.ai & musicvideoshow.ai. Bezz and your personal VoD archive stay 100% local and never require an account.")
+                text: qsTr("Verify once to unlock 24/7 1080p streaming on this Omarchy desktop and activate your free OCME Creator identity — one passwordless login across musicvideochannel.ai, musicvideoshow.ai, ocmeco.org, and cubicube.com.")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.secondaryText
+                lineHeight: 1.35
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Share your videos with Showrunners (including AI Music Video Show & the upcoming omarchyrocks.link), set up collaborator split sheets, and claim your OCME Creator CubiCube® free for 6 months with a .link domain.*")
+                font.family: Tokens.sansFamily
+                font.pixelSize: Tokens.fontCaption
+                color: theme.foreground
+                lineHeight: 1.35
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Bezz and your personal VoD archive always stay 100% local and account-free.")
+                font.family: Tokens.sansFamily
+                font.pixelSize: Tokens.fontCaption
+                color: theme.mutedText
                 lineHeight: 1.3
                 wrapMode: Text.Wrap
             }
@@ -207,5 +228,15 @@ ModalSheet {
                 }
             }
         }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        text: qsTr("*Presence tier 180-day free trial; first-year standard .link registration. Powered by Sentinel Authentication.")
+        font.family: Tokens.sansFamily
+        font.pixelSize: Math.max(10, Tokens.fontCaption - 1)
+        color: theme.mutedText
+        lineHeight: 1.3
+        wrapMode: Text.Wrap
     }
 }

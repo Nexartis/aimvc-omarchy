@@ -880,6 +880,29 @@ private slots:
             "{\"mode\":\"hls\",\"streamUrl\":\"https://www.musicvideochannel.ai/api/hls/partner/omarchytv/playlist.m3u8?sid=abc\",\"refreshAfter\":3600,\"channel\":{\"name\":\"AIMVC\"}}");
         QVERIFY(sess.ok);
         QCOMPARE(sess.refreshAfterSec, 3600);
+
+        // JWT exp claim parsing + Creator DID / Sentinel refresh token persistence (0600).
+        const QByteArray jwtPayload = QByteArray("{\"sub\":\"u1\",\"exp\":1893456000}").toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+        const QString fakeJwt = QStringLiteral("eyJhbGciOiJSUzI1NiJ9.%1.sig").arg(QString::fromLatin1(jwtPayload));
+        QCOMPARE(Backend::jwtExpiresAtSec(fakeJwt), 1893456000LL);
+        QCOMPARE(Backend::jwtExpiresAtSec(QStringLiteral("not-a-jwt")), 0LL);
+
+        QJsonObject enrollObj;
+        enrollObj.insert(QStringLiteral("deviceId"), QStringLiteral("dev-0123456789abcdef"));
+        enrollObj.insert(QStringLiteral("email"), QStringLiteral("creator@example.com"));
+        enrollObj.insert(QStringLiteral("creatorDid"), QStringLiteral("did:webvh:dev.ocmeregistry.com:creators:creator"));
+        enrollObj.insert(QStringLiteral("ricGatewayUrl"), QStringLiteral("https://gateway-dev.theric.link"));
+        enrollObj.insert(QStringLiteral("sentinelApiUrl"), QStringLiteral("https://dev-sentinel.ocmeregistry.com"));
+        enrollObj.insert(QStringLiteral("sentinelRefreshToken"), QStringLiteral("rt-secret-token"));
+        omarchy::fs::writeAtomicFile(dir.filePath("enrollment.json"), QJsonDocument(enrollObj).toJson(), true);
+        Backend bEnroll(dir.path());
+        QVERIFY(bEnroll.enrolled());
+        QCOMPARE(bEnroll.enrolledEmail(), QStringLiteral("creator@example.com"));
+        QCOMPARE(bEnroll.enrolledCreatorDid(), QStringLiteral("did:webvh:dev.ocmeregistry.com:creators:creator"));
+        QCOMPARE(bEnroll.ricGatewayUrl(), QStringLiteral("https://gateway-dev.theric.link"));
+        QCOMPARE(bEnroll.sentinelApiUrl(), QStringLiteral("https://dev-sentinel.ocmeregistry.com"));
+        QCOMPARE(bEnroll.sentinelRefreshToken(), QStringLiteral("rt-secret-token"));
+        QVERIFY(bEnroll.hasCreatorSession());
     }
 
     void castProtocolsQrAndRelaySecurity() {

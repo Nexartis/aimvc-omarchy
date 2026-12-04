@@ -157,6 +157,15 @@ SessionResult Backend::parseSessionResponse(const QByteArray &jsonBytes) {
     return out;
 }
 
+qint64 Backend::jwtExpiresAtSec(const QString &jwt) {
+    const QStringList parts = jwt.split(QLatin1Char('.'));
+    if (parts.size() < 2)
+        return 0;
+    const QByteArray payload = QByteArray::fromBase64(parts.at(1).toLatin1(), QByteArray::Base64UrlEncoding);
+    const QJsonObject obj = QJsonDocument::fromJson(payload).object();
+    return static_cast<qint64>(obj.value(QStringLiteral("exp")).toDouble(0.0));
+}
+
 QVariantMap Backend::parseNowPlayingJson(const QByteArray &jsonBytes) {
     QVariantMap out;
     QJsonParseError err;
@@ -1763,11 +1772,21 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
         if (httpStatus == 401) {
             const QJsonObject errObj = QJsonDocument::fromJson(body).object();
             const QString errCode = errObj.value(QStringLiteral("error")).toString();
+            if (errCode == QStringLiteral("clock_skew")) {
+                m_loading = false;
+                m_errorText = tr("System clock mismatch — enable NTP time sync and try again.");
+                emit statusChanged();
+                showToast(m_errorText, QStringLiteral("error"));
+                return;
+            }
             if (errCode == QStringLiteral("enrollment_required")
                 || errCode == QStringLiteral("invalid_device_signature")) {
                 if (!m_enrolledDeviceId.isEmpty()) {
                     m_enrolledDeviceId.clear();
                     m_enrolledEmail.clear();
+                    m_enrolledCreatorDid.clear();
+                    m_sentinelAccessToken.clear();
+                    m_sentinelRefreshToken.clear();
                     saveEnrollment();
                     emit enrollmentChanged();
                 }
@@ -1780,6 +1799,12 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
                 emit enrollmentRequired();
                 return;
             }
+        }
+        if (httpStatus == 503) {
+            m_loading = false;
+            m_errorText = tr("AI Music Video Channel is temporarily paused for maintenance.");
+            emit statusChanged();
+            return;
         }
         if (reply->error() != QNetworkReply::NoError || httpStatus < 200 || httpStatus >= 300) {
             m_loading = false;
@@ -1817,6 +1842,10 @@ void Backend::loadEnrollment() {
     const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
     m_enrolledDeviceId = obj.value(QStringLiteral("deviceId")).toString().trimmed();
     m_enrolledEmail = obj.value(QStringLiteral("email")).toString().trimmed();
+    m_enrolledCreatorDid = obj.value(QStringLiteral("creatorDid")).toString().trimmed();
+    m_ricGatewayUrl = obj.value(QStringLiteral("ricGatewayUrl")).toString().trimmed();
+    m_sentinelApiUrl = obj.value(QStringLiteral("sentinelApiUrl")).toString().trimmed();
+    m_sentinelRefreshToken = obj.value(QStringLiteral("sentinelRefreshToken")).toString().trimmed();
 }
 
 void Backend::saveEnrollment() const {
@@ -1828,8 +1857,103 @@ void Backend::saveEnrollment() const {
     QJsonObject obj;
     obj.insert(QStringLiteral("deviceId"), m_enrolledDeviceId);
     obj.insert(QStringLiteral("email"), m_enrolledEmail);
+    if (!m_enrolledCreatorDid.isEmpty())
+        obj.insert(QStringLiteral("creatorDid"), m_enrolledCreatorDid);
+    if (!m_ricGatewayUrl.isEmpty())
+        obj.insert(QStringLiteral("ricGatewayUrl"), m_ricGatewayUrl);
+    if (!m_sentinelApiUrl.isEmpty())
+        obj.insert(QStringLiteral("sentinelApiUrl"), m_sentinelApiUrl);
+    if (!m_sentinelRefreshToken.isEmpty())
+        obj.insert(QStringLiteral("sentinelRefreshToken"), m_sentinelRefreshToken);
     obj.insert(QStringLiteral("updatedAt"), QDateTime::currentSecsSinceEpoch());
     omarchy::fs::writeAtomicFile(path, QJsonDocument(obj).toJson(QJsonDocument::Indented), /*ownerOnly=*/true);
+}
+
+void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefresh) {
+    if (!callback)
+        return;
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    if (!forceRefresh && !m_sentinelAccessToken.isEmpty()) {
+        const qint64 expSec = jwtExpiresAtSec(m_sentinelAccessToken);
+        if (expSec == 0 || expSec > nowSec + 60) {
+            callback(true, m_sentinelAccessToken, QString());
+            return;
+        }
+    }
+
+    if (m_sentinelRefreshToken.isEmpty()) {
+        callback(false, QString(), tr("Verify your email in aimvc-omarchy to activate creator uploads."));
+        return;
+    }
+
+    m_pendingTokenCallbacks.append(std::move(callback));
+    if (m_sentinelRefreshing)
+        return; // Single-flight serialized refresh (Sentinel rotates & revokes the old token immediately).
+
+    m_sentinelRefreshing = true;
+    QString apiBase = m_sentinelApiUrl.trimmed();
+    if (apiBase.isEmpty()) {
+        const QString origin = resolveOrigin(m_mvcOrigin);
+        const bool isDev = origin.contains(QStringLiteral("dev.")) || origin.contains(QStringLiteral("127.0.0.1"))
+                           || origin.contains(QStringLiteral("localhost"));
+        apiBase = isDev ? QStringLiteral("https://dev-sentinel.ocmeregistry.com")
+                        : QStringLiteral("https://sentinel.ocmeregistry.com");
+    }
+    while (apiBase.endsWith(QLatin1Char('/')))
+        apiBase.chop(1);
+
+    QNetworkRequest req(QUrl(apiBase + QStringLiteral("/auth/refresh")));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(10000);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("refresh_token"), m_sentinelRefreshToken);
+    QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_sentinelRefreshing = false;
+
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
+        const QString newAccess = res.value(QStringLiteral("access_token")).toString().trimmed();
+        const QString newRefresh = res.value(QStringLiteral("refresh_token")).toString().trimmed();
+
+        auto callbacks = std::move(m_pendingTokenCallbacks);
+        m_pendingTokenCallbacks.clear();
+
+        if (reply->error() == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300
+            && !newAccess.isEmpty()) {
+            m_sentinelAccessToken = newAccess;
+            if (!newRefresh.isEmpty())
+                m_sentinelRefreshToken = newRefresh;
+            // Atomically persist rotated refresh_token (0600) BEFORE resuming any queued caller.
+            saveEnrollment();
+            emit enrollmentChanged();
+            for (const auto &cb : callbacks)
+                cb(true, m_sentinelAccessToken, QString());
+            return;
+        }
+
+        if (httpStatus == 401 || httpStatus == 403) {
+            m_sentinelAccessToken.clear();
+            m_sentinelRefreshToken.clear();
+            saveEnrollment();
+            emit enrollmentChanged();
+            const QString errMsg = tr("Creator session expired — verify your email again to upload.");
+            for (const auto &cb : callbacks)
+                cb(false, QString(), errMsg);
+            return;
+        }
+
+        const QString errMsg = httpStatus > 0
+                                   ? tr("Unable to refresh creator session (HTTP %1).").arg(httpStatus)
+                                   : tr("Network error refreshing creator session.");
+        for (const auto &cb : callbacks)
+            cb(false, QString(), errMsg);
+    });
 }
 
 void Backend::startEnrollment(const QString &email) {
@@ -1915,8 +2039,21 @@ void Backend::pollEnrollmentStatus() {
         reply->deleteLater();
         if (!m_enrollWaiting)
             return;
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
         const QString st = res.value(QStringLiteral("status")).toString();
+        if (httpStatus == 503 || httpStatus == 403) {
+            m_enrollPollTimer.stop();
+            m_pendingEnrollId.clear();
+            m_pendingPollToken.clear();
+            m_enrollWaiting = false;
+            m_enrollStatus.clear();
+            m_enrollError = httpStatus == 503
+                                ? tr("Channel enrollment is temporarily paused. Please try again shortly.")
+                                : tr("Enrollment request was rejected. Please request a fresh magic link.");
+            emit enrollmentChanged();
+            return;
+        }
         if (st == QStringLiteral("enrolled")) {
             m_enrollPollTimer.stop();
             m_pendingEnrollId.clear();
@@ -1925,15 +2062,28 @@ void Backend::pollEnrollmentStatus() {
             m_enrollBusy = false;
             m_enrollError.clear();
             m_enrollStatus.clear();
-            m_enrolledDeviceId = res.value(QStringLiteral("deviceId")).toString();
-            m_enrolledEmail = res.value(QStringLiteral("email")).toString();
+            m_enrolledDeviceId = res.value(QStringLiteral("deviceId")).toString().trimmed();
+            m_enrolledEmail = res.value(QStringLiteral("email")).toString().trimmed();
+            m_enrolledCreatorDid = res.value(QStringLiteral("creatorDid")).toString().trimmed();
+            const QString ricUrl = res.value(QStringLiteral("ricGatewayUrl")).toString().trimmed();
+            if (!ricUrl.isEmpty())
+                m_ricGatewayUrl = ricUrl;
+            const QString sentUrl = res.value(QStringLiteral("sentinelApiUrl")).toString().trimmed();
+            if (!sentUrl.isEmpty())
+                m_sentinelApiUrl = sentUrl;
+            const QString accessTok = res.value(QStringLiteral("accessToken")).toString().trimmed();
+            const QString refreshTok = res.value(QStringLiteral("refreshToken")).toString().trimmed();
+            if (!accessTok.isEmpty())
+                m_sentinelAccessToken = accessTok;
+            if (!refreshTok.isEmpty())
+                m_sentinelRefreshToken = refreshTok;
             saveEnrollment();
             emit enrollmentChanged();
             emit enrollmentCompleted();
-            showToast(tr("Enrolled as %1 — tuning AI Music Video Channel").arg(m_enrolledEmail),
+            showToast(tr("Unlocked as %1 — tuning AI Music Video Channel").arg(m_enrolledEmail),
                       QStringLiteral("success"));
             tuneChannelById(QStringLiteral("mvc-live"), false);
-        } else if (st == QStringLiteral("expired")) {
+        } else if (st == QStringLiteral("expired") || httpStatus == 404) {
             m_enrollPollTimer.stop();
             m_pendingEnrollId.clear();
             m_pendingPollToken.clear();
@@ -1975,9 +2125,14 @@ void Backend::unlinkDevice() {
     m_sessionRefreshTimer.stop();
     m_enrolledDeviceId.clear();
     m_enrolledEmail.clear();
+    m_enrolledCreatorDid.clear();
+    m_ricGatewayUrl.clear();
+    m_sentinelApiUrl.clear();
+    m_sentinelAccessToken.clear();
+    m_sentinelRefreshToken.clear();
     saveEnrollment();
     emit enrollmentChanged();
-    showToast(tr("Device unlinked from Sentinel"));
+    showToast(tr("Device unlinked from aimvc-omarchy"));
 }
 
 void Backend::addM3uPlaylist(const QString &urlOrPath) {

@@ -10,6 +10,7 @@
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 #include "channel_model.h"
 #include "connectors/content_connector.h"
@@ -117,6 +118,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool enrolled READ enrolled NOTIFY enrollmentChanged)
     Q_PROPERTY(QString enrolledEmail READ enrolledEmail NOTIFY enrollmentChanged)
     Q_PROPERTY(QString enrolledDeviceId READ enrolledDeviceId NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString enrolledCreatorDid READ enrolledCreatorDid NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString ricGatewayUrl READ ricGatewayUrl NOTIFY enrollmentChanged)
+    Q_PROPERTY(QString sentinelApiUrl READ sentinelApiUrl NOTIFY enrollmentChanged)
+    Q_PROPERTY(bool hasCreatorSession READ hasCreatorSession NOTIFY enrollmentChanged)
     Q_PROPERTY(bool enrollBusy READ enrollBusy NOTIFY enrollmentChanged)
     Q_PROPERTY(bool enrollWaiting READ enrollWaiting NOTIFY enrollmentChanged)
     Q_PROPERTY(QString enrollStatus READ enrollStatus NOTIFY enrollmentChanged)
@@ -219,10 +224,20 @@ public:
     bool enrolled() const { return !m_enrolledDeviceId.isEmpty(); }
     QString enrolledEmail() const { return m_enrolledEmail; }
     QString enrolledDeviceId() const { return m_enrolledDeviceId; }
+    QString enrolledCreatorDid() const { return m_enrolledCreatorDid; }
+    QString ricGatewayUrl() const { return m_ricGatewayUrl; }
+    QString sentinelApiUrl() const { return m_sentinelApiUrl; }
+    bool hasCreatorSession() const { return !m_sentinelAccessToken.isEmpty() || !m_sentinelRefreshToken.isEmpty(); }
+    QString sentinelAccessToken() const { return m_sentinelAccessToken; }
+    QString sentinelRefreshToken() const { return m_sentinelRefreshToken; }
     bool enrollBusy() const { return m_enrollBusy; }
     bool enrollWaiting() const { return m_enrollWaiting; }
     QString enrollStatus() const { return m_enrollStatus; }
     QString enrollError() const { return m_enrollError; }
+
+    using TokenCallback = std::function<void(bool ok, const QString &accessToken, const QString &error)>;
+    void ensureSentinelAccessToken(TokenCallback callback, bool forceRefresh = false);
+    QNetworkAccessManager *networkManager() { return &m_network; }
 
     QString toastText() const { return m_toastText; }
     QString toastKind() const { return m_toastKind; }
@@ -318,6 +333,7 @@ public:
     static QString defaultMvcOrigin();
     static QString resolveOrigin(const QString &overrideOrigin);
     static SessionResult parseSessionResponse(const QByteArray &jsonBytes);
+    static qint64 jwtExpiresAtSec(const QString &jwt);
     static QVariantMap parseNowPlayingJson(const QByteArray &jsonBytes);
     static QVariantList parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId = {});
     static QList<ChannelEntry> parseM3u(const QString &m3uText);
@@ -465,6 +481,13 @@ private:
     QString m_tvId;
     QString m_enrolledDeviceId;
     QString m_enrolledEmail;
+    QString m_enrolledCreatorDid;
+    QString m_ricGatewayUrl;
+    QString m_sentinelApiUrl;
+    QString m_sentinelAccessToken;
+    QString m_sentinelRefreshToken;
+    bool m_sentinelRefreshing = false;
+    QList<TokenCallback> m_pendingTokenCallbacks;
     QString m_pendingEnrollId;
     QString m_pendingPollToken;
     bool m_enrollBusy = false;

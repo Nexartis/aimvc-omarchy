@@ -1005,7 +1005,7 @@ Basic.ApplicationWindow {
 
                     Text {
                         Layout.fillWidth: true
-                        text: backend.enrolled ? qsTr("Sentinel device enrolled") : qsTr("AIMVC Sentinel pass")
+                        text: backend.enrolled ? qsTr("aimvc-omarchy Creator Pass active") : qsTr("aimvc-omarchy Creator Pass")
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontBodySmall
                         font.weight: Font.DemiBold
@@ -1015,8 +1015,10 @@ Basic.ApplicationWindow {
                     Text {
                         Layout.fillWidth: true
                         text: backend.enrolled
-                              ? backend.enrolledEmail
-                              : qsTr("Sign in once with your email to unlock 24/7 AI Music Video Channel")
+                              ? (backend.enrolledCreatorDid.length > 0
+                                 ? backend.enrolledEmail + " · " + backend.enrolledCreatorDid
+                                 : backend.enrolledEmail)
+                              : qsTr("Verify once with your email to unlock 24/7 AI Music Video Channel & your free OCME Creator identity")
                         font.family: backend.enrolled ? Tokens.monoFamily : Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: backend.enrolled ? theme.accent : theme.mutedText
@@ -1028,7 +1030,7 @@ Basic.ApplicationWindow {
                 ActionButton {
                     variant: backend.enrolled ? "ghost" : "primary"
                     iconName: backend.enrolled ? "close" : "shield"
-                    text: backend.enrolled ? qsTr("Unlink device") : qsTr("Enroll device")
+                    text: backend.enrolled ? qsTr("Unlink device") : qsTr("Verify email")
                     implicitHeight: 32
                     onClicked: {
                         if (backend.enrolled) {
