@@ -162,7 +162,7 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
 </head>
 <body>
 <div id="stage">
-  <video id="v" playsinline autoplay></video>
+  <video id="v" playsinline autoplay x-webkit-airplay="allow"></video>
   <div id="idle">
     <div class="brand-pill"><span class="dot live"></span>AI Music Video Channel</div>
     <h1 id="idleTitle">Connected to AIMVC</h1>
@@ -179,6 +179,7 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
     <div id="sub" class="sub">LAN Clean Feed Receiver</div>
   </div>
   <div class="actions">
+    <button id="btnAirPlay" type="button" style="display:none">AirPlay</button>
     <button id="btnMute" type="button">Mute</button>
     <button id="btnFs" type="button">Fullscreen</button>
   </div>
@@ -194,8 +195,19 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
   const titleEl = document.getElementById("title");
   const subEl = document.getElementById("sub");
   const unmuteBanner = document.getElementById("unmuteBanner");
+  const btnAirPlay = document.getElementById("btnAirPlay");
   const btnMute = document.getElementById("btnMute");
   const btnFs = document.getElementById("btnFs");
+
+  // Native Safari / iOS / macOS AirPlay picker when receivers exist on LAN
+  if (window.WebKitPlaybackTargetAvailabilityEvent && typeof video.webkitShowPlaybackTargetPicker === "function") {
+    video.addEventListener("webkitplaybacktargetavailabilitychanged", (ev) => {
+      btnAirPlay.style.display = ev.availability === "available" ? "inline-flex" : "none";
+    });
+    btnAirPlay.addEventListener("click", () => {
+      try { video.webkitShowPlaybackTargetPicker(); } catch (_) {}
+    });
+  }
 
   let currentUrl = "";
   let hlsInstance = null;
@@ -300,11 +312,30 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
       loadHlsJs().then((Hls) => {
         if (currentUrl !== url) return;
         if (Hls && Hls.isSupported()) {
-          hlsInstance = new Hls({ lowLatencyMode: true, enableWorker: true });
+          hlsInstance = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            liveSyncDurationCount: 3,
+            liveMaxLatencyDurationCount: 10,
+            maxBufferLength: 30,
+            maxMaxBufferLength: 60,
+            backBufferLength: 15
+          });
           hlsInstance.loadSource(url);
           hlsInstance.attachMedia(video);
           hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
             if (shouldPlay) tryPlay();
+          });
+          hlsInstance.on(Hls.Events.ERROR, (_ev, data) => {
+            if (!data || !data.fatal || !hlsInstance) return;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              hlsInstance.startLoad();
+            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              hlsInstance.recoverMediaError();
+            } else {
+              hlsInstance.destroy();
+              hlsInstance = null;
+            }
           });
         } else {
           video.src = url;
@@ -561,6 +592,20 @@ void CastRelayServer::handleHttpRequest(QTcpSocket *socket, const QByteArray &ra
     }
 
     const QByteArray method = reqParts.at(0).toUpper();
+    if (method == "OPTIONS") {
+        QByteArray resp;
+        resp += "HTTP/1.1 204 No Content\r\n";
+        resp += "Access-Control-Allow-Origin: *\r\n";
+        resp += "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n";
+        resp += "Access-Control-Allow-Headers: Range, Content-Type\r\n";
+        resp += "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
+        resp += "Access-Control-Max-Age: 600\r\n";
+        resp += "Content-Length: 0\r\n";
+        resp += "Connection: close\r\n\r\n";
+        socket->write(resp);
+        socket->disconnectFromHost();
+        return;
+    }
     if (method != "GET" && method != "HEAD") {
         sendSimpleResponse(socket, 405, "Method Not Allowed", "text/plain", "Read-only relay\n");
         return;
@@ -705,6 +750,7 @@ void CastRelayServer::sendLocalMedia(QTcpSocket *socket, const QHash<QByteArray,
     resp += "Content-Type: " + mime + "\r\n";
     resp += "Accept-Ranges: bytes\r\n";
     resp += "Access-Control-Allow-Origin: *\r\n";
+    resp += "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
     resp += "Cache-Control: no-store\r\n";
     if (partial) {
         resp += "Content-Range: bytes " + QByteArray::number(start) + "-" + QByteArray::number(end) + "/"

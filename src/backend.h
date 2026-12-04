@@ -45,9 +45,14 @@ class Backend : public QObject {
     Q_PROPERTY(bool currentIsSmart READ currentIsSmart NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentSmartTrackTitle READ currentSmartTrackTitle NOTIFY smartTrackChanged)
     Q_PROPERTY(QString currentSmartTrackPosition READ currentSmartTrackPosition NOTIFY smartTrackChanged)
+    Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY playbackStateChanged)
+    Q_PROPERTY(qint64 mediaPositionMs READ mediaPositionMs NOTIFY timelineChanged)
+    Q_PROPERTY(qint64 mediaDurationMs READ mediaDurationMs NOTIFY timelineChanged)
+    Q_PROPERTY(bool mediaSeekable READ mediaSeekable NOTIFY timelineChanged)
+    Q_PROPERTY(double playbackRate READ playbackRate WRITE setPlaybackRate NOTIFY playbackRateChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY statusChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY statusChanged)
@@ -139,9 +144,14 @@ public:
     bool currentIsSmart() const;
     QString currentSmartTrackTitle() const;
     QString currentSmartTrackPosition() const;
+    QString currentArtworkUrl() const;
     QUrl activeStreamUrl() const { return m_activeStreamUrl; }
     bool playbackRequested() const { return m_playbackRequested; }
     bool playing() const { return m_playing; }
+    qint64 mediaPositionMs() const { return m_mediaPositionMs; }
+    qint64 mediaDurationMs() const { return m_mediaDurationMs; }
+    bool mediaSeekable() const { return m_mediaSeekable; }
+    double playbackRate() const { return m_playbackRate; }
     bool loading() const { return m_loading; }
     QString statusText() const { return m_statusText; }
     QString errorText() const { return m_errorText; }
@@ -199,6 +209,7 @@ public:
     int toastSeq() const { return m_toastSeq; }
 
     void setPlaying(bool playing);
+    void setPlaybackRate(double rate);
     void setMusicVideoChannelEnabled(bool enabled);
     void setMvcOrigin(const QString &origin);
     void setAimvcBrandTheme(bool enabled);
@@ -259,6 +270,9 @@ public:
     Q_INVOKABLE void reportPlaybackError(const QString &detail);
     Q_INVOKABLE void updateMediaTelemetry(const QString &resolution, const QString &videoCodec,
                                           const QString &audioCodec, double bufferProgress);
+    Q_INVOKABLE void updateMediaTimeline(qint64 positionMs, qint64 durationMs, bool seekable, bool wasSeeked = false);
+    Q_INVOKABLE void cyclePlaybackRate();
+    Q_INVOKABLE void stepPlaybackRate(int delta);
     Q_INVOKABLE void addM3uPlaylist(const QString &urlOrPath);
     Q_INVOKABLE void clearCustomPlaylists();
     Q_INVOKABLE void showToast(const QString &message, const QString &kind = QStringLiteral("info"));
@@ -287,6 +301,9 @@ signals:
     void smartTrackChanged();
     void streamChanged();
     void playbackStateChanged();
+    void timelineChanged();
+    void positionSynced(qint64 positionMs, bool wasSeeked);
+    void playbackRateChanged();
     void statusChanged();
     void settingsChanged();
     void audioChanged();
@@ -306,6 +323,8 @@ signals:
     void externalPlayPauseRequested();
     void externalPlayRequested();
     void externalPauseRequested();
+    void externalSeekRequested(qint64 positionMs);
+    void externalSeekDeltaRequested(qint64 deltaMs);
     void raiseWindowRequested();
 
 private:
@@ -372,6 +391,10 @@ private:
     QUrl m_activeStreamUrl;
     bool m_playbackRequested = false;
     bool m_playing = false;
+    qint64 m_mediaPositionMs = 0;
+    qint64 m_mediaDurationMs = 0;
+    bool m_mediaSeekable = false;
+    double m_playbackRate = 1.0;
     bool m_loading = false;
     QString m_statusText;
     QString m_errorText;

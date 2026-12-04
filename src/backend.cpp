@@ -450,6 +450,20 @@ QString Backend::currentSmartTrackPosition() const {
     return QString();
 }
 
+QString Backend::currentArtworkUrl() const {
+    const QString id = currentChannelId();
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.id == id && !sc.items.isEmpty()) {
+            const int idx = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
+            if (!sc.items.at(idx).thumbnailUrl.isEmpty())
+                return sc.items.at(idx).thumbnailUrl;
+        }
+    }
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).logoUrl;
+    return QString();
+}
+
 QString Backend::editorTitle() const {
     const SmartChannel *sc = findSmartChannel(m_editorChannelId);
     return sc ? sc->title : QString();
@@ -474,6 +488,54 @@ void Backend::setPlaying(bool playing) {
         m_smartConsecutiveSkips = 0;
     }
     emit playbackStateChanged();
+}
+
+void Backend::setPlaybackRate(double rate) {
+    const double clamped = qRound(qBound(0.5, rate, 2.0) * 100.0) / 100.0;
+    if (qFuzzyCompare(m_playbackRate + 1.0, clamped + 1.0))
+        return;
+    m_playbackRate = clamped;
+    emit playbackRateChanged();
+}
+
+void Backend::cyclePlaybackRate() {
+    static const double kRates[] = {1.0, 1.25, 1.5, 2.0, 0.75};
+    int nextIdx = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (qAbs(m_playbackRate - kRates[i]) < 0.05) {
+            nextIdx = (i + 1) % 5;
+            break;
+        }
+    }
+    setPlaybackRate(kRates[nextIdx]);
+    showToast(tr("Playback speed: %1×").arg(QString::number(m_playbackRate, 'g', 3)));
+}
+
+void Backend::stepPlaybackRate(int delta) {
+    static const double kRates[] = {0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0};
+    int cur = 2;
+    for (int i = 0; i < 7; ++i) {
+        if (qAbs(m_playbackRate - kRates[i]) < 0.05) {
+            cur = i;
+            break;
+        }
+    }
+    const int next = qBound(0, cur + delta, 6);
+    setPlaybackRate(kRates[next]);
+    showToast(tr("Playback speed: %1×").arg(QString::number(m_playbackRate, 'g', 3)));
+}
+
+void Backend::updateMediaTimeline(qint64 positionMs, qint64 durationMs, bool seekable, bool wasSeeked) {
+    const qint64 clampedPos = qMax<qint64>(0, positionMs);
+    const qint64 clampedDur = qMax<qint64>(0, durationMs);
+    const bool metaChanged = (m_mediaDurationMs != clampedDur) || (m_mediaSeekable != seekable);
+    const bool posChanged = (qAbs(m_mediaPositionMs - clampedPos) >= 250) || wasSeeked;
+    m_mediaPositionMs = clampedPos;
+    m_mediaDurationMs = clampedDur;
+    m_mediaSeekable = seekable;
+    if (metaChanged || posChanged)
+        emit timelineChanged();
+    emit positionSynced(m_mediaPositionMs, wasSeeked);
 }
 
 void Backend::setMusicVideoChannelEnabled(bool enabled) {
@@ -1526,10 +1588,14 @@ void Backend::stopPlayback() {
     m_sessionRefreshTimer.stop();
     m_loading = false;
     m_playing = false;
+    m_mediaPositionMs = 0;
+    m_mediaDurationMs = 0;
+    m_mediaSeekable = false;
     m_activeStreamUrl = QUrl();
     m_statusText.clear();
     m_errorText.clear();
     emit playbackStateChanged();
+    emit timelineChanged();
     emit statusChanged();
     emit streamChanged();
 }

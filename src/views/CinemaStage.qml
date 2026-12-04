@@ -12,6 +12,9 @@ Item {
     property bool rightToLeft: false
     property bool miniMode: false
     property bool isPlaying: false
+    property bool isBuffering: false
+    property int subtitleCount: 0
+    property int activeSubtitleIndex: -1
 
     signal watchFirstRequested()
     signal openGuideRequested()
@@ -21,6 +24,7 @@ Item {
     signal tuneIndexRequested(int index)
     signal editPlaylistRequested(string channelId)
     signal volumeWheelAdjusted()
+    signal seekFeedbackRequested(string label)
     signal stageClicked()
     signal stageDoubleClicked()
 
@@ -28,6 +32,9 @@ Item {
     signal togglePlayPauseSignal()
     signal playSignal()
     signal pauseSignal()
+    signal seekToMsSignal(double posMs)
+    signal seekDeltaMsSignal(double deltaMs)
+    signal toggleSubtitlesSignal()
 
     Rectangle {
         anchors.fill: parent
@@ -118,6 +125,7 @@ Item {
             MediaPlayer {
                 id: mediaPlayer
                 source: backend.activeStreamUrl
+                playbackRate: backend.currentLive ? 1.0 : backend.playbackRate
                 audioOutput: AudioOutput {
                     volume: backend.volume
                     muted: backend.muted
@@ -134,7 +142,18 @@ Item {
                     backend.updateMediaTelemetry(res, vc, ac, bufferProgress)
                 }
 
+                function performSeek(targetMs) {
+                    if (!seekable || duration <= 0)
+                        return
+                    const clamped = Math.max(0, Math.min(duration, Math.round(targetMs)))
+                    position = clamped
+                    backend.updateMediaTimeline(clamped, duration, seekable, true)
+                }
+
                 onSourceChanged: {
+                    root.subtitleCount = 0
+                    root.activeSubtitleIndex = -1
+                    backend.updateMediaTimeline(0, 0, false, false)
                     if (source.toString().length > 0)
                         play()
                 }
@@ -142,14 +161,43 @@ Item {
                     const playingNow = (playbackState === MediaPlayer.PlayingState)
                     root.isPlaying = playingNow
                     backend.playing = playingNow
+                    if (playingNow)
+                        stallWatchdog.stop()
+                }
+                onPositionChanged: {
+                    backend.updateMediaTimeline(position, duration, seekable, false)
+                }
+                onDurationChanged: {
+                    backend.updateMediaTimeline(position, duration, seekable, false)
+                }
+                onSeekableChanged: {
+                    backend.updateMediaTimeline(position, duration, seekable, false)
+                }
+                onTracksChanged: {
+                    root.subtitleCount = subtitleTracks ? subtitleTracks.length : 0
+                    root.activeSubtitleIndex = activeSubtitleTrack
+                }
+                onActiveSubtitleTrackChanged: {
+                    root.activeSubtitleIndex = activeSubtitleTrack
                 }
                 onMediaStatusChanged: {
+                    const stalled = (mediaStatus === MediaPlayer.StalledMedia)
+                    const bufferingNow = (mediaStatus === MediaPlayer.BufferingMedia
+                                          || mediaStatus === MediaPlayer.StalledMedia
+                                          || mediaStatus === MediaPlayer.LoadingMedia)
+                    root.isBuffering = bufferingNow && !backend.loading && backend.errorText.length === 0
+                    if (stalled && playbackState === MediaPlayer.PlayingState)
+                        stallWatchdog.restart()
+                    else
+                        stallWatchdog.stop()
                     if (mediaStatus === MediaPlayer.EndOfMedia)
                         backend.handleMediaEnded()
                 }
                 onMetaDataChanged: publishTelemetry()
                 onBufferProgressChanged: publishTelemetry()
                 onErrorOccurred: function(err, errStr) {
+                    stallWatchdog.stop()
+                    root.isBuffering = false
                     if (err !== MediaPlayer.NoError)
                         backend.reportPlaybackError(errStr)
                 }
@@ -158,8 +206,23 @@ Item {
                         play()
                 }
                 Component.onDestruction: {
+                    stallWatchdog.stop()
                     root.isPlaying = false
+                    root.isBuffering = false
+                    root.subtitleCount = 0
+                    root.activeSubtitleIndex = -1
                     backend.playing = false
+                }
+            }
+
+            // Recover automatically if a network stream stays stalled for 14 seconds.
+            Timer {
+                id: stallWatchdog
+                interval: 14000
+                repeat: false
+                onTriggered: {
+                    if (mediaPlayer.mediaStatus === MediaPlayer.StalledMedia)
+                        backend.reportPlaybackError(qsTr("Stream stalled — reconnecting"))
                 }
             }
 
@@ -173,6 +236,22 @@ Item {
                 }
                 function onPlaySignal() { mediaPlayer.play() }
                 function onPauseSignal() { mediaPlayer.pause() }
+                function onSeekToMsSignal(posMs) { mediaPlayer.performSeek(posMs) }
+                function onSeekDeltaMsSignal(deltaMs) {
+                    if (!mediaPlayer.seekable || mediaPlayer.duration <= 0)
+                        return
+                    mediaPlayer.performSeek(mediaPlayer.position + deltaMs)
+                    const secs = Math.round(deltaMs / 1000)
+                    root.seekFeedbackRequested((secs >= 0 ? "+" : "") + secs + "s")
+                }
+                function onToggleSubtitlesSignal() {
+                    const count = mediaPlayer.subtitleTracks ? mediaPlayer.subtitleTracks.length : 0
+                    if (count <= 0)
+                        return
+                    const nextTrack = mediaPlayer.activeSubtitleTrack + 1 >= count ? -1 : mediaPlayer.activeSubtitleTrack + 1
+                    mediaPlayer.activeSubtitleTrack = nextTrack
+                    backend.showToast(nextTrack < 0 ? qsTr("Captions off") : qsTr("Captions on (track %1)").arg(nextTrack + 1))
+                }
             }
 
             Connections {
@@ -185,6 +264,8 @@ Item {
                 }
                 function onExternalPlayRequested() { mediaPlayer.play() }
                 function onExternalPauseRequested() { mediaPlayer.pause() }
+                function onExternalSeekRequested(posMs) { mediaPlayer.performSeek(posMs) }
+                function onExternalSeekDeltaRequested(deltaMs) { mediaPlayer.performSeek(mediaPlayer.position + deltaMs) }
             }
 
             ShaderEffectSource {
@@ -573,10 +654,10 @@ Item {
         }
     }
 
-    // Loading glass pill overlay
+    // Loading / mid-stream buffering glass pill overlay
     GlassPanel {
         anchors.centerIn: parent
-        visible: backend.loading && backend.errorText.length === 0
+        visible: (backend.loading || root.isBuffering) && backend.errorText.length === 0
         implicitWidth: Math.min(loadingRow.implicitWidth + 44, parent.width - 32)
         implicitHeight: Tokens.px(54)
         fillColor: theme.glassFillStrong
@@ -598,13 +679,18 @@ Item {
                     to: 360
                     duration: 1100
                     loops: Animation.Infinite
-                    running: backend.loading
+                    running: backend.loading || root.isBuffering
                 }
             }
 
             Text {
                 Layout.maximumWidth: Math.max(120, root.width - 110)
-                text: backend.statusText.length > 0 ? backend.statusText : qsTr("Connecting to channel...")
+                text: {
+                    if (backend.loading)
+                        return backend.statusText.length > 0 ? backend.statusText : qsTr("Connecting to channel...")
+                    const pct = Math.round(backend.bufferProgress * 100)
+                    return pct > 0 && pct < 100 ? qsTr("Buffering %1%...").arg(pct) : qsTr("Buffering stream...")
+                }
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontSubtitle
                 font.weight: Font.Medium

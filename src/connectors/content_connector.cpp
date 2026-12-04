@@ -1109,6 +1109,8 @@ QStringList ConnectorManager::youtubeResolveArgs(const QString &sourceUri, int m
             .arg(maxResolution);
     return {QStringLiteral("--no-warnings"),
             QStringLiteral("--no-playlist"),
+            QStringLiteral("--extractor-args"),
+            QStringLiteral("youtube:player_client=web_embedded,tv_samsung,web"),
             QStringLiteral("-g"),
             QStringLiteral("-f"),
             fmt,

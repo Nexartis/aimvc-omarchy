@@ -808,9 +808,17 @@ private slots:
         QCOMPARE(spy.first().first().toString(), QString("tune:mvc"));
 
         MprisService mpris;
-        mpris.setPlaybackState("Playing", "mvc-live", "The AI Music Video Channel", "Live", true);
+        mpris.setPlaybackState("Playing", "mvc-live", "The AI Music Video Channel", "Live", true,
+                               "https://i.ytimg.com/vi/demo/hq720.jpg", 120000000LL, true);
+        mpris.setPositionUs(15000000LL, true);
+        mpris.setPlaybackRate(1.5);
         QCOMPARE(mpris.playbackStatus(), QString("Playing"));
         QCOMPARE(mpris.metadata().value("xesam:title").toString(), QString("The AI Music Video Channel"));
+        QCOMPARE(mpris.metadata().value("mpris:artUrl").toString(), QString("https://i.ytimg.com/vi/demo/hq720.jpg"));
+        QCOMPARE(mpris.metadata().value("mpris:length").toLongLong(), 120000000LL);
+        QCOMPARE(mpris.positionUs(), 15000000LL);
+        QCOMPARE(mpris.rate(), 1.5);
+        QVERIFY(mpris.canSeek());
 
         IdleInhibitor inhibitor;
         inhibitor.setActive(true);
@@ -966,6 +974,21 @@ private slots:
         const auto okHtml = httpGet(QUrl(relay.receiverUrl("127.0.0.1")));
         QCOMPARE(okHtml.first, 200);
         QVERIFY(okHtml.second.contains("AI Music Video Channel"));
+        QVERIFY(okHtml.second.contains("webkitShowPlaybackTargetPicker"));
+        QVERIFY(okHtml.second.contains("liveSyncDurationCount"));
+        QVERIFY(okHtml.second.contains("recoverMediaError"));
+
+        // OPTIONS CORS preflight succeeds with 204 for Chromecast/SmartTV players.
+        {
+            QNetworkRequest optReq(QUrl(relay.mediaUrl("127.0.0.1")));
+            QNetworkReply *optReply = nam.sendCustomRequest(optReq, "OPTIONS");
+            QEventLoop loop;
+            connect(optReply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            QCOMPARE(optReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 204);
+            QCOMPARE(optReply->rawHeader("Access-Control-Allow-Origin"), QByteArray("*"));
+            optReply->deleteLater();
+        }
 
         const auto partial = httpGet(QUrl(relay.mediaUrl("127.0.0.1")), "bytes=4-13");
         QCOMPARE(partial.first, 206);
@@ -1007,7 +1030,7 @@ private slots:
         QVERIFY(t0.contains("best[height<=1080]/best"));
 
         const QStringList t1 = ConnectorManager::youtubeResolveArgs("https://www.youtube.com/watch?v=69lmLakvDdE", 1080, 1);
-        QVERIFY(!t1.contains("youtube:player_client=web_embedded"));
+        QVERIFY(t1.contains("youtube:player_client=web_embedded,tv_samsung,web"));
         QVERIFY(t1.contains("best[protocol^=m3u8][height<=1080]/best[ext=mp4][height<=1080]/best[height<=1080]/best"));
 
         // 2. Archive.org metadata picker keeps _512kb.mp4 / .webm as fallback instead of returning empty.

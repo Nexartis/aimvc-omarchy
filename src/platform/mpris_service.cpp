@@ -53,26 +53,26 @@ class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
     Q_PROPERTY(bool CanGoPrevious READ canGoPrevious)
     Q_PROPERTY(bool CanPlay READ canPlay CONSTANT)
     Q_PROPERTY(bool CanPause READ canPause CONSTANT)
-    Q_PROPERTY(bool CanSeek READ canSeek CONSTANT)
+    Q_PROPERTY(bool CanSeek READ canSeek)
     Q_PROPERTY(bool CanControl READ canControl CONSTANT)
 
 public:
     explicit MprisPlayerAdaptor(MprisService *service) : QDBusAbstractAdaptor(service), m_service(service) {}
 
     QString playbackStatus() const { return m_service->playbackStatus(); }
-    double rate() const { return 1.0; }
-    void setRate(double) {}
+    double rate() const { return m_service->rate(); }
+    void setRate(double r) { emit m_service->rateChangeRequested(qBound(0.5, r, 2.0)); }
     QVariantMap metadata() const { return m_service->metadata(); }
     double volume() const { return m_service->volume(); }
     void setVolume(double v) { emit m_service->volumeChangeRequested(qBound(0.0, v, 1.0)); }
-    qlonglong position() const { return 0; }
-    double minimumRate() const { return 1.0; }
-    double maximumRate() const { return 1.0; }
+    qlonglong position() const { return m_service->positionUs(); }
+    double minimumRate() const { return 0.5; }
+    double maximumRate() const { return 2.0; }
     bool canGoNext() const { return m_service->canGoNext(); }
     bool canGoPrevious() const { return m_service->canGoPrevious(); }
     bool canPlay() const { return true; }
     bool canPause() const { return true; }
-    bool canSeek() const { return false; }
+    bool canSeek() const { return m_service->canSeek(); }
     bool canControl() const { return true; }
 
 public slots:
@@ -82,9 +82,12 @@ public slots:
     void PlayPause() { emit m_service->playPauseRequested(); }
     void Stop() { emit m_service->stopRequested(); }
     void Play() { emit m_service->playRequested(); }
-    void Seek(qlonglong) {}
-    void SetPosition(const QDBusObjectPath &, qlonglong) {}
+    void Seek(qlonglong offsetUs) { emit m_service->seekRequested(offsetUs); }
+    void SetPosition(const QDBusObjectPath &, qlonglong positionUs) { emit m_service->setPositionRequested(qMax<qint64>(0, positionUs)); }
     void OpenUri(const QString &) {}
+
+signals:
+    void Seeked(qlonglong Position);
 
 private:
     MprisService *m_service;
@@ -136,7 +139,8 @@ bool MprisService::registerOnSessionBus() {
 }
 
 void MprisService::setPlaybackState(const QString &status, const QString &trackId, const QString &title,
-                                    const QString &subtitle, bool canNavigate) {
+                                    const QString &subtitle, bool canNavigate, const QString &artUrl,
+                                    qint64 durationUs, bool canSeek) {
     QVariantMap changed;
     if (m_playbackStatus != status) {
         m_playbackStatus = status;
@@ -146,6 +150,10 @@ void MprisService::setPlaybackState(const QString &status, const QString &trackI
         m_canNavigate = canNavigate;
         changed.insert(QStringLiteral("CanGoNext"), m_canNavigate);
         changed.insert(QStringLiteral("CanGoPrevious"), m_canNavigate);
+    }
+    if (m_canSeek != canSeek) {
+        m_canSeek = canSeek;
+        changed.insert(QStringLiteral("CanSeek"), m_canSeek);
     }
 
     QVariantMap nextMeta;
@@ -157,6 +165,10 @@ void MprisService::setPlaybackState(const QString &status, const QString &trackI
         nextMeta.insert(QStringLiteral("xesam:title"), title);
         if (!subtitle.isEmpty())
             nextMeta.insert(QStringLiteral("xesam:artist"), QStringList{subtitle});
+        if (!artUrl.isEmpty())
+            nextMeta.insert(QStringLiteral("mpris:artUrl"), artUrl);
+        if (durationUs > 0)
+            nextMeta.insert(QStringLiteral("mpris:length"), QVariant::fromValue<qlonglong>(durationUs));
     }
     if (m_metadata != nextMeta) {
         m_metadata = nextMeta;
@@ -164,6 +176,32 @@ void MprisService::setPlaybackState(const QString &status, const QString &trackI
     }
     if (!changed.isEmpty())
         emitPropertiesChanged(QStringLiteral("org.mpris.MediaPlayer2.Player"), changed);
+}
+
+void MprisService::setPositionUs(qint64 positionUs, bool emitSeekedFlag) {
+    m_positionUs = qMax<qint64>(0, positionUs);
+    // Per MPRIS2 spec, Position must NOT spam PropertiesChanged — emit Seeked only on discontinuities.
+    if (emitSeekedFlag)
+        emitSeeked(m_positionUs);
+}
+
+void MprisService::setPlaybackRate(double rate) {
+    const double clamped = qBound(0.5, rate, 2.0);
+    if (qFuzzyCompare(m_rate + 1.0, clamped + 1.0))
+        return;
+    m_rate = clamped;
+    emitPropertiesChanged(QStringLiteral("org.mpris.MediaPlayer2.Player"),
+                          {{QStringLiteral("Rate"), m_rate}});
+}
+
+void MprisService::emitSeeked(qint64 positionUs) {
+    if (!m_registered)
+        return;
+    QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/mpris/MediaPlayer2"),
+                                                     QStringLiteral("org.mpris.MediaPlayer2.Player"),
+                                                     QStringLiteral("Seeked"));
+    signal << static_cast<qlonglong>(positionUs);
+    QDBusConnection::sessionBus().send(signal);
 }
 
 void MprisService::setVolume(double volume) {

@@ -82,6 +82,12 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // PipeWire / PulseAudio video media role so WirePlumber routes audio & call ducking cleanly.
+    if (qEnvironmentVariableIsEmpty("PULSE_PROP_media.role"))
+        qputenv("PULSE_PROP_media.role", "video");
+    if (qEnvironmentVariableIsEmpty("PULSE_PROP_application.icon_name"))
+        qputenv("PULSE_PROP_application.icon_name", "aimvc");
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("aimvc");
     app.setApplicationDisplayName("AI Music Video Channel");
@@ -162,12 +168,23 @@ int main(int argc, char *argv[]) {
                                    : (backend.playbackRequested() ? QStringLiteral("Paused")
                                                                   : QStringLiteral("Stopped"));
         mpris.setPlaybackState(status, backend.currentChannelId(), backend.currentTitle(),
-                               backend.currentSubtitle(), backend.totalChannelCount() > 1);
+                               backend.currentSubtitle(), backend.totalChannelCount() > 1,
+                               backend.currentArtworkUrl(),
+                               backend.mediaDurationMs() > 0 ? backend.mediaDurationMs() * 1000 : 0,
+                               backend.mediaSeekable() && !backend.currentLive());
     };
 
     QObject::connect(&backend, &Backend::playbackStateChanged, &app, syncPlatform);
     QObject::connect(&backend, &Backend::currentChannelChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::smartTrackChanged, &app, syncPlatform);
     QObject::connect(&backend, &Backend::channelsChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::timelineChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::positionSynced, &mpris, [&mpris](qint64 posMs, bool wasSeeked) {
+        mpris.setPositionUs(posMs * 1000, wasSeeked);
+    });
+    QObject::connect(&backend, &Backend::playbackRateChanged, &mpris, [&mpris, &backend] {
+        mpris.setPlaybackRate(backend.playbackRate());
+    });
     QObject::connect(&backend, &Backend::audioChanged, &app, [&] {
         mpris.setVolume(backend.muted() ? 0.0 : backend.volume());
     });
@@ -179,6 +196,13 @@ int main(int argc, char *argv[]) {
     QObject::connect(&mpris, &MprisService::previousRequested, &backend, &Backend::previousChannel);
     QObject::connect(&mpris, &MprisService::stopRequested, &backend, &Backend::stopPlayback);
     QObject::connect(&mpris, &MprisService::volumeChangeRequested, &backend, &Backend::setVolume);
+    QObject::connect(&mpris, &MprisService::seekRequested, &backend, [&backend](qint64 offsetUs) {
+        emit backend.externalSeekDeltaRequested(offsetUs / 1000);
+    });
+    QObject::connect(&mpris, &MprisService::setPositionRequested, &backend, [&backend](qint64 posUs) {
+        emit backend.externalSeekRequested(posUs / 1000);
+    });
+    QObject::connect(&mpris, &MprisService::rateChangeRequested, &backend, &Backend::setPlaybackRate);
     QObject::connect(&mpris, &MprisService::raiseRequested, &backend, &Backend::raiseWindowRequested);
     QObject::connect(&mpris, &MprisService::quitRequested, &app, &QCoreApplication::quit);
     QObject::connect(&singleInstance, &SingleInstance::commandReceived, &backend, &Backend::handleIpcCommand);

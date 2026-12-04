@@ -22,13 +22,19 @@ public:
     bool isRegistered() const { return m_registered; }
 
     void setPlaybackState(const QString &status, const QString &trackId, const QString &title,
-                          const QString &subtitle, bool canNavigate);
+                          const QString &subtitle, bool canNavigate, const QString &artUrl = {},
+                          qint64 durationUs = 0, bool canSeek = false);
+    void setPositionUs(qint64 positionUs, bool emitSeeked = false);
+    void setPlaybackRate(double rate);
     void setVolume(double volume);
 
     const AppIdentity &identity() const { return m_identity; }
     QString playbackStatus() const { return m_playbackStatus; }
     QVariantMap metadata() const { return m_metadata; }
     double volume() const { return m_volume; }
+    double rate() const { return m_rate; }
+    qint64 positionUs() const { return m_positionUs; }
+    bool canSeek() const { return m_canSeek; }
     bool canGoNext() const { return m_canNavigate; }
     bool canGoPrevious() const { return m_canNavigate; }
 
@@ -42,9 +48,13 @@ signals:
     void raiseRequested();
     void quitRequested();
     void volumeChangeRequested(double volume);
+    void seekRequested(qint64 offsetUs);
+    void setPositionRequested(qint64 positionUs);
+    void rateChangeRequested(double rate);
 
 private:
     void emitPropertiesChanged(const QString &interfaceName, const QVariantMap &changed);
+    void emitSeeked(qint64 positionUs);
 
     AppIdentity m_identity;
     bool m_registered = false;
@@ -52,5 +62,8 @@ private:
     QString m_playbackStatus = QStringLiteral("Stopped");
     QVariantMap m_metadata;
     double m_volume = 1.0;
+    double m_rate = 1.0;
+    qint64 m_positionUs = 0;
+    bool m_canSeek = false;
     bool m_canNavigate = false;
 };

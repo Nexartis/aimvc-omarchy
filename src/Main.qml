@@ -35,6 +35,8 @@ Basic.ApplicationWindow {
     property bool hudActive: true
     property bool zapOsdVisible: false
     property bool volOsdVisible: false
+    property bool seekOsdVisible: false
+    property string seekOsdText: ""
     property int savedWidth: 1180
     property int savedHeight: 700
 
@@ -218,6 +220,12 @@ Basic.ApplicationWindow {
         onTriggered: win.volOsdVisible = false
     }
 
+    Timer {
+        id: seekOsdTimer
+        interval: 1000
+        onTriggered: win.seekOsdVisible = false
+    }
+
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
     Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
     Shortcut { sequence: "Ctrl+J"; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
@@ -266,6 +274,13 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: { backend.nextChannel(); win.pokeHud() } }
     Shortcut { sequence: "PgUp"; enabled: !win.typing; onActivated: { backend.previousChannel(); win.pokeHud() } }
     Shortcut { sequence: "PgDown"; enabled: !win.typing; onActivated: { backend.nextChannel(); win.pokeHud() } }
+    Shortcut { sequence: "Left"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(-10000); win.pokeHud() } }
+    Shortcut { sequence: "Right"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(10000); win.pokeHud() } }
+    Shortcut { sequence: "Shift+Left"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(-30000); win.pokeHud() } }
+    Shortcut { sequence: "Shift+Right"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(30000); win.pokeHud() } }
+    Shortcut { sequence: "["; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { backend.stepPlaybackRate(-1); win.pokeHud() } }
+    Shortcut { sequence: "]"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { backend.stepPlaybackRate(1); win.pokeHud() } }
+    Shortcut { sequence: "V"; enabled: !win.typing && stage.subtitleCount > 0; onActivated: { stage.toggleSubtitlesSignal(); win.pokeHud() } }
     Shortcut {
         sequence: "Escape"
         enabled: true
@@ -325,6 +340,11 @@ Basic.ApplicationWindow {
             win.volOsdVisible = true
             volOsdTimer.restart()
         }
+        onSeekFeedbackRequested: function(label) {
+            win.seekOsdText = label
+            win.seekOsdVisible = true
+            seekOsdTimer.restart()
+        }
         onStageClicked: {
             if (win.drawerOpen)
                 win.drawerOpen = false
@@ -349,6 +369,8 @@ Basic.ApplicationWindow {
         miniMode: win.miniMode
         fullscreen: win.visibility === Window.FullScreen
         rightToLeft: win.rightToLeft
+        subtitleCount: stage.subtitleCount
+        activeSubtitleIndex: stage.activeSubtitleIndex
         onToggleGuideRequested: { win.drawerOpen = !win.drawerOpen; win.pokeHud() }
         onToggleBezzRequested: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() }
         onTogglePlayPauseRequested: win.togglePlayPause()
@@ -359,6 +381,8 @@ Basic.ApplicationWindow {
         onOpenCastRequested: castSheet.open()
         onOpenSettingsRequested: settingsSheet.open()
         onOpenShortcutsRequested: helpSheet.open()
+        onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs); win.pokeHud() }
+        onToggleSubtitlesRequested: { stage.toggleSubtitlesSignal(); win.pokeHud() }
         onEditActivePlaylistRequested: {
             if (backend.currentIsSmart && backend.openPlaylistEditor(backend.currentChannelId))
                 playlistEditorSheet.open()
@@ -498,6 +522,31 @@ Basic.ApplicationWindow {
                 font.weight: Font.Bold
                 color: theme.foreground
             }
+        }
+    }
+
+    // 2d. VoD Seek OSD pill (brief feedback when pressing Left / Right)
+    GlassPanel {
+        backdropSource: stage
+        anchors.centerIn: parent
+        implicitWidth: seekOsdLabel.implicitWidth + 32
+        implicitHeight: 42
+        fillColor: theme.glassFillStrong
+        borderColor: theme.accentGlow
+        cornerRadius: 21
+        opacity: (win.seekOsdVisible && !win.modalOpen) ? 1.0 : 0.0
+        visible: opacity > 0.01
+        z: 19
+        Behavior on opacity { NumberAnimation { duration: Tokens.durationMicro } }
+
+        Text {
+            id: seekOsdLabel
+            anchors.centerIn: parent
+            text: win.seekOsdText
+            font.family: Tokens.monoFamily
+            font.pixelSize: 14
+            font.weight: Font.Bold
+            color: theme.foreground
         }
     }
 
@@ -1135,6 +1184,9 @@ Basic.ApplicationWindow {
                     { key: "Enter", desc: qsTr("Watch selected channel") },
                     { key: "Space", desc: qsTr("Play or pause") },
                     { key: "↑ / ↓", desc: qsTr("Previous / next channel") },
+                    { key: "← / →", desc: qsTr("Seek VoD ±10s (Shift ±30s)") },
+                    { key: "[ / ]", desc: qsTr("VoD playback speed") },
+                    { key: "V", desc: qsTr("Toggle closed captions") },
                     { key: "G", desc: qsTr("Toggle channel guide") },
                     { key: "J", desc: qsTr("Ask Bezz AI curator") },
                     { key: "Shift+J", desc: qsTr("Bezz OS Agent permissions") },

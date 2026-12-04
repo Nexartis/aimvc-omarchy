@@ -17,6 +17,8 @@ Item {
     property bool miniMode: false
     property bool fullscreen: false
     property bool rightToLeft: false
+    property int subtitleCount: 0
+    property int activeSubtitleIndex: -1
 
     signal toggleGuideRequested()
     signal toggleBezzRequested()
@@ -29,6 +31,21 @@ Item {
     signal openSettingsRequested()
     signal openShortcutsRequested()
     signal editActivePlaylistRequested()
+    signal seekToMsRequested(double posMs)
+    signal toggleSubtitlesRequested()
+
+    readonly property bool showVodScrubber: !root.miniMode && backend.mediaSeekable
+                                            && backend.mediaDurationMs > 0 && !backend.currentLive
+                                            && !((root.drawerOpen || root.bezzOpen) && root.width < 760)
+
+    function formatClock(ms) {
+        const total = Math.max(0, Math.floor(ms / 1000))
+        const h = Math.floor(total / 3600)
+        const m = Math.floor((total % 3600) / 60)
+        const s = total % 60
+        const pad = function(n) { return n < 10 ? ("0" + n) : String(n) }
+        return h > 0 ? (h + ":" + pad(m) + ":" + pad(s)) : (pad(m) + ":" + pad(s))
+    }
 
     readonly property bool compactWidth: root.width < 640
     readonly property bool veryCompact: root.width < 520
@@ -253,6 +270,102 @@ Item {
         }
     }
 
+    // VOD TIMELINE SCRUBBER PILL (Apple TV+ glass rail, hidden on live 24/7 broadcasts)
+    GlassPanel {
+        id: vodScrubberPill
+        visible: root.showVodScrubber
+        backdropSource: root.backdropSource
+        anchors.horizontalCenter: transportDock.horizontalCenter
+        anchors.bottom: transportDock.top
+        anchors.bottomMargin: 8
+        implicitWidth: Math.min(Math.max(transportDock.implicitWidth, 420), parent.width - 36)
+        implicitHeight: 34
+        cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 17) : 10
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            spacing: 10
+
+            Text {
+                text: root.formatClock(seekSlider.pressed ? seekSlider.value : backend.mediaPositionMs)
+                font.family: Tokens.monoFamily
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                color: theme.foreground
+            }
+
+            Basic.Slider {
+                id: seekSlider
+                Layout.fillWidth: true
+                implicitHeight: 24
+                from: 0
+                to: Math.max(1, backend.mediaDurationMs)
+                value: pressed ? value : backend.mediaPositionMs
+                onMoved: seekDebounce.restart()
+                onPressedChanged: {
+                    if (!pressed) {
+                        seekDebounce.stop()
+                        root.seekToMsRequested(seekSlider.value)
+                    }
+                }
+
+                Timer {
+                    id: seekDebounce
+                    interval: 120
+                    repeat: false
+                    onTriggered: root.seekToMsRequested(seekSlider.value)
+                }
+
+                background: Rectangle {
+                    x: seekSlider.leftPadding
+                    y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
+                    width: seekSlider.availableWidth
+                    height: seekSlider.hovered || seekSlider.pressed ? 6 : 4
+                    radius: height / 2
+                    color: theme.surfaceRaised
+                    Behavior on height { NumberAnimation { duration: Tokens.durationMicro } }
+
+                    // Buffered ghost bar
+                    Rectangle {
+                        width: Math.min(parent.width, parent.width * Math.max(seekSlider.visualPosition, backend.bufferProgress))
+                        height: parent.height
+                        radius: parent.radius
+                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.22)
+                    }
+
+                    // Active playback progress fill
+                    Rectangle {
+                        width: seekSlider.visualPosition * parent.width
+                        height: parent.height
+                        radius: parent.radius
+                        color: theme.accent
+                    }
+                }
+
+                handle: Rectangle {
+                    x: seekSlider.leftPadding + seekSlider.visualPosition * (seekSlider.availableWidth - width)
+                    y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
+                    width: seekSlider.hovered || seekSlider.pressed ? 14 : 10
+                    height: width
+                    radius: width / 2
+                    color: theme.foreground
+                    border.width: 2
+                    border.color: theme.accent
+                    Behavior on width { NumberAnimation { duration: Tokens.durationMicro } }
+                }
+            }
+
+            Text {
+                text: root.formatClock(backend.mediaDurationMs)
+                font.family: Tokens.monoFamily
+                font.pixelSize: 11
+                color: theme.mutedText
+            }
+        }
+    }
+
     // BOTTOM FLOATING GLASS TRANSPORT DOCK
     GlassPanel {
         id: transportDock
@@ -417,6 +530,72 @@ Item {
                 circular: true
                 tooltip: qsTr("Reload stream (R)")
                 onClicked: backend.reloadCurrent()
+            }
+
+            // VoD playback speed pill (cycles 1× -> 1.25× -> 1.5× -> 2× -> 0.75×)
+            Rectangle {
+                id: speedPill
+                visible: !root.miniMode && !root.compactWidth && backend.mediaSeekable && !backend.currentLive
+                implicitWidth: speedLbl.implicitWidth + 14
+                implicitHeight: 28
+                radius: 14
+                color: backend.playbackRate !== 1.0 ? theme.accentSoft : (speedHover.hovered ? theme.surface2 : "transparent")
+                border.width: 1
+                border.color: backend.playbackRate !== 1.0 ? theme.accent : theme.hairline
+
+                Text {
+                    id: speedLbl
+                    anchors.centerIn: parent
+                    text: Number(backend.playbackRate.toFixed(2)) + "×"
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: backend.playbackRate !== 1.0 ? theme.accent : theme.foreground
+                }
+
+                HoverHandler {
+                    id: speedHover
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler {
+                    onTapped: backend.cyclePlaybackRate()
+                }
+                Basic.ToolTip.visible: speedHover.hovered
+                Basic.ToolTip.delay: 500
+                Basic.ToolTip.text: qsTr("Playback speed ([ / ])")
+            }
+
+            // Closed captions toggle pill (only shown when subtitle tracks exist)
+            Rectangle {
+                id: ccPill
+                visible: !root.miniMode && root.subtitleCount > 0
+                implicitWidth: ccLbl.implicitWidth + 14
+                implicitHeight: 28
+                radius: 14
+                color: root.activeSubtitleIndex >= 0 ? theme.accentSoft : (ccHover.hovered ? theme.surface2 : "transparent")
+                border.width: 1
+                border.color: root.activeSubtitleIndex >= 0 ? theme.accent : theme.hairline
+
+                Text {
+                    id: ccLbl
+                    anchors.centerIn: parent
+                    text: "CC"
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 11
+                    font.weight: Font.Bold
+                    color: root.activeSubtitleIndex >= 0 ? theme.accent : theme.foreground
+                }
+
+                HoverHandler {
+                    id: ccHover
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler {
+                    onTapped: root.toggleSubtitlesRequested()
+                }
+                Basic.ToolTip.visible: ccHover.hovered
+                Basic.ToolTip.delay: 500
+                Basic.ToolTip.text: qsTr("Toggle captions (V)")
             }
 
             IconButton {
