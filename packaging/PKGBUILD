@@ -1,0 +1,46 @@
+# Maintainer: Tony Rose <tony@nexartis.com>
+pkgname=aimvc-omarchy
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="AI Music Video Channel — 24/7 live broadcast, declarative skins, and Bezz personal VoD archive for Omarchy Linux"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Nexartis/aimvc-omarchy"
+license=('MIT')
+depends=(
+  'openssl'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-multimedia'
+  'qt6-multimedia-ffmpeg'
+  'qt6-svg'
+  'qt6-wayland'
+)
+makedepends=(
+  'cmake'
+  'gcc'
+  'make'
+)
+optdepends=(
+  'yt-dlp: YouTube search and stream resolution'
+  'github-cli: Publish playlists to GitHub Gist'
+  'hyprland: Desktop-anchored Minimize UI and live window rounding'
+)
+provides=('aimvc')
+conflicts=('aimvc')
+source=()
+
+build() {
+  local src_root="${startdir}/.."
+  cmake -S "${src_root}" -B "${srcdir}/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "${srcdir}/build" -j"$(nproc)"
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen ctest --test-dir "${srcdir}/build" --output-on-failure
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+}

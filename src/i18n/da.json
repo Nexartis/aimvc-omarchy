@@ -7,10 +7,6 @@
   "%1 · %2 tracks · %3": "%1 · %2 spor · %3",
   "%1 · %2 tracks · %3 (from %4)": "%1 · %2 spor · %3 (fra %4)",
   "%1/7 sources": "%1/7 kilder",
-  "%Ln archives": {
-    "one": "%Ln arkiv",
-    "other": "%Ln arkiver"
-  },
   "%Ln channels": {
     "one": "%Ln kanal",
     "other": "%Ln kanaler"
@@ -142,7 +138,6 @@
   "Display": "Visning",
   "Done": "Færdig",
   "Double-click a track to play immediately · Ctrl+Z undoes edits": "Dobbeltklik på et spor for at afspille · Ctrl+Z fortryder",
-  "Double-click any archive playlist to edit": "Dobbeltklik på en arkivplayliste for at redigere",
   "Drop a vibe, artist, or archive topic...": "Skriv en stemning, kunstner eller et arkivemne...",
   "Drop playlist or media file to import": "Slip playliste eller mediefil for at importere",
   "Drop to merge": "Slip for at flette",
@@ -177,7 +172,6 @@
   "Free one-time email verification · creates your passwordless Sentinel login": "Gratis engangs-mailbekræftelse · opretter dit adgangskodefri Sentinel-login",
   "Fresh decks! Drop a mood, genre, or archive rabbit hole and I'll spin up a playlist.": "Friske plader! Giv mig en stemning, genre eller et arkivemne, så sammensætter jeg en playliste.",
   "Full-bleed fill / aspect fit": "Fuldskærmsfyld / billedformat",
-  "Fullscreen": "Fuld skærm",
   "Gist publish failed": "Udgivelse af Gist mislykkedes",
   "Help": "Hjælp",
   "Hyprland is not active on this session.": "Hyprland er ikke aktiv i denne session.",
@@ -402,6 +396,7 @@
   "Supports .aimvc.json, .m3u8, .m3u, and local video files": "Understøtter .aimvc.json, .m3u8, .m3u og lokale videofiler",
   "Surprise Me": "Overrask mig",
   "Surprise Me (Bezz crate-dig)": "Overrask mig (Bezz-dyk)",
+  "Switch visual skin": "Skift visuelt tema",
   "Switches backdrop, brand crest, icons, fractal geometry, and Bezz bumpers": "Skifter baggrund, logo, ikoner, fraktalgeometri og Bezz-bumpers",
   "System": "System",
   "Tailscale ready: %1": "Tailscale klar: %1",

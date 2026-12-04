@@ -16,6 +16,7 @@
     <file>OmarchyUI/ToggleRow.qml</file>
     <file>OmarchyUI/ModalSheet.qml</file>
     <file>OmarchyUI/ToastOverlay.qml</file>
+    <file>OmarchyUI/AnimatedEq.qml</file>
     <file>views/CinemaStage.qml</file>
     <file>views/FloatingHud.qml</file>
     <file>views/ChannelDrawer.qml</file>

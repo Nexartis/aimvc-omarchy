@@ -126,25 +126,8 @@ Item {
         color: theme.canvas
     }
 
-    // Layer 0: Living GPU-textured Mandelbrot micro-detail cosmic gradient swirl.
-    // qmllint disable import unresolved-type
-    FractalBackdrop {
-        id: fractalSwirl
-        anchors.fill: parent
-        visible: root.showHomeScene && skin.fractalEnabled
-        running: visible && backend.ambientMode
-        baseColor: theme.canvas
-        accentColor: theme.accent
-        secondaryColor: skin.secondaryColor
-        centerX: skin.fractalCenterX
-        centerY: skin.fractalCenterY
-        zoomFactor: skin.fractalZoom
-        lightMode: theme.light
-        intensity: backend.ambientMode ? skin.fractalIntensity : 0.36
-    }
-    // qmllint enable import unresolved-type
-
-    // Layer 1: Consistent Full-Screen Skin Hero Backdrop (ALWAYS full-bleed!).
+    // Layer 0 + 1: Full-Screen Skin Hero Backdrop with Living Mandelbrot Night Sky
+    // and Real-Time Waving AI Music Video Flag mounted directly on the lunar flagpole!
     Item {
         id: lunarScene
         anchors.fill: parent
@@ -164,12 +147,49 @@ Item {
             opacity: theme.light ? 0.24 : skin.backdropOpacity
         }
 
-        // Subtle cosmic vignette blending the top sky with the fractal swirl & keeping
-        // the bottom floating dock crystal clear without darkening the hero subject or emblem.
+        // Living Mandelbrot micro-detail cosmic aurora shimmering subtly right through
+        // the dark starry night sky (transparent alpha=0 over deep space, fading cleanly
+        // above the lunar ground & keeping the Astronaut / Astronomer razor-sharp!).
+        // qmllint disable import unresolved-type
+        FractalBackdrop {
+            id: fractalSwirl
+            anchors.fill: parent
+            visible: root.showHomeScene && skin.fractalEnabled
+            running: visible && backend.ambientMode
+            skyOverlayMode: true
+            baseColor: theme.canvas
+            accentColor: theme.accent
+            secondaryColor: skin.secondaryColor
+            centerX: skin.fractalCenterX
+            centerY: skin.fractalCenterY
+            zoomFactor: skin.fractalZoom
+            lightMode: theme.light
+            intensity: backend.ambientMode ? skin.fractalIntensity : 0.28
+        }
+
+        // Real-time zero-gravity waving lunar flag with crisp AI MUSIC VIDEO logo,
+        // pinned strictly at the hoist (u=0) to the flagpole in `backdrop.jpg`!
+        WavingFlag {
+            id: lunarWavingFlag
+            visible: root.showHomeScene && skin.flagEnabled
+            running: visible && backend.ambientMode
+            source: skin.flagArtUrl
+            x: root.bgX + root.bgW * skin.flagX
+            y: root.bgY + root.bgH * skin.flagY
+            width: root.bgW * skin.flagWidth
+            height: root.bgH * skin.flagHeight
+            amplitude: skin.flagAmplitude
+            speed: skin.flagSpeed
+            opacity: theme.light ? 0.45 : 0.98
+        }
+        // qmllint enable import unresolved-type
+
+        // Subtle cosmic vignette keeping the bottom floating dock crystal clear
+        // without darkening the Astronaut, Waving Flag, or Solunaria Observatory.
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.34 : 0.28) }
+                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.34 : 0.24) }
                 GradientStop { position: 0.22; color: "transparent" }
                 GradientStop { position: 0.68; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.08) }
                 GradientStop { position: 0.87; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.76 : 0.78) }
@@ -177,15 +197,24 @@ Item {
             }
         }
 
-        // Soft diffused Gaussian light spill cast from the floating TV onto the right-side watcher.
+        // Subtle breathing Gaussian light spill cast from the floating TV onto the watcher.
         Item {
+            id: visorSpill
+            property real breath: 1.0
             visible: root.videoInHome && root.tvAngled && backend.ambientMode && skin.tvAmbientSpill
             x: root.tvX + root.tvW * 0.55
             y: root.tvY - root.tvH * 0.32
             width: Math.max(160, (root.bgX + root.bgW * 0.86) - x)
             height: root.tvH * 1.60
-            opacity: root.videoInHome ? 0.24 : 0.0
+            opacity: root.videoInHome ? (0.22 * breath) : 0.0
             Behavior on opacity { NumberAnimation { duration: 380 } }
+
+            SequentialAnimation on breath {
+                running: visorSpill.visible
+                loops: Animation.Infinite
+                NumberAnimation { from: 0.84; to: 1.16; duration: 3400; easing.type: Easing.InOutSine }
+                NumberAnimation { from: 1.16; to: 0.84; duration: 3400; easing.type: Easing.InOutSine }
+            }
 
             Rectangle {
                 id: spillCore
@@ -891,27 +920,9 @@ Item {
                 }
 
                 PillBadge {
-                    visible: !root.videoInHome && heroCol.width >= 380
-                    text: "24/7 LIVE"
-                    variant: "mono"
-                }
-
-                PillBadge {
                     visible: root.videoInHome && backend.currentTitle.length > 0 && heroCol.width >= 420
                     maxWidth: 280
                     text: backend.currentTitle
-                    variant: "mono"
-                }
-
-                PillBadge {
-                    visible: backend.smartChannelCount > 0 && heroCol.width >= 520
-                    text: qsTr("%Ln archives", "", backend.smartChannelCount)
-                    variant: "mono"
-                }
-
-                PillBadge {
-                    visible: !root.videoInHome && backend.mvcOrigin.length > 0
-                    text: "DEV ORIGIN"
                     variant: "mono"
                 }
             }
@@ -938,12 +949,14 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     Layout.maximumWidth: Tokens.px(640)
-                    text: backend.liveShowTitle.length > 0
+                    readonly property bool hasRealShow: backend.liveShowTitle.length > 0
+                                                        && !/^test(\b|\s|[-—])/i.test(backend.liveShowTitle.trim())
+                    text: hasRealShow
                               ? (qsTr("ON AIR · ") + backend.liveShowTitle)
                               : (skin.heroTagline.length > 0 ? skin.heroTagline : qsTr("24/7 independent AI music videos, curated live around the clock."))
                     font.family: Tokens.sansFamily
                     font.pixelSize: root.tightTile ? Tokens.fontBody : Tokens.fontSubtitle
-                    font.weight: backend.liveShowTitle.length > 0 ? Font.Medium : Font.Light
+                    font.weight: hasRealShow ? Font.Medium : Font.Light
                     color: theme.foreground
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
@@ -1009,15 +1022,6 @@ Item {
                 }
 
                 ActionButton {
-                    visible: root.videoInHome
-                    variant: "subtle"
-                    iconName: "fullscreen"
-                    text: qsTr("Fullscreen")
-                    shortcutHint: root.portraitLike ? "" : "F"
-                    onClicked: root.toggleFullscreenRequested()
-                }
-
-                ActionButton {
                     variant: "subtle"
                     iconName: "guide"
                     text: qsTr("Channels")
@@ -1060,28 +1064,13 @@ Item {
                 spacing: Tokens.spaceSm
                 visible: backend.totalChannelCount > 1 && !(root.videoInHome && root.tightTile)
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Tokens.spaceSm
-
-                    Text {
-                        text: qsTr("PERSONAL ARCHIVE & CHANNELS")
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.px(10)
-                        font.weight: Font.Medium
-                        font.letterSpacing: 2.2
-                        color: theme.mutedText
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    Text {
-                        visible: backend.smartChannelCount > 0 && heroCol.width >= 500
-                        text: qsTr("Double-click any archive playlist to edit")
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.px(10)
-                        color: theme.mutedText
-                    }
+                Text {
+                    text: qsTr("PERSONAL ARCHIVE & CHANNELS")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.px(10)
+                    font.weight: Font.Medium
+                    font.letterSpacing: 2.2
+                    color: theme.mutedText
                 }
 
                 GridLayout {
@@ -1193,34 +1182,12 @@ Item {
             anchors.centerIn: parent
             spacing: 8
 
-            // Mini animated 3-bar VJ equalizer (replaces static spinner!)
-            Row {
-                spacing: 2
+            // Reusable Teenage Engineering 3-bar VJ equalizer (zero static spinners!)
+            AnimatedEq {
                 Layout.alignment: Qt.AlignVCenter
-
-                Repeater {
-                    model: [
-                        { minH: 4, maxH: 13, dur: 360 },
-                        { minH: 6, maxH: 15, dur: 290 },
-                        { minH: 4, maxH: 11, dur: 410 }
-                    ]
-
-                    Rectangle {
-                        required property var modelData
-                        width: 2.5
-                        height: modelData.minH
-                        radius: 1.25
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: theme.accent
-
-                        SequentialAnimation on height {
-                            running: bumperChyron.visible
-                            loops: Animation.Infinite
-                            NumberAnimation { from: modelData.minH; to: modelData.maxH; duration: modelData.dur; easing.type: Easing.InOutSine }
-                            NumberAnimation { from: modelData.maxH; to: modelData.minH; duration: modelData.dur; easing.type: Easing.InOutSine }
-                        }
-                    }
-                }
+                running: bumperChyron.visible
+                barWidth: 2.5
+                barColor: theme.accent
             }
 
             Text {

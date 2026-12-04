@@ -87,46 +87,14 @@ Item {
 
                     Behavior on color { ColorAnimation { duration: Tokens.durationFast } }
 
-                    Row {
+                    AnimatedEq {
                         anchors.centerIn: parent
-                        spacing: 2.5
-
-                        Repeater {
-                            model: [
-                                { minH: 5, maxH: 15, dur: 380 },
-                                { minH: 8, maxH: 18, dur: 310 },
-                                { minH: 4, maxH: 13, dur: 440 }
-                            ]
-
-                            Rectangle {
-                                required property var modelData
-                                required property int index
-                                width: 3
-                                height: bezz.wheelHeld ? 4 : (bezz.busy ? modelData.maxH : (index === 1 ? 11 : 7))
-                                radius: 1.5
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: bezz.wheelHeld
-                                     ? theme.warningColor
-                                     : (bezz.busy ? theme.accentForeground : theme.accent)
-
-                                SequentialAnimation on height {
-                                    running: root.open && bezz.busy && !bezz.wheelHeld
-                                    loops: Animation.Infinite
-                                    NumberAnimation {
-                                        from: modelData.minH
-                                        to: modelData.maxH
-                                        duration: modelData.dur
-                                        easing.type: Easing.InOutSine
-                                    }
-                                    NumberAnimation {
-                                        from: modelData.maxH
-                                        to: modelData.minH
-                                        duration: modelData.dur
-                                        easing.type: Easing.InOutSine
-                                    }
-                                }
-                            }
-                        }
+                        running: root.open && bezz.busy
+                        muted: bezz.wheelHeld
+                        barWidth: 3
+                        barColor: bezz.wheelHeld
+                                  ? theme.warningColor
+                                  : (bezz.busy ? theme.accentForeground : theme.accent)
                     }
                 }
 

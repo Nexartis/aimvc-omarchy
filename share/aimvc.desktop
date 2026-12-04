@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=AI Music Video Channel
-GenericName=OmarchyTV Broadcast & VoD Archive
-Comment=The AI Music Video Channel (OmarchyTV) — 24/7 live AI music videos & Bezz personal VoD archive
-Comment[da]=AI Music Video Channel (OmarchyTV) — 24/7 live AI-musikvideoer og Bezz personligt VoD-arkiv
+GenericName=AI Music Video Channel & VoD Archive
+Comment=AI Music Video Channel (aimvc) — 24/7 live AI music videos & Bezz personal VoD archive
+Comment[da]=AI Music Video Channel (aimvc) — 24/7 live AI-musikvideoer og Bezz personligt VoD-arkiv
 Exec=aimvc %u
 Icon=aimvc
 Categories=AudioVideo;Video;TV;

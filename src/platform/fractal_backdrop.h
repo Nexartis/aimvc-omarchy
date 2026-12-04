@@ -21,6 +21,7 @@ class FractalBackdrop : public QQuickItem {
     Q_PROPERTY(double centerX READ centerX WRITE setCenterX NOTIFY appearanceChanged)
     Q_PROPERTY(double centerY READ centerY WRITE setCenterY NOTIFY appearanceChanged)
     Q_PROPERTY(double zoomFactor READ zoomFactor WRITE setZoomFactor NOTIFY appearanceChanged)
+    Q_PROPERTY(bool skyOverlayMode READ skyOverlayMode WRITE setSkyOverlayMode NOTIFY appearanceChanged)
 
 public:
     explicit FractalBackdrop(QQuickItem *parent = nullptr);
@@ -34,6 +35,7 @@ public:
     double centerX() const { return m_centerX; }
     double centerY() const { return m_centerY; }
     double zoomFactor() const { return m_zoomFactor; }
+    bool skyOverlayMode() const { return m_skyOverlayMode; }
 
     void setBaseColor(const QColor &color);
     void setAccentColor(const QColor &color);
@@ -44,6 +46,7 @@ public:
     void setCenterX(double val);
     void setCenterY(double val);
     void setZoomFactor(double val);
+    void setSkyOverlayMode(bool on);
 
     // Pure helper exposed for unit tests (renders a frame at given dimensions).
     QImage renderPreviewImage(int width, int height, double phase = 0.0) const;
@@ -70,6 +73,7 @@ private:
     double m_centerX = -0.743643887037151;
     double m_centerY = 0.131825904205330;
     double m_zoomFactor = 1.0;
+    bool m_skyOverlayMode = false;
     double m_phase = 0.0;
 
     int m_fieldW = 0;

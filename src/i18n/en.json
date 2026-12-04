@@ -7,10 +7,6 @@
   "%1 · %2 tracks · %3": "%1 · %2 tracks · %3",
   "%1 · %2 tracks · %3 (from %4)": "%1 · %2 tracks · %3 (from %4)",
   "%1/7 sources": "%1/7 sources",
-  "%Ln archives": {
-    "one": "%Ln archive",
-    "other": "%Ln archives"
-  },
   "%Ln channels": {
     "one": "%Ln channel",
     "other": "%Ln channels"
@@ -142,7 +138,6 @@
   "Display": "Display",
   "Done": "Done",
   "Double-click a track to play immediately · Ctrl+Z undoes edits": "Double-click a track to play immediately · Ctrl+Z undoes edits",
-  "Double-click any archive playlist to edit": "Double-click any archive playlist to edit",
   "Drop a vibe, artist, or archive topic...": "Drop a vibe, artist, or archive topic...",
   "Drop playlist or media file to import": "Drop playlist or media file to import",
   "Drop to merge": "Drop to merge",
@@ -177,7 +172,6 @@
   "Free one-time email verification · creates your passwordless Sentinel login": "Free one-time email verification · creates your passwordless Sentinel login",
   "Fresh decks! Drop a mood, genre, or archive rabbit hole and I'll spin up a playlist.": "Fresh decks! Drop a mood, genre, or archive rabbit hole and I'll spin up a playlist.",
   "Full-bleed fill / aspect fit": "Full-bleed fill / aspect fit",
-  "Fullscreen": "Fullscreen",
   "Gist publish failed": "Gist publish failed",
   "Help": "Help",
   "Hyprland is not active on this session.": "Hyprland is not active on this session.",
@@ -402,6 +396,7 @@
   "Supports .aimvc.json, .m3u8, .m3u, and local video files": "Supports .aimvc.json, .m3u8, .m3u, and local video files",
   "Surprise Me": "Surprise Me",
   "Surprise Me (Bezz crate-dig)": "Surprise Me (Bezz crate-dig)",
+  "Switch visual skin": "Switch visual skin",
   "Switches backdrop, brand crest, icons, fractal geometry, and Bezz bumpers": "Switches backdrop, brand crest, icons, fractal geometry, and Bezz bumpers",
   "System": "System",
   "Tailscale ready: %1": "Tailscale ready: %1",

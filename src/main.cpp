@@ -23,6 +23,7 @@
 #include "platform/app_identity.h"
 #include "platform/desktop_window_controller.h"
 #include "platform/fractal_backdrop.h"
+#include "platform/waving_flag.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
@@ -119,6 +120,7 @@ int main(int argc, char *argv[]) {
 
     QQuickStyle::setStyle("Basic");
     qmlRegisterType<FractalBackdrop>("OmarchyUI", 1, 0, "FractalBackdrop");
+    qmlRegisterType<WavingFlag>("OmarchyUI", 1, 0, "WavingFlag");
 
     Translator translator;
     app.installTranslator(&translator);

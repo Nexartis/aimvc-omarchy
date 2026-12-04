@@ -38,6 +38,7 @@
 #include "platform/fs_util.h"
 #include "platform/device_identity.h"
 #include "platform/fractal_backdrop.h"
+#include "platform/waving_flag.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
@@ -207,6 +208,7 @@ private slots:
     void initTestCase() {
         QQuickStyle::setStyle("Basic");
         qmlRegisterType<FractalBackdrop>("OmarchyUI", 1, 0, "FractalBackdrop");
+        qmlRegisterType<WavingFlag>("OmarchyUI", 1, 0, "WavingFlag");
     }
 
     void originResolutionAndSessionParsing() {
@@ -1697,7 +1699,36 @@ private slots:
         QVERIFY(sm.brandMarkUrl().isLocalFile());
         QCOMPARE(sm.backdropWidth(), 1376);
         QCOMPARE(sm.backdropHeight(), 768);
+        QVERIFY(sm.flagEnabled());
+        QVERIFY(sm.flagArtUrl().isLocalFile());
         QCOMPARE(sm.resolveIconUrl("sparkles").toString(), QString("qrc:/icons/sparkles.svg"));
+
+        // Verify WavingFlag renders crisp waving frames that animate smoothly over phase.
+        {
+            WavingFlag wf;
+            wf.setSource(sm.flagArtUrl());
+            const QImage f0 = wf.renderPreviewImage(240, 144, 0.0);
+            const QImage f1 = wf.renderPreviewImage(240, 144, 1.5);
+            QCOMPARE(f0.size(), QSize(240, 144));
+            QVERIFY(f0 != f1);
+            // Verify center of flag has opaque art while wave padding edge has transparent pixels.
+            QVERIFY(qAlpha(f0.pixel(120, 72)) > 200);
+            QVERIFY(qAlpha(f0.pixel(239, 0)) == 0);
+        }
+
+        // Verify FractalBackdrop skyOverlayMode keeps lower horizon transparent while animating night sky.
+        {
+            FractalBackdrop skyFb;
+            skyFb.setSkyOverlayMode(true);
+            skyFb.setIntensity(0.8);
+            const QImage sky = skyFb.renderPreviewImage(160, 96, 0.4);
+            QCOMPARE(sky.size(), QSize(160, 96));
+            QCOMPARE(qAlpha(sky.pixel(80, 95)), 0);
+        }
+
+        // Verify cycleNextSkin rotates aimvc-lunar -> solunaria -> aimvc-lunar.
+        QCOMPARE(sm.cycleNextSkin(), QString("solunaria"));
+        QCOMPARE(sm.cycleNextSkin(), QString("aimvc-lunar"));
 
         // 2. Switching to `solunaria` loads custom hammered-gold palette, sacred-geometry icon overrides, and preroll dir.
         const int revBefore = sm.iconRevision();

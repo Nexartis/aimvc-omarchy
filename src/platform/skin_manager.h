@@ -53,6 +53,15 @@ struct SkinDescriptor {
     double fractalZoom = 1.0;
     double fractalIntensity = 0.90;
 
+    bool flagEnabled = false;
+    QUrl flagArtUrl;
+    double flagX = 0.1322;
+    double flagY = 0.088;
+    double flagWidth = 0.222;
+    double flagHeight = 0.256;
+    double flagAmplitude = 0.044;
+    double flagSpeed = 0.90;
+
     QString iconsDir;
     QString prerollDir;
 
@@ -105,6 +114,15 @@ class SkinManager : public QObject {
     Q_PROPERTY(double fractalZoom READ fractalZoom NOTIFY activeSkinChanged)
     Q_PROPERTY(double fractalIntensity READ fractalIntensity NOTIFY activeSkinChanged)
 
+    Q_PROPERTY(bool flagEnabled READ flagEnabled NOTIFY activeSkinChanged)
+    Q_PROPERTY(QUrl flagArtUrl READ flagArtUrl NOTIFY activeSkinChanged)
+    Q_PROPERTY(double flagX READ flagX NOTIFY activeSkinChanged)
+    Q_PROPERTY(double flagY READ flagY NOTIFY activeSkinChanged)
+    Q_PROPERTY(double flagWidth READ flagWidth NOTIFY activeSkinChanged)
+    Q_PROPERTY(double flagHeight READ flagHeight NOTIFY activeSkinChanged)
+    Q_PROPERTY(double flagAmplitude READ flagAmplitude NOTIFY activeSkinChanged)
+    Q_PROPERTY(double flagSpeed READ flagSpeed NOTIFY activeSkinChanged)
+
     // Monotonic counter incremented on skin change so QML icon bindings re-evaluate cleanly.
     Q_PROPERTY(int iconRevision READ iconRevision NOTIFY activeSkinChanged)
 
@@ -114,6 +132,7 @@ public:
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE bool setActiveSkinId(const QString &skinId);
+    Q_INVOKABLE QString cycleNextSkin();
     Q_INVOKABLE QUrl resolveIconUrl(const QString &iconName) const;
 
     QString activeSkinId() const { return m_active.id; }
@@ -157,6 +176,14 @@ public:
     double fractalCenterY() const { return m_active.fractalCenterY; }
     double fractalZoom() const { return m_active.fractalZoom; }
     double fractalIntensity() const { return m_active.fractalIntensity; }
+    bool flagEnabled() const { return m_active.flagEnabled; }
+    QUrl flagArtUrl() const { return m_active.flagArtUrl; }
+    double flagX() const { return m_active.flagX; }
+    double flagY() const { return m_active.flagY; }
+    double flagWidth() const { return m_active.flagWidth; }
+    double flagHeight() const { return m_active.flagHeight; }
+    double flagAmplitude() const { return m_active.flagAmplitude; }
+    double flagSpeed() const { return m_active.flagSpeed; }
     int iconRevision() const { return m_iconRevision; }
 
     static QString defaultUserSkinsDir();

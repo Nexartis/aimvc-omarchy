@@ -48,7 +48,17 @@
       "centerX": -0.7436438870371587,
       "centerY": 0.1318259042053120,
       "zoom": 1.0,
-      "intensity": 0.72
+      "intensity": 0.76
+    },
+    "flag": {
+      "enabled": true,
+      "art": "flag-art.svg",
+      "x": 0.1322,
+      "y": 0.082,
+      "width": 0.224,
+      "height": 0.264,
+      "amplitude": 0.044,
+      "speed": 0.90
     }
   }
 }

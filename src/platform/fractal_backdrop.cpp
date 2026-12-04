@@ -103,7 +103,7 @@ void computeFields(int w, int h, double centerX, double centerY, double zoomFact
 void shadeFrame(QImage &img, int w, int h, const std::vector<float> &nuField,
                 const std::vector<float> &swirlField, const std::vector<float> &angleField,
                 const std::vector<float> &vignette, const QColor &baseColor, const QColor &accentColor,
-                const QColor &secondaryColor, bool lightMode, double phase, double intensity) {
+                const QColor &secondaryColor, bool lightMode, bool skyOverlayMode, double phase, double intensity) {
     if (img.width() != w || img.height() != h || img.format() != QImage::Format_ARGB32_Premultiplied)
         img = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
 
@@ -130,6 +130,8 @@ void shadeFrame(QImage &img, int w, int h, const std::vector<float> &nuField,
     for (int y = 0; y < h; ++y) {
         auto *scan = reinterpret_cast<QRgb *>(img.scanLine(y));
         const int rowOffset = y * w;
+        const float yn = static_cast<float>(y) / static_cast<float>(std::max(1, h - 1));
+        const float skyFadeY = clamp01((0.76f - yn) / 0.42f);
         for (int x = 0; x < w; ++x) {
             const size_t idx = static_cast<size_t>(rowOffset + x);
             const float vig = vignette[idx];
@@ -142,6 +144,36 @@ void shadeFrame(QImage &img, int w, int h, const std::vector<float> &nuField,
             const float waveB = 0.5f + 0.5f * std::cos(sw * 4.8f - ph * 0.55f);
             const float ribbon = clamp01((0.55f * sw + 0.45f * waveA) * vig);
             const float cyanHint = clamp01(waveB * waveA * vig) * (lightMode ? 0.12f : 0.22f);
+
+            if (skyOverlayMode) {
+                const float xn = static_cast<float>(x) / static_cast<float>(std::max(1, w - 1));
+                const float watcherKeepout = 1.0f - 0.62f * clamp01((xn - 0.66f) / 0.18f);
+                const float skyMask = skyFadeY * skyFadeY * watcherKeepout * inten;
+
+                float aura = ribbon * waveB * 0.26f;
+                float laceGlow = 0.0f;
+                float colorMix = clamp01(0.35f + 0.65f * waveB);
+                if (nu >= 0.0f) {
+                    const float norm = clamp01(nu / 72.0f);
+                    // Silky low-alias cosmic nebula contours (never blocky pixel dots).
+                    const float filamentWave = 0.5f + 0.5f * std::sin(nu * 0.24f - ph * 0.85f + sw * 1.8f);
+                    const float lace = filamentWave * filamentWave;
+                    const float boundaryBoost = std::pow(norm, 0.85f) * (1.0f - 0.35f * norm);
+                    laceGlow = clamp01(lace * (0.20f + 0.80f * boundaryBoost) * vig) * 0.34f;
+                    colorMix = clamp01(boundaryBoost * 0.58f + 0.32f * waveA);
+                }
+
+                const float alpha = clamp01((aura + laceGlow) * skyMask * (lightMode ? 0.24f : 0.44f));
+                const float cR = lerp(accR, secR * 0.88f + 0.12f, colorMix);
+                const float cG = lerp(accG, secG * 0.88f + 0.12f, colorMix);
+                const float cB = lerp(accB, secB * 0.94f + 0.06f, colorMix);
+
+                scan[x] = qRgba(static_cast<int>(clamp01(cR * alpha) * 255.0f + 0.5f),
+                                static_cast<int>(clamp01(cG * alpha) * 255.0f + 0.5f),
+                                static_cast<int>(clamp01(cB * alpha) * 255.0f + 0.5f),
+                                static_cast<int>(alpha * 255.0f + 0.5f));
+                continue;
+            }
 
             float r = lerp(baseR, midR, ribbon * 0.85f * inten);
             float g = lerp(baseG, midG, ribbon * 0.85f * inten);
@@ -294,6 +326,15 @@ void FractalBackdrop::setZoomFactor(double val) {
     update();
 }
 
+void FractalBackdrop::setSkyOverlayMode(bool on) {
+    if (m_skyOverlayMode == on)
+        return;
+    m_skyOverlayMode = on;
+    m_dirtyFrame = true;
+    emit appearanceChanged();
+    update();
+}
+
 void FractalBackdrop::updateTimerState() {
     if (m_running && isVisible()) {
         if (!m_tickTimer.isActive())
@@ -323,14 +364,14 @@ void FractalBackdrop::ensureFieldUpToDate(int targetW, int targetH) {
 void FractalBackdrop::rebuildFrameImage() {
     const double w = std::max(1.0, width());
     const double h = std::max(1.0, height());
-    constexpr double kMaxAxis = 420.0;
+    const double kMaxAxis = m_skyOverlayMode ? 640.0 : 420.0;
     const double scale = kMaxAxis / std::max(w, h);
     const int targetW = std::max(96, static_cast<int>(std::round(w * scale)));
     const int targetH = std::max(96, static_cast<int>(std::round(h * scale)));
 
     ensureFieldUpToDate(targetW, targetH);
     shadeFrame(m_frame, m_fieldW, m_fieldH, m_nuField, m_swirlField, m_angleField, m_vignette,
-               m_baseColor, m_accentColor, m_secondaryColor, m_lightMode, m_phase, m_intensity);
+               m_baseColor, m_accentColor, m_secondaryColor, m_lightMode, m_skyOverlayMode, m_phase, m_intensity);
     m_dirtyFrame = false;
 }
 
@@ -341,7 +382,7 @@ QImage FractalBackdrop::renderPreviewImage(int w, int h, double phase) const {
     computeFields(cw, ch, m_centerX, m_centerY, m_zoomFactor, nu, sw, ang, vig);
     QImage out;
     shadeFrame(out, cw, ch, nu, sw, ang, vig, m_baseColor, m_accentColor, m_secondaryColor,
-               m_lightMode, phase, m_intensity);
+               m_lightMode, m_skyOverlayMode, phase, m_intensity);
     return out;
 }
 

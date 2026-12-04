@@ -11,12 +11,13 @@
   <launchable type="desktop-id">aimvc.desktop</launchable>
   <description>
     <p>
-      AI Music Video Channel (OmarchyTV Edition) is a native C++17 and Qt 6 Wayland cinema player built for Omarchy Linux.
+      AI Music Video Channel (aimvc-omarchy) is a native C++17 and Qt 6 Wayland cinema player built for Omarchy Linux.
     </p>
     <ul>
-      <li>24/7 live AI Music Video Channel HLS broadcast with live now-playing schedule guide</li>
+      <li>24/7 live AI Music Video Channel HLS broadcast with real-time schedule guide and instant local Bezz pre-roll bumpers</li>
+      <li>Declarative visual skin engine shipping AIMVC Lunar (live waving lunar flag &amp; living Mandelbrot night sky) and Solunaria (Anunnaki Archive), plus user drop-in skins</li>
       <li>Bezz personal VoD curator across YouTube, PeerTube, Internet Archive, NASA 4K, media.ccc.de, iptv-org, and local media</li>
-      <li>Multi-protocol LAN casting for Chromecast, DLNA/UPnP Smart TVs, AirPlay, Kodi, secondary HDMI displays, and any browser via QR code</li>
+      <li>Desktop-anchored Minimize UI on Hyprland plus multi-protocol LAN casting (Chromecast, DLNA, AirPlay, Kodi, HDMI, QR Web Receiver)</li>
       <li>Zero-key Omarchy OS Agent Co-Drive integration with Take-the-Wheel safety</li>
     </ul>
   </description>
@@ -34,7 +35,7 @@
   <releases>
     <release version="0.4.0" date="2026-12-04">
       <description>
-        <p>Sentinel one-time email enrollment, multi-protocol LAN casting with native QR receiver, 1080p HLS smart playlists, and full MPRIS2/PipeWire integration.</p>
+        <p>Declarative skin engine (AIMVC Lunar with live waving flag &amp; living Mandelbrot night sky + Solunaria), Teenage Engineering 47-icon broadcast vector system, Bezz local pre-roll bumpers, Hyprland desktop-anchored Minimize UI, Sentinel Ed25519 enrollment, multi-protocol LAN casting, and full MPRIS2/PipeWire integration.</p>
       </description>
     </release>
   </releases>

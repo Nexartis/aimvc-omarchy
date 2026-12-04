@@ -27,6 +27,8 @@ add_library(omarchy_platform STATIC
   src/platform/theme.cpp
   src/platform/fractal_backdrop.h
   src/platform/fractal_backdrop.cpp
+  src/platform/waving_flag.h
+  src/platform/waving_flag.cpp
   src/platform/translator.h
   src/platform/translator.cpp
   src/platform/mpris_service.h

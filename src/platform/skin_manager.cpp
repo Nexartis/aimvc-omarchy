@@ -252,6 +252,18 @@ bool SkinManager::loadSkinManifest(const QString &skinDir, bool markCustom, Skin
             d.fractalZoom = qBound(0.2, fr.value(QStringLiteral("zoom")).toDouble(d.fractalZoom), 20.0);
             d.fractalIntensity = qBound(0.0, fr.value(QStringLiteral("intensity")).toDouble(d.fractalIntensity), 1.0);
         }
+
+        const QJsonObject fl = stage.value(QStringLiteral("flag")).toObject();
+        if (!fl.isEmpty()) {
+            d.flagArtUrl = resolveSafeAssetUrl(dir, fl.value(QStringLiteral("art")).toString(), {});
+            d.flagEnabled = fl.value(QStringLiteral("enabled")).toBool(!d.flagArtUrl.isEmpty()) && !d.flagArtUrl.isEmpty();
+            d.flagX = qBound(0.0, fl.value(QStringLiteral("x")).toDouble(d.flagX), 0.95);
+            d.flagY = qBound(0.0, fl.value(QStringLiteral("y")).toDouble(d.flagY), 0.95);
+            d.flagWidth = qBound(0.04, fl.value(QStringLiteral("width")).toDouble(d.flagWidth), 0.60);
+            d.flagHeight = qBound(0.04, fl.value(QStringLiteral("height")).toDouble(d.flagHeight), 0.60);
+            d.flagAmplitude = qBound(0.0, fl.value(QStringLiteral("amplitude")).toDouble(d.flagAmplitude), 0.14);
+            d.flagSpeed = qBound(0.05, fl.value(QStringLiteral("speed")).toDouble(d.flagSpeed), 3.0);
+        }
     }
 
     const QString iconsSub = dir.filePath(QStringLiteral("icons"));
@@ -277,6 +289,20 @@ bool SkinManager::setActiveSkinId(const QString &skinId) {
         }
     }
     return false;
+}
+
+QString SkinManager::cycleNextSkin() {
+    if (m_skins.isEmpty())
+        return m_active.id;
+    int idx = 0;
+    for (int i = 0; i < m_skins.size(); ++i) {
+        if (m_skins.at(i).id == m_active.id) {
+            idx = (i + 1) % m_skins.size();
+            break;
+        }
+    }
+    setActiveSkinId(m_skins.at(idx).id);
+    return m_active.id;
 }
 
 QVariantList SkinManager::availableSkins() const {

@@ -12,13 +12,17 @@ sudo pacman -S --needed base-devel cmake openssl qt6-base qt6-declarative \
 ## Development Loop
 
 ```bash
-# Build & run the full offscreen QtTest suite (unit + QML + i18n + Ed25519 + MCP + ACP security)
+# Build & run the full offscreen QtTest suite (unit + QML + i18n + Ed25519 + MCP + ACP + skins)
 ./bin/test -V
 
+# Live 8-surface OAEI E2E QA harness (requires running aimvc instance)
+./bin/qa-oaei
+
 # Static QML lint (must stay clean of layout/property/shadowing warnings)
-/usr/lib/qt6/bin/qmllint -I src --unqualified disable src/views/*.qml \
-  src/OmarchyUI/ModalSheet.qml src/OmarchyUI/ToastOverlay.qml \
-  src/OmarchyUI/ActionButton.qml src/OmarchyUI/IconButton.qml src/OmarchyUI/PillBadge.qml
+/usr/lib/qt6/bin/qmllint -I src --unqualified disable src/Main.qml src/OmarchyUI/*.qml src/views/*.qml
+
+# Validate AppStream metadata
+appstreamcli validate --no-net share/aimvc.metainfo.xml
 
 # Visual offscreen verification across tile sizes, dark, light, Danish, and RTL Arabic
 omarchy agent look app --size 1280x760 -- ./build/aimvc
@@ -44,7 +48,8 @@ cmake --install build --prefix ~/.local
 ## Pull Request Checklist
 
 - [ ] `./bin/test -V` passes 100% with 0 compiler and 0 QML warnings
-- [ ] `qmllint` reports 0 warnings
+- [ ] `./bin/qa-oaei` passes all 8 live surfaces (16/16 checks)
+- [ ] `qmllint` and `appstreamcli validate --no-net share/aimvc.metainfo.xml` report 0 warnings
 - [ ] Visual changes verified with `omarchy agent look app` (quarter-tile + desktop + `catppuccin-latte` light + RTL)
 - [ ] New strings added to `src/i18n/en.json` and `src/i18n/da.json`
 - [ ] Security-sensitive changes include unit tests in `tests/aimvc_tests.cpp`

@@ -47,9 +47,14 @@ jobs:
           su tester -c './build/aimvc --help >/dev/null'
           DESTDIR=/tmp/aimvc-stage cmake --install build --prefix /usr
           test -x /tmp/aimvc-stage/usr/bin/aimvc
+          test -L /tmp/aimvc-stage/usr/bin/aimvc-omarchy
           test -f /tmp/aimvc-stage/usr/share/applications/aimvc.desktop
+          test -f /tmp/aimvc-stage/usr/share/metainfo/aimvc.metainfo.xml
           test -f /tmp/aimvc-stage/usr/share/licenses/aimvc/LICENSE
           test -f /tmp/aimvc-stage/usr/share/licenses/aimvc/THIRD_PARTY_LICENSES.md
+          test -f /tmp/aimvc-stage/usr/share/aimvc/preroll/preroll-catalog.json
+          test -f /tmp/aimvc-stage/usr/share/aimvc/skins/aimvc-lunar/skin.json
+          test -f /tmp/aimvc-stage/usr/share/aimvc/skins/solunaria/skin.json
 
       - name: Static QML lint check
         run: |

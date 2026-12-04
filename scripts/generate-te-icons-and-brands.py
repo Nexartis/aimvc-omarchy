@@ -497,6 +497,110 @@ def make_lunar_brand_mark() -> str:
 """
 
 
+def make_lunar_flag_art() -> str:
+    """560x340 matte-obsidian lunar flag featuring the Orbital Play Prism + AI MUSIC VIDEO logo."""
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 340" width="560" height="340">
+  <defs>
+    <linearGradient id="clothBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f1422"/>
+      <stop offset="50%" stop-color="#0a0d17"/>
+      <stop offset="100%" stop-color="#06080f"/>
+    </linearGradient>
+    <linearGradient id="flagOrb" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#f4f6fb"/>
+    </linearGradient>
+    <radialGradient id="emblemHalo" cx="50%" cy="42%" r="44%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ruleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.15"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0.15"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Deep matte obsidian woven lunar banner cloth -->
+  <rect x="0" y="0" width="560" height="340" rx="4" fill="url(#clothBg)"/>
+  <rect x="2" y="2" width="556" height="336" rx="3" fill="none" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="2"/>
+  <rect x="14" y="14" width="532" height="312" rx="2" fill="none" stroke="#818cf8" stroke-opacity="0.10" stroke-width="1"/>
+
+  <!-- Left hoist sleeve reinforcement + metallic grommets -->
+  <rect x="0" y="0" width="18" height="340" fill="#171d2e" fill-opacity="0.88"/>
+  <line x1="18" y1="0" x2="18" y2="340" stroke="#94a3b8" stroke-opacity="0.22" stroke-width="1.5"/>
+  <circle cx="9" cy="30" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.72" stroke-width="1.6"/>
+  <circle cx="9" cy="170" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.65" stroke-width="1.6"/>
+  <circle cx="9" cy="310" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.72" stroke-width="1.6"/>
+
+  <!-- Subtle radiant bloom behind the Orbital Play Prism -->
+  <ellipse cx="290" cy="128" rx="185" ry="120" fill="url(#emblemHalo)"/>
+
+  <!-- Signature Orbital Play Prism centered above typography -->
+  <g transform="translate(290 124)">
+    <circle cx="0" cy="0" r="70" fill="none" stroke="#818cf8" stroke-opacity="0.26" stroke-width="1.6"/>
+    <circle cx="0" cy="0" r="54" fill="none" stroke="#38bdf8" stroke-opacity="0.16" stroke-width="1.2" stroke-dasharray="4 7"/>
+    <g transform="rotate(-29)">
+      <ellipse cx="0" cy="0" rx="84" ry="26" fill="none" stroke="url(#flagOrb)" stroke-width="4.2"/>
+      <circle cx="84" cy="0" r="5" fill="#38bdf8"/>
+      <circle cx="-84" cy="0" r="3" fill="#818cf8"/>
+    </g>
+    <path d="M -24 -42 L 42 0 L -24 42 Z" fill="#818cf8" fill-opacity="0.18" stroke="#f8fafc" stroke-width="8.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+
+  <!-- Hairline broadcast telemetry divider -->
+  <rect x="86" y="220" width="408" height="2" rx="1" fill="url(#ruleGrad)"/>
+
+  <!-- Bold pure-vector geometric "AI MUSIC VIDEO" logo lettering (crisp at every scale!) -->
+  <g fill="none" stroke="#f8fafc" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(88 242)">
+    <!-- A -->
+    <path d="M 0 32 L 12 0 L 24 32"/>
+    <line x1="4.4" y1="21.5" x2="19.6" y2="21.5"/>
+    <!-- I -->
+    <line x1="36" y1="0" x2="36" y2="32"/>
+
+    <!-- Cyan separator dot -->
+    <circle cx="53" cy="16" r="3.4" fill="#38bdf8" stroke="none"/>
+
+    <!-- M -->
+    <path d="M 70 32 V 0 L 84 20 L 98 0 V 32"/>
+    <!-- U -->
+    <path d="M 112 0 V 21 A 10.5 10.5 0 0 0 133 21 V 0"/>
+    <!-- S -->
+    <path d="M 167 5.5 C 165 1.8 161 0 156 0 C 150.5 0 146.5 3.2 146.5 7.6 C 146.5 12.2 150.5 14 157 15.6 C 163.5 17.2 168 19.2 168 24.4 C 168 29.2 163.6 32 156.8 32 C 151.2 32 147.2 29.8 145.5 26"/>
+    <!-- I -->
+    <line x1="181" y1="0" x2="181" y2="32"/>
+    <!-- C -->
+    <path d="M 215 6 A 15.5 15.5 0 1 0 215 26"/>
+
+    <!-- Indigo separator dot -->
+    <circle cx="231" cy="16" r="3.4" fill="#818cf8" stroke="none"/>
+
+    <!-- V -->
+    <path d="M 248 0 L 260 32 L 272 0"/>
+    <!-- I -->
+    <line x1="284" y1="0" x2="284" y2="32"/>
+    <!-- D -->
+    <path d="M 298 0 H 309 A 16 16 0 0 1 309 32 H 298 Z"/>
+    <!-- E -->
+    <path d="M 354 0 H 337 V 32 H 354"/>
+    <line x1="337" y1="16" x2="351" y2="16"/>
+    <!-- O -->
+    <circle cx="382" cy="16" r="15.5"/>
+  </g>
+
+  <!-- Subtle Teenage Engineering corner tally dot & broadcast footer ticks -->
+  <circle cx="526" cy="32" r="4.5" fill="#38bdf8"/>
+  <circle cx="526" cy="32" r="9" fill="#38bdf8" fill-opacity="0.18"/>
+  <line x1="240" y1="302" x2="340" y2="302" stroke="#94a3b8" stroke-opacity="0.30" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="228" cy="302" r="2.2" fill="#818cf8" fill-opacity="0.7"/>
+  <circle cx="352" cy="302" r="2.2" fill="#38bdf8" fill-opacity="0.7"/>
+</svg>
+"""
+
+
 def make_solunaria_emblem() -> str:
     """48x48 hammered-gold eight-pointed Star of Inanna (Dingir) astrolabe crest."""
     pts = star8_points(24, 24, 14.5, 4.6)
@@ -589,6 +693,7 @@ def main() -> None:
     (LUNAR_DIR / "emblem.svg").write_text(make_lunar_emblem(), encoding="utf-8")
     lunar_mark = make_lunar_brand_mark()
     (LUNAR_DIR / "brand-mark.svg").write_text(lunar_mark, encoding="utf-8")
+    (LUNAR_DIR / "flag-art.svg").write_text(make_lunar_flag_art(), encoding="utf-8")
     (BRAND_DIR / "aimvc-horizontal.svg").write_text(lunar_mark, encoding="utf-8")
 
     # 4. Solunaria brand assets.

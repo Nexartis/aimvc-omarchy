@@ -10,3 +10,4 @@ SearchField 1.0 SearchField.qml
 ToggleRow 1.0 ToggleRow.qml
 ModalSheet 1.0 ModalSheet.qml
 ToastOverlay 1.0 ToastOverlay.qml
+AnimatedEq 1.0 AnimatedEq.qml

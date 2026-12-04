@@ -684,7 +684,7 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 3. Minimal touch & mouse friendly top-right floating glass action pill on Home canvas.
+    // 3. Minimal global utility pill on Home canvas (zero duplication with Home action dock).
     GlassPanel {
         visible: stage.showHomeScene && !win.drawerOpen && !win.bezzOpen
         anchors.top: parent.top
@@ -702,16 +702,6 @@ Basic.ApplicationWindow {
             spacing: 4
 
             IconButton {
-                objectName: "homeTopMinimizeUiBtn"
-                visible: backend.playbackRequested
-                iconName: "minimize"
-                iconSize: 16
-                buttonSize: 38
-                circular: true
-                tooltip: qsTr("Minimize UI to floating player (X)")
-                onClicked: win.toggleCompactShell()
-            }
-            IconButton {
                 iconName: "search"
                 iconSize: 16
                 buttonSize: 38
@@ -720,22 +710,16 @@ Basic.ApplicationWindow {
                 onClicked: commandPalette.open()
             }
             IconButton {
-                iconName: "bot"
+                visible: skin.skinCount > 1
+                iconName: "layers"
                 iconSize: 16
                 buttonSize: 38
                 circular: true
-                active: win.bezzOpen
-                tooltip: qsTr("Ask Bezz curator (J)")
-                onClicked: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt() }
-            }
-            IconButton {
-                iconName: "cast"
-                iconSize: 16
-                buttonSize: 38
-                circular: true
-                active: castManager.casting
-                tooltip: qsTr("Cast to TV or screen (C)")
-                onClicked: castSheet.open()
+                tooltip: qsTr("Switch visual skin")
+                onClicked: {
+                    skin.cycleNextSkin()
+                    backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
+                }
             }
             IconButton {
                 iconName: "settings"
