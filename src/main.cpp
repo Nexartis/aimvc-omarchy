@@ -35,7 +35,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("omarchytv");
-    app.setApplicationVersion("0.2.0");
+    app.setApplicationVersion("0.3.0");
     app.setDesktopFileName("omarchytv");
     app.setWindowIcon(QIcon::fromTheme("omarchytv", QIcon(":/omarchytv.svg")));
 
@@ -50,16 +50,23 @@ int main(int argc, char *argv[]) {
                                  QStringLiteral("Run stdio <-> loopback HTTP MCP bridge for Omarchy OS agents."));
     parser.addOption(channelOpt);
     parser.addOption(bridgeOpt);
+    parser.addPositionalArgument(QStringLiteral("uri"),
+                                 QStringLiteral("Optional omarchytv://playlist link or local .m3u8 / .omarchytv.json file."));
     parser.process(app);
 
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
     const bool allowMulti = lookMode || !qEnvironmentVariable("OMARCHYTV_ALLOW_MULTI").isEmpty();
     const QString initialChannel = parser.value(channelOpt).trimmed();
+    const QStringList posArgs = parser.positionalArguments();
+    const QString initialImport = posArgs.isEmpty() ? QString() : posArgs.first().trimmed();
 
     SingleInstance singleInstance;
     if (!allowMulti) {
-        const QString cmd = initialChannel.isEmpty() ? QStringLiteral("activate")
-                                                     : QStringLiteral("tune:") + initialChannel;
+        QString cmd = QStringLiteral("activate");
+        if (!initialImport.isEmpty())
+            cmd = QStringLiteral("import:") + initialImport;
+        else if (!initialChannel.isEmpty())
+            cmd = QStringLiteral("tune:") + initialChannel;
         if (singleInstance.tryNotifyExisting(cmd))
             return 0;
         singleInstance.listen();
@@ -127,7 +134,9 @@ int main(int argc, char *argv[]) {
         });
     }
 
-    if (!initialChannel.isEmpty())
+    if (!initialImport.isEmpty())
+        backend.handleIpcCommand(QStringLiteral("import:") + initialImport);
+    else if (!initialChannel.isEmpty())
         backend.handleIpcCommand(QStringLiteral("tune:") + initialChannel);
 
     syncPlatform();

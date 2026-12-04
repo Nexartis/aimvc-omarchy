@@ -15,24 +15,29 @@
 
 struct MediaItem {
     QString id;
-    QString connector; // "youtube", "archive", "iptv", "partner", "local"
+    QString connector; // "youtube", "peertube", "archive", "nasa", "ccc", "iptv_org", "iptv", "partner", "local"
     QString title;
     QString creator;
     int durationSec = 0;
     QString thumbnailUrl;
     QString sourceUri;
     QString playableUrl;
+    QString channelRef; // Optional creator/channel handle or ID for recursive expansion
     bool live = false;
 
     QJsonObject toJson() const;
     static MediaItem fromJson(const QJsonObject &obj);
     QVariantMap toVariantMap() const;
+    QString canonicalKey() const;
 };
 
 struct SmartChannel {
     QString id;
     QString title;
     QString subtitle;
+    QString folder;
+    QStringList tags;
+    QString playMode = QStringLiteral("sequential"); // "sequential", "shuffle", "loop"
     QString query;
     QStringList connectors;
     QList<MediaItem> items;
@@ -42,13 +47,17 @@ struct SmartChannel {
     QJsonObject toJson() const;
     static SmartChannel fromJson(const QJsonObject &obj);
     QVariantMap toVariantMap() const;
+    int totalDurationSec() const;
 };
 
 // Parallel open & configurable content connector manager:
-// - YouTube via pre-installed `yt-dlp` (zero API key, JIT stream resolution)
-// - Internet Archive (`archive.org`) open cinema & public domain JSON API
-// - Local media folder scanner (`~/Videos` or operator-configured path)
-// - Stream health probe (`HEAD`) for IPTV/M3U verification
+// - YouTube (`yt-dlp` flat search + Atom RSS + JIT stream resolution)
+// - PeerTube / SepiaSearch (keyless federated search + direct HLS master.m3u8)
+// - Internet Archive (`archive.org` JSON API + MP4 metadata resolver)
+// - NASA Image & Video Library (`images-api.nasa.gov` -> 1080p/4K MP4)
+// - media.ccc.de (`api.media.ccc.de` -> open tech/Linux conference talks)
+// - iptv-org (`iptv-org.github.io/api` cached local index of legal Free-to-Air HLS TV)
+// - Local Media Library (`~/Videos` or configured directory)
 class ConnectorManager : public QObject {
     Q_OBJECT
 public:
@@ -59,13 +68,21 @@ public:
     explicit ConnectorManager(QObject *parent = nullptr);
 
     bool youtubeEnabled() const { return m_youtubeEnabled; }
+    bool peertubeEnabled() const { return m_peertubeEnabled; }
     bool archiveEnabled() const { return m_archiveEnabled; }
+    bool nasaEnabled() const { return m_nasaEnabled; }
+    bool cccEnabled() const { return m_cccEnabled; }
+    bool iptvOrgEnabled() const { return m_iptvOrgEnabled; }
     bool localMediaEnabled() const { return m_localMediaEnabled; }
     QString localMediaDir() const { return m_localMediaDir; }
     int maxResolution() const { return m_maxResolution; }
 
     void setYoutubeEnabled(bool on) { m_youtubeEnabled = on; }
+    void setPeertubeEnabled(bool on) { m_peertubeEnabled = on; }
     void setArchiveEnabled(bool on) { m_archiveEnabled = on; }
+    void setNasaEnabled(bool on) { m_nasaEnabled = on; }
+    void setCccEnabled(bool on) { m_cccEnabled = on; }
+    void setIptvOrgEnabled(bool on) { m_iptvOrgEnabled = on; }
     void setLocalMediaEnabled(bool on) { m_localMediaEnabled = on; }
     void setLocalMediaDir(const QString &dir) { m_localMediaDir = dir; }
     void setMaxResolution(int height) { m_maxResolution = qBound(360, height, 2160); }
@@ -73,14 +90,26 @@ public:
     QVariantMap statusMap() const;
 
     void searchAsync(const QString &query, const QStringList &connectors, int limitPerSource, SearchCallback cb);
+    void expandFromSeedsAsync(const QList<MediaItem> &seeds, const QString &fallbackQuery, int targetNewItems,
+                              SearchCallback cb);
     void resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb);
     void probeStreamAsync(const QString &url, ProbeCallback cb);
 
-    // Pure parsers exposed for deterministic unit tests.
+    // Pure deterministic parsers exposed for offline unit testing.
     static QList<MediaItem> parseYtDlpFlatJsonLines(const QByteArray &ndjson);
+    static QList<MediaItem> parseYoutubeAtomFeed(const QByteArray &xmlBytes);
+    static QList<MediaItem> parseSepiaSearchJson(const QByteArray &jsonBytes);
+    static QString pickPeerTubeStreamUrl(const QByteArray &videoJsonBytes);
     static QList<MediaItem> parseArchiveSearchJson(const QByteArray &jsonBytes);
     static QString pickArchiveMp4FromMetadata(const QString &identifier, const QByteArray &jsonBytes);
+    static QList<MediaItem> parseNasaSearchJson(const QByteArray &jsonBytes);
+    static QString pickNasaMp4FromCollection(const QByteArray &collectionJsonBytes);
+    static QList<MediaItem> parseCccSearchJson(const QByteArray &jsonBytes);
+    static QList<MediaItem> searchIptvOrgJson(const QByteArray &channelsJson, const QByteArray &streamsJson,
+                                              const QString &query, int limit = 8);
     static QList<MediaItem> scanLocalFolder(const QString &dirPath, const QString &query, int limit = 12);
+    static QList<MediaItem> deduplicateAndInterleave(const QList<QList<MediaItem>> &buckets,
+                                                     const QSet<QString> &excludeKeys = {});
 
 private:
     struct CachedUrl {
@@ -88,10 +117,20 @@ private:
         qint64 expiresAtMs = 0;
     };
 
+    void searchIptvOrgAsync(const QString &query, int limit, std::function<void(const QList<MediaItem> &)> cb);
+
     QNetworkAccessManager m_network;
     QHash<QString, CachedUrl> m_urlCache;
+    QByteArray m_iptvChannelsCache;
+    QByteArray m_iptvStreamsCache;
+    qint64 m_iptvCacheLoadedAtMs = 0;
+
     bool m_youtubeEnabled = true;
+    bool m_peertubeEnabled = true;
     bool m_archiveEnabled = true;
+    bool m_nasaEnabled = true;
+    bool m_cccEnabled = true;
+    bool m_iptvOrgEnabled = true;
     bool m_localMediaEnabled = false;
     QString m_localMediaDir;
     int m_maxResolution = 1080;

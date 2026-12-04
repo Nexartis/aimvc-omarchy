@@ -26,7 +26,10 @@ Basic.ApplicationWindow {
     property int savedWidth: 1180
     property int savedHeight: 700
 
-    readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened || commandPalette.opened || bezzConsentSheet.opened
+    readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened
+                                      || commandPalette.opened || bezzConsentSheet.opened
+                                      || playlistEditorSheet.opened || sharePlaylistSheet.opened
+                                      || importPlaylistSheet.opened
     readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused
     readonly property bool shouldShowHud: {
         if (modalOpen)
@@ -144,11 +147,28 @@ Basic.ApplicationWindow {
                          ? Qt.BlankCursor : Qt.ArrowCursor
     }
 
+    // Open Safe Import Preview whenever an omarchytv:// link or dropped file is parsed.
+    Connections {
+        target: backend
+        function onImportPreviewReady() {
+            importPlaylistSheet.open()
+        }
+    }
+
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
     Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
     Shortcut { sequence: "Ctrl+J"; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
     Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: bezzConsentSheet.open() }
     Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut {
+        sequence: "E"
+        enabled: !win.typing && backend.currentIsSmart
+        onActivated: {
+            if (backend.openPlaylistEditor(backend.currentChannelId))
+                playlistEditorSheet.open()
+        }
+    }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.drawerOpen = true; drawer.focusSearch() } }
     Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
@@ -182,7 +202,13 @@ Basic.ApplicationWindow {
         sequence: "Escape"
         enabled: true
         onActivated: {
-            if (commandPalette.opened)
+            if (importPlaylistSheet.opened)
+                importPlaylistSheet.close()
+            else if (sharePlaylistSheet.opened)
+                sharePlaylistSheet.close()
+            else if (playlistEditorSheet.opened)
+                playlistEditorSheet.close()
+            else if (commandPalette.opened)
                 commandPalette.close()
             else if (bezzConsentSheet.opened)
                 bezzConsentSheet.close()
@@ -329,6 +355,13 @@ Basic.ApplicationWindow {
             win.drawerOpen = false
             win.pokeHud()
         }
+        onEditPlaylistRequested: function(channelId) {
+            if (backend.openPlaylistEditor(channelId))
+                playlistEditorSheet.open()
+        }
+        onSharePlaylistRequested: function(channelId) {
+            sharePlaylistSheet.openForChannel(channelId)
+        }
     }
 
     // 5. Bezz Omarchy Agent OS Co-Drive Rail (right slide-over).
@@ -381,29 +414,117 @@ Basic.ApplicationWindow {
         rightToLeft: win.rightToLeft
     }
 
-    // 8. Add M3U Playlist ModalSheet (A).
+    // 7c. Playlist Studio Editor Sheet (double-click any Smart Playlist or press E).
+    PlaylistEditorSheet {
+        id: playlistEditorSheet
+        rightToLeft: win.rightToLeft
+        onShareRequested: function(channelId) {
+            sharePlaylistSheet.openForChannel(channelId)
+        }
+    }
+
+    // 7d. 4-Way Share & Export Sheet.
+    SharePlaylistSheet {
+        id: sharePlaylistSheet
+        rightToLeft: win.rightToLeft
+    }
+
+    // 7e. Safe Import Preview Sheet (omarchytv:// links, .omarchytv.json, .m3u8 drops).
+    ImportPlaylistSheet {
+        id: importPlaylistSheet
+        rightToLeft: win.rightToLeft
+    }
+
+    // Global external file DropArea (.m3u8, .omarchytv.json, video files).
+    DropArea {
+        id: externalDropArea
+        anchors.fill: parent
+        z: 100
+        onEntered: function(drag) {
+            if (drag.hasUrls)
+                drag.accept(Qt.CopyAction)
+            else
+                drag.accepted = false
+        }
+        onDropped: function(drop) {
+            if (drop.hasUrls && drop.urls.length > 0) {
+                backend.previewImportFromString(drop.urls[0].toString())
+                drop.accept()
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 18
+            visible: externalDropArea.containsDrag
+            radius: theme.cardRadius > 0 ? theme.cardRadius : 16
+            color: theme.glassFillStrong
+            border.width: 2
+            border.color: theme.accent
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: Tokens.spaceSm
+
+                Icon {
+                    Layout.alignment: Qt.AlignHCenter
+                    name: "upload"
+                    size: 32
+                    color: theme.accent
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Drop playlist or media file to import")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontTitle
+                    font.weight: Font.Bold
+                    color: theme.foreground
+                }
+
+                Text {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Supports .omarchytv.json, .m3u8, .m3u, and local video files")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBodySmall
+                    color: theme.mutedText
+                }
+            }
+        }
+    }
+
+    // 8. Add M3U Playlist / Import Share Link ModalSheet (A).
     ModalSheet {
         id: addSheet
         objectName: "addDialog"
-        title: qsTr("Add M3U playlist")
-        subtitle: qsTr("Load channels from an HTTP(S) URL or local .m3u/.m3u8 file")
+        title: qsTr("Add playlist or share link")
+        subtitle: qsTr("Paste an omarchytv:// share link, HTTP(S) M3U URL, or local .m3u8 / .json path")
         iconName: "plus"
-        sheetWidth: 480
+        sheetWidth: 500
         rightToLeft: win.rightToLeft
         onOpened: {
             m3uInput.text = ""
             m3uInput.focusInput()
         }
 
+        function submitAddOrImport() {
+            const val = m3uInput.text.trim()
+            if (val.length === 0)
+                return
+            addSheet.close()
+            if (val.startsWith("omarchytv://") || val.endsWith(".json")) {
+                backend.previewImportFromString(val)
+            } else {
+                backend.addM3uPlaylist(val)
+            }
+        }
+
         SearchField {
             id: m3uInput
             Layout.fillWidth: true
             iconName: "radio"
-            placeholderText: qsTr("https://example.com/channels.m3u8 or file path")
-            onAccepted: {
-                backend.addM3uPlaylist(m3uInput.text)
-                addSheet.close()
-            }
+            placeholderText: qsTr("omarchytv://playlist?... or https://example.com/channels.m3u8")
+            onAccepted: addSheet.submitAddOrImport()
         }
 
         RowLayout {
@@ -424,10 +545,7 @@ Basic.ApplicationWindow {
                 iconName: "plus"
                 text: qsTr("Add playlist")
                 enabled: m3uInput.text.trim().length > 0
-                onClicked: {
-                    backend.addM3uPlaylist(m3uInput.text)
-                    addSheet.close()
-                }
+                onClicked: addSheet.submitAddOrImport()
             }
         }
     }
@@ -437,9 +555,9 @@ Basic.ApplicationWindow {
         id: settingsSheet
         objectName: "settingsDialog"
         title: qsTr("Channel settings")
-        subtitle: qsTr("Playback preferences and broadcaster session configuration")
+        subtitle: qsTr("Playback preferences, open-stream connectors, and broadcaster origin")
         iconName: "settings"
-        sheetWidth: 500
+        sheetWidth: 520
         rightToLeft: win.rightToLeft
         onOpened: originInput.text = backend.mvcOrigin
         onClosed: {
@@ -447,53 +565,118 @@ Basic.ApplicationWindow {
                 backend.mvcOrigin = originInput.text
         }
 
-        ToggleRow {
-            objectName: "mvcToggle"
+        Flickable {
+            id: settingsFlick
             Layout.fillWidth: true
-            title: qsTr("Enable The AI Music Video Channel")
-            description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
-            checked: backend.musicVideoChannelEnabled
-            onToggled: function(val) { backend.musicVideoChannelEnabled = val }
-        }
+            Layout.preferredHeight: Math.min(360, settingsCol.implicitHeight)
+            contentWidth: settingsFlick.width - 10
+            contentHeight: settingsCol.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Basic.ScrollBar.vertical: Basic.ScrollBar {
+                policy: Basic.ScrollBar.AsNeeded
+            }
 
-        ToggleRow {
-            Layout.fillWidth: true
-            title: qsTr("Ambient cinema glow")
-            description: qsTr("Softly bleed video edge colors into the canvas backdrop")
-            checked: backend.ambientMode
-            onToggled: function(val) { backend.ambientMode = val }
-        }
+            ColumnLayout {
+                id: settingsCol
+                width: settingsFlick.width - 10
+                spacing: Tokens.spaceSm
 
-        ToggleRow {
-            Layout.fillWidth: true
-            title: qsTr("Auto-hide playback controls")
-            description: qsTr("Fade floating HUD and cursor away after inactivity")
-            checked: backend.autoHideHud
-            onToggled: function(val) { backend.autoHideHud = val }
-        }
+                ToggleRow {
+                    objectName: "mvcToggle"
+                    Layout.fillWidth: true
+                    title: qsTr("Enable The AI Music Video Channel")
+                    description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
+                    checked: backend.musicVideoChannelEnabled
+                    onToggled: function(val) { backend.musicVideoChannelEnabled = val }
+                }
 
-        ToggleRow {
-            Layout.fillWidth: true
-            title: qsTr("YouTube connector (yt-dlp)")
-            description: qsTr("Allow Bezz to search YouTube and resolve streams just-in-time")
-            checked: bezz.youtubeEnabled
-            onToggled: function(val) { bezz.youtubeEnabled = val }
-        }
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("Ambient cinema glow")
+                    description: qsTr("Softly bleed video edge colors into the canvas backdrop")
+                    checked: backend.ambientMode
+                    onToggled: function(val) { backend.ambientMode = val }
+                }
 
-        ToggleRow {
-            Layout.fillWidth: true
-            title: qsTr("Internet Archive open cinema connector")
-            description: qsTr("Allow Bezz to curate public-domain films and concerts from archive.org")
-            checked: bezz.archiveEnabled
-            onToggled: function(val) { bezz.archiveEnabled = val }
-        }
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("Auto-hide playback controls")
+                    description: qsTr("Fade floating HUD and cursor away after inactivity")
+                    checked: backend.autoHideHud
+                    onToggled: function(val) { backend.autoHideHud = val }
+                }
 
-        ToggleRow {
-            Layout.fillWidth: true
-            title: qsTr("Local media library connector")
-            description: qsTr("Allow Bezz to scan ~/Videos for local films and clips")
-            checked: bezz.localMediaEnabled
-            onToggled: function(val) { bezz.localMediaEnabled = val }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 1
+                    color: theme.hairline
+                }
+
+                Text {
+                    text: qsTr("Open-stream connectors (Bezz discovery)")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBodySmall
+                    font.weight: Font.DemiBold
+                    color: theme.secondaryText
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("YouTube (yt-dlp + Atom RSS)")
+                    description: qsTr("Search YouTube and resolve fresh playback URLs just-in-time")
+                    checked: bezz.youtubeEnabled
+                    onToggled: function(val) { bezz.youtubeEnabled = val }
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("PeerTube / SepiaSearch (Fediverse)")
+                    description: qsTr("Keyless federated search streaming direct HLS master.m3u8")
+                    checked: bezz.peertubeEnabled
+                    onToggled: function(val) { bezz.peertubeEnabled = val }
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("Internet Archive (archive.org)")
+                    description: qsTr("Public-domain cinema, sci-fi, concerts, and archival collections")
+                    checked: bezz.archiveEnabled
+                    onToggled: function(val) { bezz.archiveEnabled = val }
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("NASA Image & Video Library")
+                    description: qsTr("Public-domain 1080p/4K spacewalks, launches, and Earth views")
+                    checked: bezz.nasaEnabled
+                    onToggled: function(val) { bezz.nasaEnabled = val }
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("media.ccc.de (Open Tech Talks)")
+                    description: qsTr("Keyless Linux, security, and Chaos Communication Congress talks")
+                    checked: bezz.cccEnabled
+                    onToggled: function(val) { bezz.cccEnabled = val }
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("iptv-org (Legal Free-to-Air Live TV)")
+                    description: qsTr("Locally cached directory of public legal live HLS broadcasts")
+                    checked: bezz.iptvOrgEnabled
+                    onToggled: function(val) { bezz.iptvOrgEnabled = val }
+                }
+
+                ToggleRow {
+                    Layout.fillWidth: true
+                    title: qsTr("Local media library (~/Videos)")
+                    description: qsTr("Allow Bezz to include local video files from your home folder")
+                    checked: bezz.localMediaEnabled
+                    onToggled: function(val) { bezz.localMediaEnabled = val }
+                }
+            }
         }
 
         Rectangle {
@@ -571,6 +754,8 @@ Basic.ApplicationWindow {
                     { key: "G", desc: qsTr("Toggle channel guide") },
                     { key: "J", desc: qsTr("Ask Bezz AI curator") },
                     { key: "Ctrl+K", desc: qsTr("Command palette") },
+                    { key: "E", desc: qsTr("Edit smart playlist") },
+                    { key: "Ctrl+Z", desc: qsTr("Undo playlist edit") },
                     { key: "Shift+N", desc: qsTr("Next smart track") },
                     { key: "/", desc: qsTr("Filter channels") },
                     { key: "F", desc: qsTr("Toggle fullscreen") },

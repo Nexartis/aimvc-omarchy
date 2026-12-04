@@ -8,9 +8,11 @@
 #include <QStringList>
 #include <QUrl>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include "channel_model.h"
 #include "connectors/content_connector.h"
+#include "playlist_items_model.h"
 
 struct SessionResult {
     bool ok = false;
@@ -26,6 +28,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList channels READ channels NOTIFY channelsChanged)
     Q_PROPERTY(ChannelModel *channelModel READ channelModel CONSTANT)
     Q_PROPERTY(ChannelFilterModel *filteredChannels READ filteredChannels CONSTANT)
+    Q_PROPERTY(PlaylistItemsModel *editorModel READ editorModel CONSTANT)
     Q_PROPERTY(int totalChannelCount READ totalChannelCount NOTIFY channelsChanged)
     Q_PROPERTY(int smartChannelCount READ smartChannelCount NOTIFY channelsChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentChannelChanged)
@@ -45,6 +48,23 @@ class Backend : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY statusChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY statusChanged)
+
+    // Playlist Studio editor state.
+    Q_PROPERTY(QString editorChannelId READ editorChannelId NOTIFY editorChanged)
+    Q_PROPERTY(QString editorTitle READ editorTitle NOTIFY editorChanged)
+    Q_PROPERTY(QString editorFolder READ editorFolder NOTIFY editorChanged)
+    Q_PROPERTY(QString editorPlayMode READ editorPlayMode NOTIFY editorChanged)
+    Q_PROPERTY(bool editorBusy READ editorBusy NOTIFY editorChanged)
+    Q_PROPERTY(bool editorHealthChecking READ editorHealthChecking NOTIFY editorChanged)
+
+    // Undo stack for destructive/structural playlist edits.
+    Q_PROPERTY(bool canUndoPlaylist READ canUndoPlaylist NOTIFY undoChanged)
+    Q_PROPERTY(QString undoLabel READ undoLabel NOTIFY undoChanged)
+
+    // Safe import preview & sharing state.
+    Q_PROPERTY(QVariantMap pendingImport READ pendingImport NOTIFY pendingImportChanged)
+    Q_PROPERTY(bool shareGistBusy READ shareGistBusy NOTIFY shareChanged)
+    Q_PROPERTY(QString lastGistUrl READ lastGistUrl NOTIFY shareChanged)
 
     // Preferences (persisted in config.json).
     Q_PROPERTY(bool musicVideoChannelEnabled READ musicVideoChannelEnabled WRITE setMusicVideoChannelEnabled NOTIFY settingsChanged)
@@ -79,6 +99,7 @@ public:
     QVariantList channels() const;
     ChannelModel *channelModel() { return &m_channelModel; }
     ChannelFilterModel *filteredChannels() { return &m_filterModel; }
+    PlaylistItemsModel *editorModel() { return &m_editorModel; }
     int totalChannelCount() const { return static_cast<int>(m_channels.size()); }
     int smartChannelCount() const { return static_cast<int>(m_smartChannels.size()); }
     const QList<SmartChannel> &smartChannels() const { return m_smartChannels; }
@@ -101,6 +122,20 @@ public:
     bool loading() const { return m_loading; }
     QString statusText() const { return m_statusText; }
     QString errorText() const { return m_errorText; }
+
+    QString editorChannelId() const { return m_editorChannelId; }
+    QString editorTitle() const;
+    QString editorFolder() const;
+    QString editorPlayMode() const;
+    bool editorBusy() const { return m_editorBusy; }
+    bool editorHealthChecking() const { return m_editorHealthChecking; }
+
+    bool canUndoPlaylist() const { return !m_undoStack.isEmpty(); }
+    QString undoLabel() const { return m_undoStack.isEmpty() ? QString() : m_undoStack.last().label; }
+
+    QVariantMap pendingImport() const { return m_pendingImport; }
+    bool shareGistBusy() const { return m_shareGistBusy; }
+    QString lastGistUrl() const { return m_lastGistUrl; }
 
     bool musicVideoChannelEnabled() const { return m_mvcEnabled; }
     QString mvcOrigin() const { return m_mvcOrigin; }
@@ -133,8 +168,38 @@ public:
     // Smart channels & Bezz playback operations.
     QString saveSmartChannel(SmartChannel channel);
     bool removeSmartChannel(const QString &channelId);
-    void appendItemsToSmartChannel(const QString &channelId, const QList<MediaItem> &items);
+    int appendItemsToSmartChannel(const QString &channelId, const QList<MediaItem> &items);
+    const SmartChannel *findSmartChannel(const QString &channelId) const;
     void playAdHocMediaItem(const MediaItem &item);
+
+    // Playlist Studio — create, organize, reorder, merge, undo, edit items.
+    Q_INVOKABLE QString createPlaylist(const QString &title, const QString &folder = QString());
+    Q_INVOKABLE bool updatePlaylistMeta(const QString &channelId, const QString &title, const QString &folder,
+                                        const QString &playMode);
+    Q_INVOKABLE bool reorderSmartChannels(const QString &sourceId, const QString &targetId);
+    Q_INVOKABLE bool mergePlaylists(const QString &sourceId, const QString &targetId, bool removeSource = false);
+    Q_INVOKABLE bool deleteSmartChannel(const QString &channelId);
+    Q_INVOKABLE bool undoLastPlaylistChange();
+
+    Q_INVOKABLE bool openPlaylistEditor(const QString &channelId);
+    Q_INVOKABLE void closePlaylistEditor();
+    Q_INVOKABLE void editorMoveItem(int from, int to);
+    Q_INVOKABLE void editorRemoveItem(int row);
+    Q_INVOKABLE void editorShuffle();
+    Q_INVOKABLE void editorDeduplicate();
+    Q_INVOKABLE void editorPlayItem(int row);
+    Q_INVOKABLE void editorCheckLinks();
+    Q_INVOKABLE void editorExpandWithBezz();
+
+    // 4-way zero-lock-in sharing & Safe Import preview.
+    Q_INVOKABLE QString shareLinkFor(const QString &channelId) const;
+    Q_INVOKABLE QVariantMap playlistSummary(const QString &channelId) const;
+    Q_INVOKABLE bool copyShareLink(const QString &channelId);
+    Q_INVOKABLE QString exportPlaylistFile(const QString &channelId, const QString &format);
+    Q_INVOKABLE void publishPlaylistGist(const QString &channelId);
+    Q_INVOKABLE bool previewImportFromString(const QString &uriOrPath);
+    Q_INVOKABLE QString confirmPendingImport(bool tuneNow = false);
+    Q_INVOKABLE void cancelPendingImport();
 
     Q_INVOKABLE void tuneChannel(int index, bool fromAgent = false);
     Q_INVOKABLE bool tuneChannelById(const QString &channelId, bool fromAgent = false);
@@ -173,6 +238,11 @@ signals:
     void favoritesChanged();
     void telemetryChanged();
     void toastChanged();
+    void editorChanged();
+    void undoChanged();
+    void pendingImportChanged();
+    void importPreviewReady();
+    void shareChanged();
     void operatorManualAction();
     void externalPlayPauseRequested();
     void externalPlayRequested();
@@ -180,6 +250,11 @@ signals:
     void raiseWindowRequested();
 
 private:
+    struct UndoSnapshot {
+        QString label;
+        QList<SmartChannel> channels;
+    };
+
     void loadConfig();
     void saveConfig() const;
     void loadSmartChannels();
@@ -194,6 +269,11 @@ private:
     void prefetchNextSmartItem(const SmartChannel &sc);
     void fetchM3uUrl(const QString &url);
 
+    SmartChannel *findSmartChannelMut(const QString &channelId);
+    void pushUndoSnapshot(const QString &label);
+    void syncEditorToSmartChannel();
+    void refreshSmartChannelSubtitle(SmartChannel &sc) const;
+
     QString m_configDir;
     QNetworkAccessManager m_network;
     ConnectorManager m_connectors;
@@ -205,6 +285,20 @@ private:
     QSet<QString> m_favorites;
     ChannelModel m_channelModel;
     ChannelFilterModel m_filterModel;
+    PlaylistItemsModel m_editorModel;
+
+    QString m_editorChannelId;
+    bool m_editorBusy = false;
+    bool m_editorHealthChecking = false;
+    int m_healthGen = 0;
+
+    QList<UndoSnapshot> m_undoStack;
+
+    SmartChannel m_pendingImportChannel;
+    bool m_hasPendingImport = false;
+    QVariantMap m_pendingImport;
+    bool m_shareGistBusy = false;
+    QString m_lastGistUrl;
 
     int m_currentIndex = -1;
     QString m_adHocTitle;

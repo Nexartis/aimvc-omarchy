@@ -35,9 +35,21 @@ QStringList detectRequestedConnectors(const QString &prompt) {
     QStringList out;
     if (low.contains(QStringLiteral("youtube")) || low.contains(QStringLiteral("yt")))
         out << QStringLiteral("youtube");
+    if (low.contains(QStringLiteral("peertube")) || low.contains(QStringLiteral("fediverse"))
+        || low.contains(QStringLiteral("sepiasearch")))
+        out << QStringLiteral("peertube");
     if (low.contains(QStringLiteral("archive")) || low.contains(QStringLiteral("public domain"))
         || low.contains(QStringLiteral("classic")) || low.contains(QStringLiteral("retro")))
         out << QStringLiteral("archive");
+    if (low.contains(QStringLiteral("nasa")) || low.contains(QStringLiteral("apollo"))
+        || low.contains(QStringLiteral("spacewalk")) || low.contains(QStringLiteral("james webb")))
+        out << QStringLiteral("nasa");
+    if (low.contains(QStringLiteral("ccc")) || low.contains(QStringLiteral("chaos"))
+        || low.contains(QStringLiteral("conference")) || low.contains(QStringLiteral("linux talk")))
+        out << QStringLiteral("ccc");
+    if (low.contains(QStringLiteral("iptv")) || low.contains(QStringLiteral("live tv"))
+        || low.contains(QStringLiteral("free tv")) || low.contains(QStringLiteral("news channel")))
+        out << QStringLiteral("iptv_org");
     if (low.contains(QStringLiteral("local")) || low.contains(QStringLiteral("my videos")))
         out << QStringLiteral("local");
     return out;
@@ -249,8 +261,24 @@ bool BezzController::youtubeEnabled() const {
     return m_backend && m_backend->connectors()->youtubeEnabled();
 }
 
+bool BezzController::peertubeEnabled() const {
+    return m_backend && m_backend->connectors()->peertubeEnabled();
+}
+
 bool BezzController::archiveEnabled() const {
     return m_backend && m_backend->connectors()->archiveEnabled();
+}
+
+bool BezzController::nasaEnabled() const {
+    return m_backend && m_backend->connectors()->nasaEnabled();
+}
+
+bool BezzController::cccEnabled() const {
+    return m_backend && m_backend->connectors()->cccEnabled();
+}
+
+bool BezzController::iptvOrgEnabled() const {
+    return m_backend && m_backend->connectors()->iptvOrgEnabled();
 }
 
 bool BezzController::localMediaEnabled() const {
@@ -265,10 +293,42 @@ void BezzController::setYoutubeEnabled(bool on) {
     emit connectorsChanged();
 }
 
+void BezzController::setPeertubeEnabled(bool on) {
+    if (!m_backend || m_backend->connectors()->peertubeEnabled() == on)
+        return;
+    m_backend->connectors()->setPeertubeEnabled(on);
+    m_backend->persistSettings();
+    emit connectorsChanged();
+}
+
 void BezzController::setArchiveEnabled(bool on) {
     if (!m_backend || m_backend->connectors()->archiveEnabled() == on)
         return;
     m_backend->connectors()->setArchiveEnabled(on);
+    m_backend->persistSettings();
+    emit connectorsChanged();
+}
+
+void BezzController::setNasaEnabled(bool on) {
+    if (!m_backend || m_backend->connectors()->nasaEnabled() == on)
+        return;
+    m_backend->connectors()->setNasaEnabled(on);
+    m_backend->persistSettings();
+    emit connectorsChanged();
+}
+
+void BezzController::setCccEnabled(bool on) {
+    if (!m_backend || m_backend->connectors()->cccEnabled() == on)
+        return;
+    m_backend->connectors()->setCccEnabled(on);
+    m_backend->persistSettings();
+    emit connectorsChanged();
+}
+
+void BezzController::setIptvOrgEnabled(bool on) {
+    if (!m_backend || m_backend->connectors()->iptvOrgEnabled() == on)
+        return;
+    m_backend->connectors()->setIptvOrgEnabled(on);
     m_backend->persistSettings();
     emit connectorsChanged();
 }
@@ -457,7 +517,8 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
 QString BezzController::buildSystemContext() const {
     QStringList lines;
     lines << QStringLiteral("You are Bezz, the native OmarchyTV AI curator & smart channel builder.");
-    lines << QStringLiteral("Use the `omarchytv` MCP tools (`bezz_get_state`, `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_tune_channel`, `bezz_playback_control`) to answer the operator concisely.");
+    lines << QStringLiteral("Use the `omarchytv` MCP tools (`bezz_get_state`, `bezz_list_channels`, `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, `bezz_merge_playlists`, `bezz_tune_channel`, `bezz_playback_control`) to answer the operator concisely.");
+    lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
     lines << QStringLiteral("Current driving mode: ") + m_drivingMode;
     if (m_backend) {
         lines << QStringLiteral("Active channel: ") + (m_backend->currentTitle().isEmpty() ? QStringLiteral("None") : m_backend->currentTitle());
@@ -680,11 +741,22 @@ QJsonArray BezzController::mcpToolSpecs() {
              QStringLiteral("List all channels in the local OmarchyTV guide (live, smart, open cinema, M3U)."),
              {}),
         spec(QStringLiteral("bezz_search_sources"),
-             QStringLiteral("Search enabled content connectors (youtube via yt-dlp, archive.org, local) for playable media."),
+             QStringLiteral("Search enabled open connectors (youtube, peertube, archive, nasa, ccc, iptv_org, local) for playable media."),
              {{QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
               {QStringLiteral("connectors"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")}}},
               {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}},
              {QStringLiteral("query")}),
+        spec(QStringLiteral("bezz_expand_playlist"),
+             QStringLiteral("Recursively discover related tracks from an existing Smart Channel's creators/collections and append deduplicated items."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+              {QStringLiteral("targetNewItems"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}},
+             {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_merge_playlists"),
+             QStringLiteral("Merge all deduplicated items from sourceChannelId into targetChannelId."),
+             {{QStringLiteral("sourceChannelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+              {QStringLiteral("targetChannelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+              {QStringLiteral("removeSource"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
+             {QStringLiteral("sourceChannelId"), QStringLiteral("targetChannelId")}),
         spec(QStringLiteral("bezz_tune_channel"),
              QStringLiteral("Tune the local OmarchyTV player to a channel ID (e.g. mvc-live or smart-*)."),
              {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
@@ -732,6 +804,32 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
                 for (const MediaItem &m : found)
                     arr.append(m.toJson());
                 respond({{QStringLiteral("ok"), true}, {QStringLiteral("note"), note}, {QStringLiteral("items"), arr}});
+            });
+        return;
+    }
+
+    if (toolName == QStringLiteral("bezz_expand_playlist")) {
+        if (!allowSafeWrite()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
+            return;
+        }
+        const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
+        const SmartChannel *sc = m_backend->findSmartChannel(chId);
+        if (!sc) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}});
+            return;
+        }
+        const int targetNew = qBound(1, args.value(QStringLiteral("targetNewItems")).toInt(6), 15);
+        const QString fallbackQ = sc->query.isEmpty() ? sc->title : sc->query;
+        m_backend->connectors()->expandFromSeedsAsync(
+            sc->items, fallbackQ, targetNew,
+            [this, chId, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                const int added = m_backend->appendItemsToSmartChannel(chId, found);
+                m_agentActedRecently = true;
+                respond({{QStringLiteral("ok"), true},
+                         {QStringLiteral("channelId"), chId},
+                         {QStringLiteral("addedCount"), added},
+                         {QStringLiteral("note"), note}});
             });
         return;
     }
@@ -816,6 +914,18 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         else
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unknown_action")}};
         return {{QStringLiteral("ok"), true}, {QStringLiteral("action"), act}};
+    }
+
+    if (toolName == QStringLiteral("bezz_merge_playlists")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString srcId = args.value(QStringLiteral("sourceChannelId")).toString().trimmed();
+        const QString dstId = args.value(QStringLiteral("targetChannelId")).toString().trimmed();
+        const bool removeSrc = args.value(QStringLiteral("removeSource")).toBool(false);
+        const bool ok = m_backend->mergePlaylists(srcId, dstId, removeSrc);
+        if (ok)
+            m_agentActedRecently = true;
+        return {{QStringLiteral("ok"), ok}, {QStringLiteral("sourceChannelId"), srcId}, {QStringLiteral("targetChannelId"), dstId}};
     }
 
     if (toolName == QStringLiteral("bezz_remove_channel")) {

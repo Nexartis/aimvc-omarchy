@@ -2,19 +2,26 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QXmlStreamReader>
 #include <memory>
 
+#include "platform/fs_util.h"
+
 namespace {
+
+constexpr const char *kUa = "OmarchyTV-Desktop/0.3.0 (+https://github.com/Nexartis/omarchytv-desktop)";
 
 int parseRuntimeSeconds(const QString &runtimeStr) {
     const QString s = runtimeStr.trimmed();
@@ -43,6 +50,12 @@ QString formatDurationLabel(int sec) {
     return QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QLatin1Char('0'));
 }
 
+QString iptvCacheDir() {
+    const QString env = qEnvironmentVariable("XDG_CACHE_HOME").trimmed();
+    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache")) : env;
+    return base + QStringLiteral("/omarchytv");
+}
+
 } // namespace
 
 QJsonObject MediaItem::toJson() const {
@@ -55,6 +68,7 @@ QJsonObject MediaItem::toJson() const {
         {QStringLiteral("thumbnailUrl"), thumbnailUrl},
         {QStringLiteral("sourceUri"), sourceUri},
         {QStringLiteral("playableUrl"), playableUrl},
+        {QStringLiteral("channelRef"), channelRef},
         {QStringLiteral("live"), live},
     };
 }
@@ -69,6 +83,7 @@ MediaItem MediaItem::fromJson(const QJsonObject &obj) {
     m.thumbnailUrl = obj.value(QStringLiteral("thumbnailUrl")).toString();
     m.sourceUri = obj.value(QStringLiteral("sourceUri")).toString();
     m.playableUrl = obj.value(QStringLiteral("playableUrl")).toString();
+    m.channelRef = obj.value(QStringLiteral("channelRef")).toString();
     m.live = obj.value(QStringLiteral("live")).toBool(false);
     return m;
 }
@@ -84,8 +99,26 @@ QVariantMap MediaItem::toVariantMap() const {
         {QStringLiteral("thumbnailUrl"), thumbnailUrl},
         {QStringLiteral("sourceUri"), sourceUri},
         {QStringLiteral("playableUrl"), playableUrl},
+        {QStringLiteral("channelRef"), channelRef},
         {QStringLiteral("live"), live},
     };
+}
+
+QString MediaItem::canonicalKey() const {
+    if (!sourceUri.trimmed().isEmpty()) {
+        QUrl u(sourceUri.trimmed());
+        if (u.isValid() && !u.host().isEmpty()) {
+            QUrlQuery q(u);
+            q.removeQueryItem(QStringLiteral("utm_source"));
+            q.removeQueryItem(QStringLiteral("utm_medium"));
+            q.removeQueryItem(QStringLiteral("si"));
+            q.removeQueryItem(QStringLiteral("t"));
+            u.setQuery(q);
+            return u.toString(QUrl::RemoveFragment).toLower();
+        }
+        return sourceUri.trimmed().toLower();
+    }
+    return id.trimmed().toLower();
 }
 
 QJsonObject SmartChannel::toJson() const {
@@ -95,10 +128,16 @@ QJsonObject SmartChannel::toJson() const {
     QJsonArray connArr;
     for (const QString &c : connectors)
         connArr.append(c);
+    QJsonArray tagArr;
+    for (const QString &t : tags)
+        tagArr.append(t);
     return {
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
         {QStringLiteral("subtitle"), subtitle},
+        {QStringLiteral("folder"), folder},
+        {QStringLiteral("tags"), tagArr},
+        {QStringLiteral("playMode"), playMode},
         {QStringLiteral("query"), query},
         {QStringLiteral("connectors"), connArr},
         {QStringLiteral("items"), itemArr},
@@ -112,14 +151,25 @@ SmartChannel SmartChannel::fromJson(const QJsonObject &obj) {
     sc.id = obj.value(QStringLiteral("id")).toString();
     sc.title = obj.value(QStringLiteral("title")).toString();
     sc.subtitle = obj.value(QStringLiteral("subtitle")).toString();
+    sc.folder = obj.value(QStringLiteral("folder")).toString();
+    sc.playMode = obj.value(QStringLiteral("playMode")).toString(QStringLiteral("sequential"));
     sc.query = obj.value(QStringLiteral("query")).toString();
     sc.cursor = obj.value(QStringLiteral("cursor")).toInt(0);
     sc.updatedAt = obj.value(QStringLiteral("updatedAt")).toString();
+    for (const QJsonValue &v : obj.value(QStringLiteral("tags")).toArray())
+        sc.tags.append(v.toString());
     for (const QJsonValue &v : obj.value(QStringLiteral("connectors")).toArray())
         sc.connectors.append(v.toString());
     for (const QJsonValue &v : obj.value(QStringLiteral("items")).toArray())
         sc.items.append(MediaItem::fromJson(v.toObject()));
     return sc;
+}
+
+int SmartChannel::totalDurationSec() const {
+    int total = 0;
+    for (const MediaItem &item : items)
+        total += qMax(0, item.durationSec);
+    return total;
 }
 
 QVariantMap SmartChannel::toVariantMap() const {
@@ -130,10 +180,15 @@ QVariantMap SmartChannel::toVariantMap() const {
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
         {QStringLiteral("subtitle"), subtitle},
+        {QStringLiteral("folder"), folder},
+        {QStringLiteral("tags"), tags},
+        {QStringLiteral("playMode"), playMode},
         {QStringLiteral("query"), query},
         {QStringLiteral("connectors"), connectors},
         {QStringLiteral("items"), list},
         {QStringLiteral("itemCount"), static_cast<int>(items.size())},
+        {QStringLiteral("totalDurationSec"), totalDurationSec()},
+        {QStringLiteral("totalDurationLabel"), formatDurationLabel(totalDurationSec())},
         {QStringLiteral("cursor"), cursor},
         {QStringLiteral("updatedAt"), updatedAt},
     };
@@ -150,11 +205,38 @@ QVariantMap ConnectorManager::statusMap() const {
     return {
         {QStringLiteral("youtubeEnabled"), m_youtubeEnabled},
         {QStringLiteral("youtubeAvailable"), !QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty()},
+        {QStringLiteral("peertubeEnabled"), m_peertubeEnabled},
         {QStringLiteral("archiveEnabled"), m_archiveEnabled},
+        {QStringLiteral("nasaEnabled"), m_nasaEnabled},
+        {QStringLiteral("cccEnabled"), m_cccEnabled},
+        {QStringLiteral("iptvOrgEnabled"), m_iptvOrgEnabled},
         {QStringLiteral("localMediaEnabled"), m_localMediaEnabled},
         {QStringLiteral("localMediaDir"), m_localMediaDir},
         {QStringLiteral("maxResolution"), m_maxResolution},
     };
+}
+
+QList<MediaItem> ConnectorManager::deduplicateAndInterleave(const QList<QList<MediaItem>> &buckets,
+                                                            const QSet<QString> &excludeKeys) {
+    QList<MediaItem> out;
+    QSet<QString> seen = excludeKeys;
+    int maxLen = 0;
+    for (const auto &b : buckets)
+        maxLen = qMax(maxLen, static_cast<int>(b.size()));
+
+    for (int i = 0; i < maxLen; ++i) {
+        for (const auto &b : buckets) {
+            if (i >= b.size())
+                continue;
+            const MediaItem &m = b.at(i);
+            const QString key = m.canonicalKey();
+            if (key.isEmpty() || seen.contains(key))
+                continue;
+            seen.insert(key);
+            out.append(m);
+        }
+    }
+    return out;
 }
 
 QList<MediaItem> ConnectorManager::parseYtDlpFlatJsonLines(const QByteArray &ndjson) {
@@ -179,6 +261,7 @@ QList<MediaItem> ConnectorManager::parseYtDlpFlatJsonLines(const QByteArray &ndj
         item.title = title;
         item.creator = obj.value(QStringLiteral("channel")).toString(
             obj.value(QStringLiteral("uploader")).toString(QStringLiteral("YouTube")));
+        item.channelRef = obj.value(QStringLiteral("channel_id")).toString().trimmed();
         item.durationSec = qRound(obj.value(QStringLiteral("duration")).toDouble(0.0));
         item.live = obj.value(QStringLiteral("live_status")).toString() == QStringLiteral("is_live");
         QString url = obj.value(QStringLiteral("webpage_url")).toString().trimmed();
@@ -193,6 +276,108 @@ QList<MediaItem> ConnectorManager::parseYtDlpFlatJsonLines(const QByteArray &ndj
         out.append(item);
     }
     return out;
+}
+
+QList<MediaItem> ConnectorManager::parseYoutubeAtomFeed(const QByteArray &xmlBytes) {
+    QList<MediaItem> out;
+    QXmlStreamReader xml(xmlBytes);
+    bool inEntry = false;
+    MediaItem cur;
+    QString channelName;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isStartElement()) {
+            const QString name = xml.name().toString();
+            if (name == QStringLiteral("entry")) {
+                inEntry = true;
+                cur = MediaItem{};
+                cur.connector = QStringLiteral("youtube");
+                cur.creator = channelName;
+            } else if (!inEntry && name == QStringLiteral("title")) {
+                channelName = xml.readElementText().trimmed();
+            } else if (inEntry && name == QStringLiteral("videoId")) {
+                const QString vid = xml.readElementText().trimmed();
+                if (!vid.isEmpty()) {
+                    cur.id = QStringLiteral("yt-") + vid;
+                    cur.sourceUri = QStringLiteral("https://www.youtube.com/watch?v=") + vid;
+                }
+            } else if (inEntry && name == QStringLiteral("title")) {
+                cur.title = xml.readElementText().trimmed();
+            } else if (inEntry && name == QStringLiteral("name")) {
+                const QString author = xml.readElementText().trimmed();
+                if (!author.isEmpty())
+                    cur.creator = author;
+            } else if (inEntry && name == QStringLiteral("thumbnail")) {
+                const QString u = xml.attributes().value(QStringLiteral("url")).toString().trimmed();
+                if (!u.isEmpty())
+                    cur.thumbnailUrl = u;
+            }
+        } else if (xml.isEndElement() && xml.name() == QStringLiteral("entry")) {
+            if (!cur.id.isEmpty() && !cur.title.isEmpty())
+                out.append(cur);
+            inEntry = false;
+        }
+    }
+    return out;
+}
+
+QList<MediaItem> ConnectorManager::parseSepiaSearchJson(const QByteArray &jsonBytes) {
+    QList<MediaItem> out;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return out;
+    for (const QJsonValue &v : doc.object().value(QStringLiteral("data")).toArray()) {
+        const QJsonObject obj = v.toObject();
+        const QString uuid = obj.value(QStringLiteral("uuid")).toString().trimmed();
+        const QString title = obj.value(QStringLiteral("name")).toString().trimmed();
+        const QJsonObject ch = obj.value(QStringLiteral("channel")).toObject();
+        const QString host = ch.value(QStringLiteral("host")).toString().trimmed();
+        if (uuid.isEmpty() || title.isEmpty() || host.isEmpty())
+            continue;
+        MediaItem item;
+        item.id = QStringLiteral("pt-") + uuid;
+        item.connector = QStringLiteral("peertube");
+        item.title = title;
+        item.creator = ch.value(QStringLiteral("displayName"))
+                           .toString(ch.value(QStringLiteral("name")).toString(host));
+        item.durationSec = obj.value(QStringLiteral("duration")).toInt(0);
+        item.live = obj.value(QStringLiteral("isLive")).toBool(false);
+        item.thumbnailUrl = obj.value(QStringLiteral("thumbnailUrl")).toString();
+        item.sourceUri = QStringLiteral("https://%1/api/v1/videos/%2").arg(host, uuid);
+        const QString chName = ch.value(QStringLiteral("name")).toString().trimmed();
+        if (!chName.isEmpty())
+            item.channelRef = QStringLiteral("https://%1/api/v1/video-channels/%2/videos").arg(host, chName);
+        out.append(item);
+    }
+    return out;
+}
+
+QString ConnectorManager::pickPeerTubeStreamUrl(const QByteArray &videoJsonBytes) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(videoJsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return QString();
+    const QJsonObject obj = doc.object();
+    // Prefer direct adaptive HLS master.m3u8 (streamingPlaylists[0].playlistUrl).
+    for (const QJsonValue &v : obj.value(QStringLiteral("streamingPlaylists")).toArray()) {
+        const QJsonObject pl = v.toObject();
+        const QString hls = pl.value(QStringLiteral("playlistUrl")).toString().trimmed();
+        if (hls.startsWith(QStringLiteral("https://")))
+            return hls;
+        for (const QJsonValue &fv : pl.value(QStringLiteral("files")).toArray()) {
+            const QString fu = fv.toObject().value(QStringLiteral("fileUrl")).toString().trimmed();
+            if (fu.startsWith(QStringLiteral("https://")))
+                return fu;
+        }
+    }
+    // Fallback to static web video files.
+    for (const QJsonValue &fv : obj.value(QStringLiteral("files")).toArray()) {
+        const QString fu = fv.toObject().value(QStringLiteral("fileUrl")).toString().trimmed();
+        if (fu.startsWith(QStringLiteral("https://")))
+            return fu;
+    }
+    return QString();
 }
 
 QList<MediaItem> ConnectorManager::parseArchiveSearchJson(const QByteArray &jsonBytes) {
@@ -217,6 +402,11 @@ QList<MediaItem> ConnectorManager::parseArchiveSearchJson(const QByteArray &json
             item.creator = creatorVal.toArray().first().toString();
         else
             item.creator = creatorVal.toString(QStringLiteral("Internet Archive"));
+        const QJsonValue colVal = obj.value(QStringLiteral("collection"));
+        if (colVal.isArray() && !colVal.toArray().isEmpty())
+            item.channelRef = colVal.toArray().first().toString();
+        else if (colVal.isString())
+            item.channelRef = colVal.toString();
         item.durationSec = parseRuntimeSeconds(obj.value(QStringLiteral("runtime")).toString());
         item.sourceUri = QStringLiteral("https://archive.org/details/") + ident;
         item.thumbnailUrl = QStringLiteral("https://archive.org/services/img/") + ident;
@@ -262,6 +452,169 @@ QString ConnectorManager::pickArchiveMp4FromMetadata(const QString &identifier, 
     return QStringLiteral("https://archive.org/download/%1/%2").arg(identifier, encoded);
 }
 
+QList<MediaItem> ConnectorManager::parseNasaSearchJson(const QByteArray &jsonBytes) {
+    QList<MediaItem> out;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return out;
+    const QJsonArray items = doc.object().value(QStringLiteral("collection")).toObject().value(QStringLiteral("items")).toArray();
+    for (const QJsonValue &v : items) {
+        const QJsonObject entry = v.toObject();
+        const QString href = entry.value(QStringLiteral("href")).toString().trimmed();
+        const QJsonArray dataArr = entry.value(QStringLiteral("data")).toArray();
+        if (href.isEmpty() || dataArr.isEmpty())
+            continue;
+        const QJsonObject d = dataArr.first().toObject();
+        const QString nasaId = d.value(QStringLiteral("nasa_id")).toString().trimmed();
+        const QString title = d.value(QStringLiteral("title")).toString().trimmed();
+        if (nasaId.isEmpty() || title.isEmpty())
+            continue;
+        MediaItem item;
+        item.id = QStringLiteral("nasa-") + nasaId;
+        item.connector = QStringLiteral("nasa");
+        item.title = title;
+        item.creator = d.value(QStringLiteral("center")).toString(QStringLiteral("NASA"));
+        item.sourceUri = href; // collection.json URL
+        const QJsonArray links = entry.value(QStringLiteral("links")).toArray();
+        if (!links.isEmpty())
+            item.thumbnailUrl = links.first().toObject().value(QStringLiteral("href")).toString();
+        out.append(item);
+    }
+    return out;
+}
+
+QString ConnectorManager::pickNasaMp4FromCollection(const QByteArray &collectionJsonBytes) {
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(collectionJsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isArray())
+        return QString();
+    QString bestUrl;
+    int bestScore = -1;
+    for (const QJsonValue &v : doc.array()) {
+        const QString u = v.toString().trimmed();
+        if (!u.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive))
+            continue;
+        if (!u.startsWith(QStringLiteral("https://")) && !u.startsWith(QStringLiteral("http://")))
+            continue;
+        int score = 10;
+        if (u.contains(QStringLiteral("~orig"), Qt::CaseInsensitive) || u.contains(QStringLiteral("1080")))
+            score += 20;
+        else if (u.contains(QStringLiteral("~large"), Qt::CaseInsensitive) || u.contains(QStringLiteral("~medium"), Qt::CaseInsensitive))
+            score += 15;
+        if (u.startsWith(QStringLiteral("https://")))
+            score += 5;
+        if (score > bestScore) {
+            bestScore = score;
+            bestUrl = u;
+        }
+    }
+    return bestUrl;
+}
+
+QList<MediaItem> ConnectorManager::parseCccSearchJson(const QByteArray &jsonBytes) {
+    QList<MediaItem> out;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return out;
+    for (const QJsonValue &v : doc.object().value(QStringLiteral("events")).toArray()) {
+        const QJsonObject ev = v.toObject();
+        const QString guid = ev.value(QStringLiteral("guid")).toString().trimmed();
+        const QString title = ev.value(QStringLiteral("title")).toString().trimmed();
+        if (guid.isEmpty() || title.isEmpty())
+            continue;
+        QString bestMp4;
+        for (const QJsonValue &rv : ev.value(QStringLiteral("recordings")).toArray()) {
+            const QJsonObject rec = rv.toObject();
+            const QString mime = rec.value(QStringLiteral("mime_type")).toString();
+            const QString recUrl = rec.value(QStringLiteral("recording_url")).toString().trimmed();
+            if (mime == QStringLiteral("video/mp4") && recUrl.startsWith(QStringLiteral("https://"))) {
+                if (bestMp4.isEmpty() || rec.value(QStringLiteral("high_quality")).toBool(false))
+                    bestMp4 = recUrl;
+            }
+        }
+        MediaItem item;
+        item.id = QStringLiteral("ccc-") + guid.left(16);
+        item.connector = QStringLiteral("ccc");
+        item.title = title;
+        item.creator = ev.value(QStringLiteral("conference_title")).toString(QStringLiteral("media.ccc.de"));
+        item.durationSec = ev.value(QStringLiteral("length")).toInt(0);
+        item.thumbnailUrl = ev.value(QStringLiteral("thumb_url")).toString();
+        item.sourceUri = ev.value(QStringLiteral("frontend_link")).toString(
+            ev.value(QStringLiteral("url")).toString(bestMp4));
+        item.playableUrl = bestMp4;
+        if (!item.playableUrl.isEmpty() || !item.sourceUri.isEmpty())
+            out.append(item);
+    }
+    return out;
+}
+
+QList<MediaItem> ConnectorManager::searchIptvOrgJson(const QByteArray &channelsJson, const QByteArray &streamsJson,
+                                                     const QString &query, int limit) {
+    QList<MediaItem> out;
+    const QStringList terms = query.trimmed().toLower().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    if (terms.isEmpty())
+        return out;
+
+    const QJsonArray channels = QJsonDocument::fromJson(channelsJson).array();
+    const QJsonArray streams = QJsonDocument::fromJson(streamsJson).array();
+    if (channels.isEmpty() || streams.isEmpty())
+        return out;
+
+    // Map channelId -> first HTTPS HLS stream URL.
+    QHash<QString, QString> streamById;
+    streamById.reserve(streams.size());
+    for (const QJsonValue &sv : streams) {
+        const QJsonObject s = sv.toObject();
+        const QString cid = s.value(QStringLiteral("channel")).toString();
+        const QString u = s.value(QStringLiteral("url")).toString().trimmed();
+        if (!cid.isEmpty() && u.startsWith(QStringLiteral("https://")) && !streamById.contains(cid))
+            streamById.insert(cid, u);
+    }
+
+    for (const QJsonValue &cv : channels) {
+        if (out.size() >= limit)
+            break;
+        const QJsonObject c = cv.toObject();
+        if (c.value(QStringLiteral("is_nsfw")).toBool(false))
+            continue;
+        const QString cid = c.value(QStringLiteral("id")).toString();
+        const QString streamUrl = streamById.value(cid);
+        if (streamUrl.isEmpty())
+            continue;
+
+        const QString name = c.value(QStringLiteral("name")).toString();
+        const QString country = c.value(QStringLiteral("country")).toString();
+        QStringList cats;
+        for (const QJsonValue &catV : c.value(QStringLiteral("categories")).toArray())
+            cats << catV.toString();
+        const QString hay = (name + QLatin1Char(' ') + country + QLatin1Char(' ') + cats.join(QLatin1Char(' '))).toLower();
+
+        bool allMatch = true;
+        for (const QString &t : terms) {
+            if (!hay.contains(t)) {
+                allMatch = false;
+                break;
+            }
+        }
+        if (!allMatch)
+            continue;
+
+        MediaItem item;
+        item.id = QStringLiteral("iptv-") + cid;
+        item.connector = QStringLiteral("iptv_org");
+        item.title = name;
+        item.creator = cats.isEmpty() ? country : (country + QStringLiteral(" · ") + cats.first());
+        item.thumbnailUrl = c.value(QStringLiteral("logo")).toString();
+        item.sourceUri = streamUrl;
+        item.playableUrl = streamUrl;
+        item.live = true;
+        out.append(item);
+    }
+    return out;
+}
+
 QList<MediaItem> ConnectorManager::scanLocalFolder(const QString &dirPath, const QString &query, int limit) {
     QList<MediaItem> out;
     if (dirPath.isEmpty() || !QDir(dirPath).exists())
@@ -293,6 +646,79 @@ QList<MediaItem> ConnectorManager::scanLocalFolder(const QString &dirPath, const
     return out;
 }
 
+void ConnectorManager::searchIptvOrgAsync(const QString &query, int limit,
+                                          std::function<void(const QList<MediaItem> &)> cb) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    constexpr qint64 kCacheTtlMs = 24LL * 60 * 60 * 1000;
+
+    if (!m_iptvChannelsCache.isEmpty() && !m_iptvStreamsCache.isEmpty()
+        && (now - m_iptvCacheLoadedAtMs) < kCacheTtlMs) {
+        cb(searchIptvOrgJson(m_iptvChannelsCache, m_iptvStreamsCache, query, limit));
+        return;
+    }
+
+    // Try warm disk cache first (~/.cache/omarchytv/).
+    const QString cacheDir = iptvCacheDir();
+    const QString chPath = cacheDir + QStringLiteral("/iptv-org-channels.json");
+    const QString stPath = cacheDir + QStringLiteral("/iptv-org-streams.json");
+    const QFileInfo chFi(chPath);
+    const QFileInfo stFi(stPath);
+    if (chFi.exists() && stFi.exists()
+        && chFi.lastModified().msecsTo(QDateTime::currentDateTime()) < kCacheTtlMs) {
+        QFile f1(chPath), f2(stPath);
+        if (f1.open(QIODevice::ReadOnly) && f2.open(QIODevice::ReadOnly)) {
+            m_iptvChannelsCache = f1.readAll();
+            m_iptvStreamsCache = f2.readAll();
+            m_iptvCacheLoadedAtMs = now;
+            cb(searchIptvOrgJson(m_iptvChannelsCache, m_iptvStreamsCache, query, limit));
+            return;
+        }
+    }
+
+    // Fetch both static JSON endpoints in parallel and cache locally.
+    struct FetchPair {
+        int remaining = 2;
+        QByteArray ch;
+        QByteArray st;
+    };
+    auto pair = std::make_shared<FetchPair>();
+    auto onDone = [this, pair, chPath, stPath, query, limit, cb]() {
+        if (--pair->remaining > 0)
+            return;
+        if (!pair->ch.isEmpty() && !pair->st.isEmpty()) {
+            m_iptvChannelsCache = pair->ch;
+            m_iptvStreamsCache = pair->st;
+            m_iptvCacheLoadedAtMs = QDateTime::currentMSecsSinceEpoch();
+            omarchy::fs::writeAtomicFile(chPath, pair->ch);
+            omarchy::fs::writeAtomicFile(stPath, pair->st);
+            cb(searchIptvOrgJson(m_iptvChannelsCache, m_iptvStreamsCache, query, limit));
+        } else {
+            cb({});
+        }
+    };
+
+    auto fetchUrl = [this](const QString &url, std::function<void(const QByteArray &)> done) {
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(9000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
+            const QByteArray data = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            done(data);
+        });
+    };
+
+    fetchUrl(QStringLiteral("https://iptv-org.github.io/api/channels.json"), [pair, onDone](const QByteArray &d) {
+        pair->ch = d;
+        onDone();
+    });
+    fetchUrl(QStringLiteral("https://iptv-org.github.io/api/streams.json"), [pair, onDone](const QByteArray &d) {
+        pair->st = d;
+        onDone();
+    });
+}
+
 void ConnectorManager::searchAsync(const QString &query, const QStringList &connectors, int limitPerSource,
                                    SearchCallback cb) {
     const QString trimmed = query.trimmed();
@@ -305,8 +731,16 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
     if (wanted.isEmpty()) {
         if (m_youtubeEnabled)
             wanted << QStringLiteral("youtube");
+        if (m_peertubeEnabled)
+            wanted << QStringLiteral("peertube");
         if (m_archiveEnabled)
             wanted << QStringLiteral("archive");
+        if (m_nasaEnabled)
+            wanted << QStringLiteral("nasa");
+        if (m_cccEnabled)
+            wanted << QStringLiteral("ccc");
+        if (m_iptvOrgEnabled)
+            wanted << QStringLiteral("iptv_org");
         if (m_localMediaEnabled)
             wanted << QStringLiteral("local");
     }
@@ -314,7 +748,11 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
     struct FanoutState {
         int remaining = 0;
         QList<MediaItem> ytItems;
+        QList<MediaItem> ptItems;
         QList<MediaItem> iaItems;
+        QList<MediaItem> nasaItems;
+        QList<MediaItem> cccItems;
+        QList<MediaItem> iptvItems;
         QList<MediaItem> localItems;
         QStringList notes;
         SearchCallback cb;
@@ -325,53 +763,66 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
     auto finishOne = [state]() {
         if (--state->remaining > 0)
             return;
-        // Interleave results across sources so multi-source channels feel varied.
-        QList<MediaItem> merged;
-        const int maxLen = qMax(state->ytItems.size(), qMax(state->iaItems.size(), state->localItems.size()));
-        for (int i = 0; i < maxLen; ++i) {
-            if (i < state->ytItems.size())
-                merged.append(state->ytItems.at(i));
-            if (i < state->iaItems.size())
-                merged.append(state->iaItems.at(i));
-            if (i < state->localItems.size())
-                merged.append(state->localItems.at(i));
-        }
+        const QList<MediaItem> merged = deduplicateAndInterleave({
+            state->ytItems,
+            state->ptItems,
+            state->iaItems,
+            state->nasaItems,
+            state->cccItems,
+            state->iptvItems,
+            state->localItems,
+        });
         state->cb(merged, state->notes.join(QStringLiteral(" · ")));
     };
 
     const bool useYt = wanted.contains(QStringLiteral("youtube")) && m_youtubeEnabled;
+    const bool usePt = wanted.contains(QStringLiteral("peertube")) && m_peertubeEnabled;
     const bool useIa = wanted.contains(QStringLiteral("archive")) && m_archiveEnabled;
+    const bool useNasa = wanted.contains(QStringLiteral("nasa")) && m_nasaEnabled;
+    const bool useCcc = wanted.contains(QStringLiteral("ccc")) && m_cccEnabled;
+    const bool useIptv = wanted.contains(QStringLiteral("iptv_org")) && m_iptvOrgEnabled;
     const bool useLocal = wanted.contains(QStringLiteral("local")) && m_localMediaEnabled;
 
-    if (useLocal)
+    if (useLocal) {
         state->localItems = scanLocalFolder(m_localMediaDir, trimmed, limitPerSource);
+        if (!state->localItems.isEmpty())
+            state->notes << QStringLiteral("Local (%1)").arg(state->localItems.size());
+    }
 
     const QString ytDlpBin = useYt ? QStandardPaths::findExecutable(QStringLiteral("yt-dlp")) : QString();
     if (!ytDlpBin.isEmpty())
         ++state->remaining;
+    if (usePt)
+        ++state->remaining;
     if (useIa)
+        ++state->remaining;
+    if (useNasa)
+        ++state->remaining;
+    if (useCcc)
+        ++state->remaining;
+    if (useIptv)
         ++state->remaining;
 
     if (state->remaining == 0) {
-        state->cb(state->localItems, state->localItems.isEmpty() ? QStringLiteral("No connectors available") : QStringLiteral("Local library"));
+        state->cb(state->localItems, state->notes.isEmpty() ? QStringLiteral("No connectors available") : state->notes.join(QStringLiteral(" · ")));
         return;
     }
 
-    // 1. YouTube search via yt-dlp (zero API key, async QProcess with 15s kill timeout + `--` injection guard)
+    const int capped = qBound(1, limitPerSource, 10);
+
+    // 1. YouTube (yt-dlp flat search)
     if (!ytDlpBin.isEmpty()) {
         auto *proc = new QProcess(this);
         auto *killTimer = new QTimer(proc);
         killTimer->setSingleShot(true);
-        killTimer->setInterval(15000);
+        killTimer->setInterval(12000);
         connect(killTimer, &QTimer::timeout, proc, [proc] {
             if (proc->state() != QProcess::NotRunning)
                 proc->kill();
         });
         const bool isHttpUrl = trimmed.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
                                || trimmed.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive);
-        const QString searchExpr = isHttpUrl
-                                       ? trimmed
-                                       : QStringLiteral("ytsearch%1:%2").arg(qBound(1, limitPerSource, 12)).arg(trimmed);
+        const QString searchExpr = isHttpUrl ? trimmed : QStringLiteral("ytsearch%1:%2").arg(capped).arg(trimmed);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [proc, killTimer, state, finishOne](int code, QProcess::ExitStatus status) {
                     killTimer->stop();
@@ -393,11 +844,33 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
         proc->start(ytDlpBin,
                     {QStringLiteral("--dump-json"), QStringLiteral("--flat-playlist"),
                      QStringLiteral("--no-warnings"), QStringLiteral("--ignore-errors"),
-                     QStringLiteral("--playlist-end"), QString::number(qBound(1, limitPerSource, 12)),
+                     QStringLiteral("--playlist-end"), QString::number(capped),
                      QStringLiteral("--"), searchExpr});
     }
 
-    // 2. Internet Archive open cinema JSON API (async QNetworkAccessManager)
+    // 2. PeerTube / SepiaSearch (federated open video + direct HLS)
+    if (usePt) {
+        QUrl url(QStringLiteral("https://sepiasearch.org/api/v1/search/videos"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("search"), trimmed);
+        q.addQueryItem(QStringLiteral("count"), QString::number(capped));
+        q.addQueryItem(QStringLiteral("nsfw"), QStringLiteral("false"));
+        url.setQuery(q);
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            state->ptItems = parseSepiaSearchJson(body);
+            if (!state->ptItems.isEmpty())
+                state->notes << QStringLiteral("PeerTube (%1)").arg(state->ptItems.size());
+            finishOne();
+        });
+    }
+
+    // 3. Internet Archive open cinema
     if (useIa) {
         QUrl url(QStringLiteral("https://archive.org/advancedsearch.php"));
         QUrlQuery q;
@@ -408,22 +881,190 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
         q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("title"));
         q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("creator"));
         q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("runtime"));
-        q.addQueryItem(QStringLiteral("rows"), QString::number(qBound(1, limitPerSource, 10)));
+        q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("collection"));
+        q.addQueryItem(QStringLiteral("rows"), QString::number(capped));
         q.addQueryItem(QStringLiteral("output"), QStringLiteral("json"));
         url.setQuery(q);
-
         QNetworkRequest req(url);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyTV-Desktop/0.2.0"));
-        req.setTransferTimeout(8000);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
         QNetworkReply *reply = m_network.get(req);
         connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
-            const QByteArray body = reply->readAll();
-            const bool ok = (reply->error() == QNetworkReply::NoError);
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
             reply->deleteLater();
-            if (ok) {
-                state->iaItems = parseArchiveSearchJson(body);
-                if (!state->iaItems.isEmpty())
-                    state->notes << QStringLiteral("Archive.org (%1)").arg(state->iaItems.size());
+            state->iaItems = parseArchiveSearchJson(body);
+            if (!state->iaItems.isEmpty())
+                state->notes << QStringLiteral("Archive.org (%1)").arg(state->iaItems.size());
+            finishOne();
+        });
+    }
+
+    // 4. NASA Image & Video Library
+    if (useNasa) {
+        QUrl url(QStringLiteral("https://images-api.nasa.gov/search"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), trimmed);
+        q.addQueryItem(QStringLiteral("media_type"), QStringLiteral("video"));
+        q.addQueryItem(QStringLiteral("page_size"), QString::number(capped));
+        url.setQuery(q);
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            state->nasaItems = parseNasaSearchJson(body);
+            if (!state->nasaItems.isEmpty())
+                state->notes << QStringLiteral("NASA (%1)").arg(state->nasaItems.size());
+            finishOne();
+        });
+    }
+
+    // 5. media.ccc.de open tech/hacker/Linux talks
+    if (useCcc) {
+        QUrl url(QStringLiteral("https://api.media.ccc.de/public/events/search"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), trimmed);
+        url.setQuery(q);
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, capped, state, finishOne] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            state->cccItems = parseCccSearchJson(body).mid(0, capped);
+            if (!state->cccItems.isEmpty())
+                state->notes << QStringLiteral("CCC (%1)").arg(state->cccItems.size());
+            finishOne();
+        });
+    }
+
+    // 6. iptv-org Legal Live Free-to-Air TV
+    if (useIptv) {
+        searchIptvOrgAsync(trimmed, capped, [state, finishOne](const QList<MediaItem> &res) {
+            state->iptvItems = res;
+            if (!state->iptvItems.isEmpty())
+                state->notes << QStringLiteral("IPTV-org (%1)").arg(state->iptvItems.size());
+            finishOne();
+        });
+    }
+}
+
+void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const QString &fallbackQuery,
+                                            int targetNewItems, SearchCallback cb) {
+    QSet<QString> existingKeys;
+    QStringList ytChannelIds;
+    QStringList ptChannelUrls;
+    QStringList iaCollections;
+
+    for (const MediaItem &m : seeds) {
+        existingKeys.insert(m.canonicalKey());
+        if (m.connector == QStringLiteral("youtube") && !m.channelRef.isEmpty() && ytChannelIds.size() < 2)
+            ytChannelIds.append(m.channelRef);
+        else if (m.connector == QStringLiteral("peertube") && !m.channelRef.isEmpty() && ptChannelUrls.size() < 2)
+            ptChannelUrls.append(m.channelRef);
+        else if (m.connector == QStringLiteral("archive") && !m.channelRef.isEmpty() && iaCollections.size() < 1)
+            iaCollections.append(m.channelRef);
+    }
+
+    struct ExpandState {
+        int remaining = 0;
+        QList<QList<MediaItem>> buckets;
+        QStringList notes;
+        QSet<QString> exclude;
+        int limit = 10;
+        SearchCallback cb;
+    };
+    auto state = std::make_shared<ExpandState>();
+    state->exclude = existingKeys;
+    state->limit = qBound(2, targetNewItems, 20);
+    state->cb = std::move(cb);
+
+    auto finishOne = [state]() {
+        if (--state->remaining > 0)
+            return;
+        QList<MediaItem> merged = deduplicateAndInterleave(state->buckets, state->exclude);
+        if (merged.size() > state->limit)
+            merged = merged.mid(0, state->limit);
+        state->cb(merged, state->notes.join(QStringLiteral(" · ")));
+    };
+
+    const bool hasSeedEdges = !ytChannelIds.isEmpty() || !ptChannelUrls.isEmpty() || !iaCollections.isEmpty();
+    if (!hasSeedEdges) {
+        // Fallback: broaden search across open connectors using playlist title/query.
+        searchAsync(fallbackQuery.isEmpty() ? QStringLiteral("documentary visuals") : fallbackQuery, {}, 4,
+                    [existingKeys, targetNewItems, cb = std::move(cb)](const QList<MediaItem> &res, const QString &note) {
+                        QList<MediaItem> fresh = deduplicateAndInterleave({res}, existingKeys);
+                        if (fresh.size() > targetNewItems)
+                            fresh = fresh.mid(0, targetNewItems);
+                        cb(fresh, note);
+                    });
+        return;
+    }
+
+    state->remaining = ytChannelIds.size() + ptChannelUrls.size() + iaCollections.size();
+
+    // Depth-1 YouTube creator Atom RSS (zero API quota!)
+    for (const QString &chId : ytChannelIds) {
+        QNetworkRequest req{QUrl(QStringLiteral("https://www.youtube.com/feeds/videos.xml?channel_id=") + chId)};
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
+            const QByteArray xml = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            const QList<MediaItem> items = parseYoutubeAtomFeed(xml).mid(0, 6);
+            if (!items.isEmpty()) {
+                state->buckets.append(items);
+                state->notes << QStringLiteral("YT RSS (%1)").arg(items.size());
+            }
+            finishOne();
+        });
+    }
+
+    // Depth-1 PeerTube channel siblings
+    for (const QString &ptUrl : ptChannelUrls) {
+        QNetworkRequest req{QUrl(ptUrl + QStringLiteral("?count=6"))};
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            const QList<MediaItem> items = parseSepiaSearchJson(body).mid(0, 6);
+            if (!items.isEmpty()) {
+                state->buckets.append(items);
+                state->notes << QStringLiteral("PeerTube channel (%1)").arg(items.size());
+            }
+            finishOne();
+        });
+    }
+
+    // Depth-1 Internet Archive collection siblings
+    for (const QString &col : iaCollections) {
+        QUrl url(QStringLiteral("https://archive.org/advancedsearch.php"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), QStringLiteral("collection:(%1) AND mediatype:(movies)").arg(col));
+        q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("identifier"));
+        q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("title"));
+        q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("creator"));
+        q.addQueryItem(QStringLiteral("fl[]"), QStringLiteral("runtime"));
+        q.addQueryItem(QStringLiteral("rows"), QStringLiteral("6"));
+        q.addQueryItem(QStringLiteral("output"), QStringLiteral("json"));
+        url.setQuery(q);
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(7000);
+        QNetworkReply *reply = m_network.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            const QList<MediaItem> items = parseArchiveSearchJson(body);
+            if (!items.isEmpty()) {
+                state->buckets.append(items);
+                state->notes << QStringLiteral("Archive collection (%1)").arg(items.size());
             }
             finishOne();
         });
@@ -434,6 +1075,8 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     if (!item.playableUrl.isEmpty()
         && (item.playableUrl.startsWith(QStringLiteral("file://"))
             || item.connector == QStringLiteral("iptv")
+            || item.connector == QStringLiteral("iptv_org")
+            || item.connector == QStringLiteral("ccc")
             || item.connector == QStringLiteral("local"))) {
         cb(true, QUrl(item.playableUrl), {});
         return;
@@ -445,7 +1088,51 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
         return;
     }
 
-    // YouTube just-in-time single-stream resolution via yt-dlp (video+audio muxed for QtMultimedia)
+    // 1. PeerTube /api/v1/videos/{uuid} -> direct HLS master.m3u8
+    if (item.connector == QStringLiteral("peertube") && item.sourceUri.contains(QStringLiteral("/api/v1/videos/"))) {
+        QNetworkRequest req{QUrl(item.sourceUri)};
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(8000);
+        QNetworkReply *reply = m_network.get(req);
+        const QString key = item.sourceUri;
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key, cb] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            const QString stream = pickPeerTubeStreamUrl(body);
+            if (stream.isEmpty()) {
+                cb(false, {}, QStringLiteral("Could not resolve PeerTube HLS stream"));
+                return;
+            }
+            const QUrl resolved(stream);
+            m_urlCache.insert(key, {resolved, QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000});
+            cb(true, resolved, {});
+        });
+        return;
+    }
+
+    // 2. NASA collection.json -> direct MP4
+    if (item.connector == QStringLiteral("nasa") && item.sourceUri.endsWith(QStringLiteral(".json"))) {
+        QNetworkRequest req{QUrl(item.sourceUri)};
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setTransferTimeout(8000);
+        QNetworkReply *reply = m_network.get(req);
+        const QString key = item.sourceUri;
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key, cb] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            const QString mp4 = pickNasaMp4FromCollection(body);
+            if (mp4.isEmpty()) {
+                cb(false, {}, QStringLiteral("No playable MP4 found in NASA collection"));
+                return;
+            }
+            const QUrl resolved(mp4);
+            m_urlCache.insert(key, {resolved, QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000});
+            cb(true, resolved, {});
+        });
+        return;
+    }
+
+    // 3. YouTube just-in-time single-stream resolution via yt-dlp
     if (item.connector == QStringLiteral("youtube") || item.sourceUri.contains(QStringLiteral("youtube.com"))
         || item.sourceUri.contains(QStringLiteral("youtu.be"))) {
         if (!item.sourceUri.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
@@ -494,13 +1181,13 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
         return;
     }
 
-    // Internet Archive metadata -> direct MP4 resolution
+    // 4. Internet Archive metadata -> direct MP4 resolution
     if (item.connector == QStringLiteral("archive") || item.sourceUri.contains(QStringLiteral("archive.org/details/"))) {
         const QString marker = QStringLiteral("/details/");
         const qsizetype idx = item.sourceUri.indexOf(marker);
         const QString ident = idx >= 0 ? item.sourceUri.mid(idx + marker.size()).section(QLatin1Char('/'), 0, 0) : item.id.mid(3);
         QNetworkRequest req{QUrl(QStringLiteral("https://archive.org/metadata/") + ident)};
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyTV-Desktop/0.2.0"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
         const QString key = item.sourceUri;
@@ -532,7 +1219,7 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
 
 void ConnectorManager::probeStreamAsync(const QString &url, ProbeCallback cb) {
     QNetworkRequest req{QUrl(url)};
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyTV-Desktop/0.2.0"));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
     req.setTransferTimeout(5000);
     QNetworkReply *reply = m_network.head(req);
     connect(reply, &QNetworkReply::finished, this, [reply, cb] {

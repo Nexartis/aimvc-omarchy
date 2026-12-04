@@ -58,6 +58,10 @@ target_compile_options(omarchy_agent_os PUBLIC ${OMARCHY_WARN_FLAGS})
 add_library(omarchytv_core STATIC
   src/channel_model.h
   src/channel_model.cpp
+  src/playlist_codec.h
+  src/playlist_codec.cpp
+  src/playlist_items_model.h
+  src/playlist_items_model.cpp
   src/backend.h
   src/backend.cpp
   src/connectors/content_connector.h

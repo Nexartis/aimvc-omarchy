@@ -23,6 +23,9 @@
     <file>views/CommandPalette.qml</file>
     <file>views/BezzRail.qml</file>
     <file>views/BezzConsentSheet.qml</file>
+    <file>views/PlaylistEditorSheet.qml</file>
+    <file>views/SharePlaylistSheet.qml</file>
+    <file>views/ImportPlaylistSheet.qml</file>
   </qresource>
   <qresource prefix="/icons">
     <file alias="play.svg">../assets/icons/play.svg</file>
@@ -57,5 +60,16 @@
     <file alias="mic.svg">../assets/icons/mic.svg</file>
     <file alias="layers.svg">../assets/icons/layers.svg</file>
     <file alias="check.svg">../assets/icons/check.svg</file>
+    <file alias="grip-vertical.svg">../assets/icons/grip-vertical.svg</file>
+    <file alias="share-2.svg">../assets/icons/share-2.svg</file>
+    <file alias="copy.svg">../assets/icons/copy.svg</file>
+    <file alias="download.svg">../assets/icons/download.svg</file>
+    <file alias="upload.svg">../assets/icons/upload.svg</file>
+    <file alias="shuffle.svg">../assets/icons/shuffle.svg</file>
+    <file alias="undo-2.svg">../assets/icons/undo-2.svg</file>
+    <file alias="folder.svg">../assets/icons/folder.svg</file>
+    <file alias="edit-3.svg">../assets/icons/edit-3.svg</file>
+    <file alias="heart-pulse.svg">../assets/icons/heart-pulse.svg</file>
+    <file alias="external-link.svg">../assets/icons/external-link.svg</file>
   </qresource>
 </RCC>

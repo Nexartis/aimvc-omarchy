@@ -27,6 +27,8 @@
 #include "agent/omarchy_host_probe.h"
 #include "backend.h"
 #include "connectors/content_connector.h"
+#include "playlist_codec.h"
+#include "playlist_items_model.h"
 #include "platform/fs_util.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
@@ -317,6 +319,194 @@ private slots:
         QCOMPARE(reloaded.smartChannelCount(), 0);
     }
 
+    void openStreamConnectorsAndRecursiveInterleaving() {
+        // 1. PeerTube / SepiaSearch + HLS picker.
+        const QByteArray sepia = R"({"data":[{"uuid":"abc-123","name":"Open Synth Jam","duration":615,"url":"https://tilvids.com/w/abc","channel":{"host":"tilvids.com","name":"synth","displayName":"SynthVerse"},"isLive":false}]})";
+        const QList<MediaItem> pt = ConnectorManager::parseSepiaSearchJson(sepia);
+        QCOMPARE(pt.size(), 1);
+        QCOMPARE(pt[0].connector, QString("peertube"));
+        QCOMPARE(pt[0].durationSec, 615);
+        QCOMPARE(pt[0].channelRef, QString("https://tilvids.com/api/v1/video-channels/synth/videos"));
+
+        const QByteArray ptVideo = R"({"streamingPlaylists":[{"type":1,"playlistUrl":"https://tilvids.com/static/streaming-playlists/hls/abc-123/master.m3u8"}],"files":[{"resolution":{"id":720},"fileDownloadUrl":"https://tilvids.com/download/abc-720.mp4"}]})";
+        QCOMPARE(ConnectorManager::pickPeerTubeStreamUrl(ptVideo),
+                 QString("https://tilvids.com/static/streaming-playlists/hls/abc-123/master.m3u8"));
+
+        // 2. NASA Image & Video Library.
+        const QByteArray nasa = R"({"collection":{"items":[{"href":"https://images-assets.nasa.gov/video/NHQ_2024/collection.json","data":[{"nasa_id":"NHQ_2024","title":"ISS Spacewalk 4K","center":"JSC"}]}]}})";
+        const QList<MediaItem> nasaItems = ConnectorManager::parseNasaSearchJson(nasa);
+        QCOMPARE(nasaItems.size(), 1);
+        QCOMPARE(nasaItems[0].connector, QString("nasa"));
+        QCOMPARE(nasaItems[0].title, QString("ISS Spacewalk 4K"));
+
+        const QByteArray nasaColl = R"(["https://images-assets.nasa.gov/video/NHQ_2024/NHQ_2024~mobile.mp4","https://images-assets.nasa.gov/video/NHQ_2024/NHQ_2024~large.mp4"])";
+        QCOMPARE(ConnectorManager::pickNasaMp4FromCollection(nasaColl),
+                 QString("https://images-assets.nasa.gov/video/NHQ_2024/NHQ_2024~large.mp4"));
+
+        // 3. media.ccc.de open tech talks.
+        const QByteArray ccc = R"({"events":[{"guid":"ccc-38c3-1","title":"Linux Wayland Deep Dive","persons":["Ada Lovelace"],"length":2700,"frontend_link":"https://media.ccc.de/v/38c3-wayland","recordings":[{"mime_type":"video/mp4","recording_url":"https://cdn.media.ccc.de/38c3-wayland-hd.mp4","high_quality":true}]}]})";
+        const QList<MediaItem> cccItems = ConnectorManager::parseCccSearchJson(ccc);
+        QCOMPARE(cccItems.size(), 1);
+        QCOMPARE(cccItems[0].connector, QString("ccc"));
+        QCOMPARE(cccItems[0].playableUrl, QString("https://cdn.media.ccc.de/38c3-wayland-hd.mp4"));
+
+        // 4. iptv-org legal live TV index join + NSFW guard.
+        const QByteArray iptvCh = R"([{"id":"nasa.us","name":"NASA TV Public","country":"US","categories":["science"],"is_nsfw":false},{"id":"bad.xx","name":"Adult TV","country":"US","categories":["xxx"],"is_nsfw":true}])";
+        const QByteArray iptvSt = R"([{"channel":"nasa.us","url":"https://ntv1.akamaized.net/hls/live/2014075/NASA-NTV1-HLS/master.m3u8"},{"channel":"bad.xx","url":"https://evil.example/nsfw.m3u8"}])";
+        const QList<MediaItem> iptvItems = ConnectorManager::searchIptvOrgJson(iptvCh, iptvSt, "nasa science", 5);
+        QCOMPARE(iptvItems.size(), 1);
+        QCOMPARE(iptvItems[0].connector, QString("iptv_org"));
+        QVERIFY(iptvItems[0].live);
+
+        // 5. YouTube Atom RSS XML parser.
+        const QByteArray atomXml = R"(<?xml version="1.0" encoding="UTF-8"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"><title>SynthLab</title><entry><yt:videoId>xyz789</yt:videoId><title>Analog Tape Loops</title><author><name>SynthLab</name></author></entry></feed>)";
+        const QList<MediaItem> atomItems = ConnectorManager::parseYoutubeAtomFeed(atomXml);
+        QCOMPARE(atomItems.size(), 1);
+        QCOMPARE(atomItems[0].id, QString("yt-xyz789"));
+        QCOMPARE(atomItems[0].sourceUri, QString("https://www.youtube.com/watch?v=xyz789"));
+
+        // 6. Deduplication (tracking query params stripped) & round-robin interleaving.
+        MediaItem dup = atomItems[0];
+        dup.sourceUri = QStringLiteral("https://www.youtube.com/watch?v=xyz789&utm_source=share");
+        const QList<MediaItem> interleaved =
+            ConnectorManager::deduplicateAndInterleave({{atomItems[0], dup}, pt, cccItems});
+        QCOMPARE(interleaved.size(), 3);
+        QCOMPARE(interleaved[0].connector, QString("youtube"));
+        QCOMPARE(interleaved[1].connector, QString("peertube"));
+        QCOMPARE(interleaved[2].connector, QString("ccc"));
+    }
+
+    void playlistStudioCodecSharingAndUndo() {
+        SmartChannel ch;
+        ch.title = QStringLiteral("Space & Synth Night");
+        ch.folder = QStringLiteral("Late Night");
+        ch.playMode = QStringLiteral("shuffle");
+        ch.query = QStringLiteral("nasa synth");
+        ch.tags = {QStringLiteral("space"), QStringLiteral("synth")};
+
+        MediaItem a;
+        a.id = QStringLiteral("nasa-1");
+        a.connector = QStringLiteral("nasa");
+        a.title = QStringLiteral("Earth From Orbit");
+        a.creator = QStringLiteral("NASA JSC");
+        a.durationSec = 300;
+        a.sourceUri = QStringLiteral("https://images-assets.nasa.gov/video/1/collection.json");
+        a.playableUrl = QStringLiteral("https://images-assets.nasa.gov/video/1/earth~large.mp4");
+
+        MediaItem b;
+        b.id = QStringLiteral("ccc-1");
+        b.connector = QStringLiteral("ccc");
+        b.title = QStringLiteral("Wayland Compositors");
+        b.creator = QStringLiteral("CCC");
+        b.durationSec = 1800;
+        b.sourceUri = QStringLiteral("https://media.ccc.de/v/wayland");
+        b.playableUrl = QStringLiteral("https://cdn.media.ccc.de/wayland.mp4");
+
+        ch.items = {a, b};
+
+        // 1. Serverless omarchytv:// share URI round-trip + domain inspection.
+        const QString uri = PlaylistCodec::encodeShareUri(ch);
+        QVERIFY(uri.startsWith(QStringLiteral("omarchytv://playlist?v=1&d=")));
+        const PlaylistDecodeResult uriDec = PlaylistCodec::decodeShareUri(uri);
+        QVERIFY2(uriDec.ok, qPrintable(uriDec.error));
+        QCOMPARE(uriDec.channel.title, ch.title);
+        QCOMPARE(uriDec.channel.folder, ch.folder);
+        QCOMPARE(uriDec.channel.playMode, QString("shuffle"));
+        QCOMPARE(uriDec.channel.items.size(), 2);
+        QVERIFY(uriDec.domains.contains(QStringLiteral("images-assets.nasa.gov")));
+        QVERIFY(uriDec.domains.contains(QStringLiteral("cdn.media.ccc.de")));
+
+        // Security: reject forged zip-bomb header & file:// / javascript: payloads.
+        QByteArray fakeBomb(10, '\x00');
+        fakeBomb[0] = '\x7f'; // ~2 GiB uncompressed header
+        const QString bombUri = QStringLiteral("omarchytv://playlist?v=1&d=")
+                                + QString::fromLatin1(fakeBomb.toBase64(QByteArray::Base64UrlEncoding));
+        QVERIFY(!PlaylistCodec::decodeShareUri(bombUri).ok);
+
+        const QByteArray evilJson = R"JSON({"v":1,"t":"Evil","i":[{"c":"local","t":"Passwd","u":"file:///etc/passwd"},{"c":"iptv","t":"XSS","u":"javascript:alert(1)"}]})JSON";
+        const QString evilUri = QStringLiteral("omarchytv://playlist?v=1&d=")
+                                + QString::fromLatin1(qCompress(evilJson, 9).toBase64(QByteArray::Base64UrlEncoding));
+        QVERIFY(!PlaylistCodec::decodeShareUri(evilUri).ok);
+
+        // 2. Lossless JSON bundle round-trip.
+        const QByteArray bundle = PlaylistCodec::toBundleJson(ch);
+        const PlaylistDecodeResult jsonDec = PlaylistCodec::fromBundleJson(bundle);
+        QVERIFY(jsonDec.ok);
+        QCOMPARE(jsonDec.channel.items.size(), 2);
+        QCOMPARE(jsonDec.channel.folder, QString("Late Night"));
+
+        // 3. Extended M3U8 export & import round-trip.
+        const QString m3u8 = PlaylistCodec::toExtendedM3u8(ch);
+        QVERIFY(m3u8.contains(QStringLiteral("#PLAYLIST:Space & Synth Night")));
+        QVERIFY(m3u8.contains(QStringLiteral("#EXT-OMARCHY-CONNECTOR:nasa")));
+        const PlaylistDecodeResult m3uDec = PlaylistCodec::fromExtendedM3u8(m3u8);
+        QVERIFY(m3uDec.ok);
+        QCOMPARE(m3uDec.channel.title, ch.title);
+        QCOMPARE(m3uDec.channel.items.size(), 2);
+        QCOMPARE(m3uDec.channel.items[0].connector, QString("nasa"));
+
+        // 4. PlaylistItemsModel drag reorder (up + down), dedupe, remove.
+        PlaylistItemsModel model;
+        model.setItems({a, b, a});
+        QCOMPARE(model.count(), 3);
+        QCOMPARE(model.deduplicate(), 1);
+        QCOMPARE(model.count(), 2);
+        QVERIFY(model.moveItem(0, 1));
+        QCOMPARE(model.items()[0].id, b.id);
+        QVERIFY(model.moveItem(1, 0));
+        QCOMPARE(model.items()[0].id, a.id);
+        QVERIFY(model.removeItem(1));
+        QCOMPARE(model.count(), 1);
+
+        // 5. Backend merge, reorder, editor, Safe Import Preview, & Ctrl+Z Undo!
+        QTemporaryDir cfgDir;
+        Backend backend(cfgDir.path());
+        const QString id1 = backend.saveSmartChannel(ch);
+
+        SmartChannel ch2;
+        ch2.title = QStringLiteral("Extra Talks");
+        MediaItem c = b;
+        c.id = QStringLiteral("ccc-2");
+        c.title = QStringLiteral("Kernel Talk");
+        c.sourceUri = QStringLiteral("https://media.ccc.de/v/kernel");
+        c.playableUrl = QStringLiteral("https://cdn.media.ccc.de/kernel.mp4");
+        ch2.items = {b, c}; // b is duplicate with ch, c is new
+        const QString id2 = backend.saveSmartChannel(ch2);
+
+        QCOMPARE(backend.smartChannelCount(), 2);
+        QVERIFY(backend.reorderSmartChannels(id1, id2));
+        QVERIFY(backend.canUndoPlaylist());
+
+        QVERIFY(backend.mergePlaylists(id2, id1, false));
+        const SmartChannel *merged = backend.findSmartChannel(id1);
+        QVERIFY(merged);
+        QCOMPARE(merged->items.size(), 3); // a, b, c (deduplicated!)
+
+        // Undo merge restores exact 2-item state!
+        QVERIFY(backend.undoLastPlaylistChange());
+        merged = backend.findSmartChannel(id1);
+        QVERIFY(merged);
+        QCOMPARE(merged->items.size(), 2);
+
+        // Safe Import Preview never silently saves until confirmPendingImport!
+        QSignalSpy previewSpy(&backend, &Backend::importPreviewReady);
+        QVERIFY(backend.previewImportFromString(uri));
+        QCOMPARE(previewSpy.count(), 1);
+        QCOMPARE(backend.smartChannelCount(), 2);
+        const QString importedId = backend.confirmPendingImport(false);
+        QVERIFY(!importedId.isEmpty());
+        QCOMPARE(backend.smartChannelCount(), 3);
+
+        // Editor move + remove persistence.
+        QVERIFY(backend.openPlaylistEditor(id1));
+        QCOMPARE(backend.editorModel()->count(), 2);
+        backend.editorMoveItem(0, 1);
+        QCOMPARE(backend.findSmartChannel(id1)->items[0].id, b.id);
+        backend.editorRemoveItem(0);
+        QCOMPARE(backend.findSmartChannel(id1)->items.size(), 1);
+        backend.closePlaylistEditor();
+    }
+
     void bezzConsentAcpSecurityAndMcpLoopback() {
         // ACP permission gate strictly inspects structured tool names — even adversarial
         // shell/file calls whose arguments mention `omarchytv` or `bezz_` MUST be rejected!
@@ -461,7 +651,7 @@ private slots:
         const auto listResp = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})", token);
         QCOMPARE(listResp.first, 200);
         const QJsonArray tools = QJsonDocument::fromJson(listResp.second).object().value("result").toObject().value("tools").toArray();
-        QVERIFY(tools.size() >= 7);
+        QVERIFY(tools.size() >= 9);
 
         // 3. Authority gate: Observe refuses writes; Co-Drive allows smart channel creation.
         bezz.setDrivingMode("observe");
@@ -770,6 +960,23 @@ private slots:
         QTRY_VERIFY(help->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        // Playlist Studio Editor & Share sheets open cleanly with zero QML warnings.
+        const QString plId = backend.createPlaylist(QStringLiteral("Studio Test"), QStringLiteral("Demo"));
+        QVERIFY(backend.openPlaylistEditor(plId));
+        auto *editorSheet = window->findChild<QObject *>("playlistEditorSheet");
+        QVERIFY(editorSheet);
+        QMetaObject::invokeMethod(editorSheet, "open");
+        QTRY_VERIFY(editorSheet->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!editorSheet->property("visible").toBool());
+
+        auto *shareSheet = window->findChild<QObject *>("sharePlaylistSheet");
+        QVERIFY(shareSheet);
+        QMetaObject::invokeMethod(shareSheet, "openForChannel", Q_ARG(QVariant, plId));
+        QTRY_VERIFY(shareSheet->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!shareSheet->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

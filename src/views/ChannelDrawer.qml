@@ -3,7 +3,8 @@ import QtQuick.Layouts
 import OmarchyUI
 
 // Floating frosted-glass slide-over channel guide with instant search,
-// category filter chips, favorite stars, and rich channel cards.
+// category filter chips, favorite stars, double-click Playlist Studio,
+// and drag-and-drop to reorder or merge Smart Playlists.
 Item {
     id: root
 
@@ -11,10 +12,15 @@ Item {
     property bool open: false
     property bool rightToLeft: false
 
+    property string draggingChannelId: ""
+    property string draggingChannelTitle: ""
+
     signal closeRequested()
     signal openAddPlaylistRequested()
     signal openSettingsRequested()
     signal channelSelected(int sourceIndex)
+    signal editPlaylistRequested(string channelId)
+    signal sharePlaylistRequested(string channelId)
 
     function focusSearch() {
         searchField.focusInput()
@@ -23,11 +29,13 @@ Item {
     readonly property bool searchFocused: root.open && searchField.activeFocusField
 
     onOpenChanged: {
-        if (!open)
+        if (!open) {
             searchField.clearFocus()
+            draggingChannelId = ""
+        }
     }
 
-    width: Math.min(344, parent ? parent.width - 28 : 344)
+    width: Math.min(360, parent ? parent.width - 28 : 360)
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     anchors.margins: 14
@@ -49,6 +57,7 @@ Item {
     }
 
     GlassPanel {
+        id: drawerPanel
         anchors.fill: parent
         backdropSource: root.backdropSource
         fillColor: theme.glassFillStrong
@@ -65,7 +74,7 @@ Item {
             // Drawer Header
             RowLayout {
                 Layout.fillWidth: true
-                spacing: Tokens.spaceSm
+                spacing: 4
 
                 Icon {
                     name: "tv"
@@ -80,21 +89,45 @@ Item {
                     font.weight: Font.Bold
                     color: theme.foreground
                     Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                IconButton {
+                    visible: backend.canUndoPlaylist
+                    iconName: "undo-2"
+                    iconSize: 14
+                    buttonSize: 28
+                    circular: true
+                    tooltip: qsTr("Undo: %1 (Ctrl+Z)").arg(backend.undoLabel)
+                    onClicked: backend.undoLastPlaylistChange()
+                }
+
+                IconButton {
+                    iconName: "folder"
+                    iconSize: 14
+                    buttonSize: 28
+                    circular: true
+                    tooltip: qsTr("New playlist")
+                    onClicked: {
+                        const newId = backend.createPlaylist(qsTr("My Playlist"))
+                        if (newId.length > 0)
+                            root.editPlaylistRequested(newId)
+                    }
                 }
 
                 IconButton {
                     iconName: "plus"
-                    iconSize: 15
-                    buttonSize: 30
+                    iconSize: 14
+                    buttonSize: 28
                     circular: true
-                    tooltip: qsTr("Add M3U playlist (A)")
+                    tooltip: qsTr("Add M3U or import link (A)")
                     onClicked: root.openAddPlaylistRequested()
                 }
 
                 IconButton {
                     iconName: "settings"
-                    iconSize: 15
-                    buttonSize: 30
+                    iconSize: 14
+                    buttonSize: 28
                     circular: true
                     tooltip: qsTr("Channel settings (S)")
                     onClicked: root.openSettingsRequested()
@@ -102,8 +135,8 @@ Item {
 
                 IconButton {
                     iconName: "close"
-                    iconSize: 15
-                    buttonSize: 30
+                    iconSize: 14
+                    buttonSize: 28
                     circular: true
                     tooltip: qsTr("Close guide (G)")
                     onClicked: root.closeRequested()
@@ -184,164 +217,379 @@ Item {
                 }
             }
 
-            // Channel count subheader
-            Text {
+            // Channel count + playlist gesture hint
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("%Ln channels", "", backend.filteredChannels.count)
-                font.family: Tokens.monoFamily
-                font.pixelSize: Tokens.fontCaption
-                color: theme.mutedText
+                spacing: 6
+
+                Text {
+                    text: qsTr("%Ln channels", "", backend.filteredChannels.count)
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: Tokens.fontCaption
+                    color: theme.mutedText
+                }
+
+                Text {
+                    visible: backend.smartChannelCount > 0
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    text: qsTr("2x-click edit · drag to merge")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: 10
+                    color: theme.mutedText
+                    elide: Text.ElideRight
+                }
             }
 
             // Filtered channel list
-            ListView {
-                id: channelList
-                objectName: "channelList"
+            Item {
+                id: listArea
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                spacing: 6
-                model: backend.filteredChannels
 
-                delegate: Rectangle {
-                    id: rowCard
-                    required property string channelId
-                    required property string title
-                    required property string subtitle
-                    required property string category
-                    required property string badge
-                    required property bool live
-                    required property bool favorite
-                    required property int sourceIndex
+                ListView {
+                    id: channelList
+                    objectName: "channelList"
+                    anchors.fill: parent
+                    clip: true
+                    spacing: 6
+                    model: backend.filteredChannels
 
-                    readonly property bool isCurrent: backend.currentIndex === sourceIndex
+                    delegate: Item {
+                        id: rowWrap
+                        required property string channelId
+                        required property string title
+                        required property string subtitle
+                        required property string category
+                        required property string badge
+                        required property string kind
+                        required property bool live
+                        required property bool favorite
+                        required property int sourceIndex
 
-                    width: channelList.width
-                    height: 68
-                    radius: theme.controlRadius > 0 ? theme.controlRadius : 10
-                    color: isCurrent ? theme.accentSoft
-                         : (cardHover.containsMouse ? theme.surfaceRaised : theme.surface2)
-                    border.width: 1
-                    border.color: isCurrent ? theme.accent : (cardHover.containsMouse ? theme.hairlineStrong : theme.hairline)
+                        readonly property bool isCurrent: backend.currentIndex === sourceIndex
+                        readonly property bool isSmart: kind === "smart"
+                        readonly property bool isDraggingThis: root.draggingChannelId === channelId
+                        property string dropZone: "" // "before" | "merge" | "after"
 
-                    Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
-                    Behavior on border.color { ColorAnimation { duration: Tokens.durationMicro } }
+                        width: channelList.width
+                        height: 68
 
-                    // Active left accent bar
-                    Rectangle {
-                        visible: rowCard.isCurrent
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.margins: 8
-                        width: 3
-                        radius: 2
-                        color: theme.accent
-                    }
+                        // DropArea on Smart Playlists for Drag-to-Reorder (edges) or Drag-to-Merge (center)
+                        DropArea {
+                            id: playlistDrop
+                            anchors.fill: parent
+                            keys: ["smart-playlist"]
+                            enabled: rowWrap.isSmart && root.draggingChannelId.length > 0
+                                     && root.draggingChannelId !== rowWrap.channelId
 
-                    MouseArea {
-                        id: cardHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.channelSelected(rowCard.sourceIndex)
-                    }
+                            function updateZone(dy) {
+                                if (dy < height * 0.25)
+                                    rowWrap.dropZone = "before"
+                                else if (dy > height * 0.75)
+                                    rowWrap.dropZone = "after"
+                                else
+                                    rowWrap.dropZone = "merge"
+                            }
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: rowCard.isCurrent ? 16 : 12
-                        anchors.rightMargin: 10
-                        spacing: Tokens.spaceSm
+                            onEntered: function(drag) { updateZone(drag.y) }
+                            onPositionChanged: function(drag) { updateZone(drag.y) }
+                            onExited: rowWrap.dropZone = ""
+                            onDropped: function(drop) {
+                                const srcId = root.draggingChannelId
+                                const zone = rowWrap.dropZone
+                                rowWrap.dropZone = ""
+                                if (srcId.length > 0 && srcId !== rowWrap.channelId) {
+                                    if (zone === "merge")
+                                        backend.mergePlaylists(srcId, rowWrap.channelId, false)
+                                    else
+                                        backend.reorderSmartChannels(srcId, rowWrap.channelId)
+                                }
+                                drop.accept()
+                            }
+                        }
+
+                        // Reorder edge insertion indicator
+                        Rectangle {
+                            visible: playlistDrop.containsDrag && (rowWrap.dropZone === "before" || rowWrap.dropZone === "after")
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: rowWrap.dropZone === "before" ? parent.top : undefined
+                            anchors.bottom: rowWrap.dropZone === "after" ? parent.bottom : undefined
+                            height: 2
+                            radius: 1
+                            color: theme.accent
+                            z: 10
+                        }
 
                         Rectangle {
-                            implicitWidth: 36
-                            implicitHeight: 36
-                            radius: theme.controlRadius > 0 ? theme.controlRadius : 8
-                            color: rowCard.isCurrent ? theme.accent : theme.surface1
+                            id: rowCard
+                            anchors.fill: parent
+                            radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+                            color: (playlistDrop.containsDrag && rowWrap.dropZone === "merge")
+                                 ? theme.accentSoft
+                                 : (rowWrap.isCurrent ? theme.accentSoft
+                                    : (cardHover.containsMouse ? theme.surfaceRaised : theme.surface2))
+                            border.width: (playlistDrop.containsDrag && rowWrap.dropZone === "merge") ? 2 : 1
+                            border.color: (playlistDrop.containsDrag && rowWrap.dropZone === "merge")
+                                        ? theme.accent
+                                        : (rowWrap.isCurrent ? theme.accent
+                                           : (cardHover.containsMouse ? theme.hairlineStrong : theme.hairline))
+                            opacity: rowWrap.isDraggingThis ? 0.4 : 1.0
 
-                            Icon {
+                            Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
+                            Behavior on border.color { ColorAnimation { duration: Tokens.durationMicro } }
+
+                            // Active left accent bar
+                            Rectangle {
+                                visible: rowWrap.isCurrent
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.margins: 8
+                                width: 3
+                                radius: 2
+                                color: theme.accent
+                            }
+
+                            MouseArea {
+                                id: cardHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.channelSelected(rowWrap.sourceIndex)
+                                onDoubleClicked: {
+                                    if (rowWrap.isSmart)
+                                        root.editPlaylistRequested(rowWrap.channelId)
+                                }
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: rowWrap.isSmart ? 6 : (rowWrap.isCurrent ? 16 : 12)
+                                anchors.rightMargin: 8
+                                spacing: 6
+
+                                // Drag grip handle for Smart Playlists
+                                Item {
+                                    visible: rowWrap.isSmart
+                                    implicitWidth: 18
+                                    implicitHeight: 40
+
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: "grip-vertical"
+                                        size: 14
+                                        color: dragGrip.containsMouse || rowWrap.isDraggingThis
+                                               ? theme.accent : theme.mutedText
+                                    }
+
+                                    MouseArea {
+                                        id: dragGrip
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        drag.target: playlistGhost
+                                        drag.axis: Drag.YAxis
+                                        onPressed: function(mouse) {
+                                            root.draggingChannelId = rowWrap.channelId
+                                            root.draggingChannelTitle = rowWrap.title
+                                            const pt = mapToItem(listArea, mouse.x, mouse.y)
+                                            playlistGhost.x = 6
+                                            playlistGhost.y = pt.y - playlistGhost.height / 2
+                                            playlistGhost.Drag.active = true
+                                        }
+                                        onReleased: {
+                                            playlistGhost.Drag.drop()
+                                            playlistGhost.Drag.active = false
+                                            root.draggingChannelId = ""
+                                        }
+                                        onCanceled: {
+                                            playlistGhost.Drag.active = false
+                                            root.draggingChannelId = ""
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    implicitWidth: 34
+                                    implicitHeight: 34
+                                    radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                                    color: rowWrap.isCurrent ? theme.accent : theme.surface1
+
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: rowWrap.live ? "radio" : (rowWrap.isSmart ? "layers" : "film")
+                                        size: 15
+                                        color: rowWrap.isCurrent ? theme.accentForeground : theme.secondaryText
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: rowWrap.title
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: Tokens.fontBody
+                                        font.weight: rowWrap.isCurrent ? Font.Bold : Font.Medium
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: rowWrap.subtitle.length > 0 ? rowWrap.subtitle : rowWrap.category
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: Tokens.fontCaption
+                                        color: theme.mutedText
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                // Smart playlist quick Edit & Share buttons on hover
+                                IconButton {
+                                    visible: rowWrap.isSmart && cardHover.containsMouse
+                                    iconName: "edit-3"
+                                    iconSize: 13
+                                    buttonSize: 26
+                                    circular: true
+                                    tooltip: qsTr("Edit playlist (double-click)")
+                                    onClicked: root.editPlaylistRequested(rowWrap.channelId)
+                                }
+
+                                IconButton {
+                                    visible: rowWrap.isSmart && cardHover.containsMouse
+                                    iconName: "share-2"
+                                    iconSize: 13
+                                    buttonSize: 26
+                                    circular: true
+                                    tooltip: qsTr("Share or export playlist")
+                                    onClicked: root.sharePlaylistRequested(rowWrap.channelId)
+                                }
+
+                                PillBadge {
+                                    visible: !(rowWrap.isSmart && cardHover.containsMouse)
+                                    text: rowWrap.badge
+                                    variant: rowWrap.live ? "live" : "subtle"
+                                    pulsing: rowWrap.live && rowWrap.isCurrent
+                                }
+
+                                IconButton {
+                                    iconName: rowWrap.favorite ? "star-filled" : "star"
+                                    iconSize: 13
+                                    buttonSize: 26
+                                    circular: true
+                                    active: rowWrap.favorite
+                                    opacity: rowWrap.favorite || cardHover.containsMouse ? 1.0 : 0.35
+                                    tooltip: qsTr("Toggle favorite")
+                                    onClicked: backend.toggleFavorite(rowWrap.channelId)
+                                }
+                            }
+
+                            // "Drop to merge" pill overlay
+                            Rectangle {
+                                visible: playlistDrop.containsDrag && rowWrap.dropZone === "merge"
                                 anchors.centerIn: parent
-                                name: rowCard.live ? "radio" : "film"
-                                size: 16
-                                color: rowCard.isCurrent ? theme.accentForeground : theme.secondaryText
+                                width: mergeText.implicitWidth + 24
+                                height: 26
+                                radius: 13
+                                color: theme.accent
+                                z: 12
+
+                                Text {
+                                    id: mergeText
+                                    anchors.centerIn: parent
+                                    text: qsTr("Drop to merge")
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    color: theme.accentForeground
+                                }
                             }
                         }
+                    }
 
-                        ColumnLayout {
+                    // Empty filtered state
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        width: parent.width - 32
+                        visible: channelList.count === 0
+                        spacing: Tokens.spaceSm
+
+                        Icon {
+                            Layout.alignment: Qt.AlignHCenter
+                            name: "search"
+                            size: 26
+                            color: theme.mutedText
+                        }
+
+                        Text {
                             Layout.fillWidth: true
-                            spacing: 2
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: rowCard.title
-                                font.family: Tokens.sansFamily
-                                font.pixelSize: Tokens.fontBody
-                                font.weight: rowCard.isCurrent ? Font.Bold : Font.Medium
-                                color: theme.foreground
-                                elide: Text.ElideRight
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: rowCard.subtitle.length > 0 ? rowCard.subtitle : rowCard.category
-                                font.family: Tokens.sansFamily
-                                font.pixelSize: Tokens.fontCaption
-                                color: theme.mutedText
-                                elide: Text.ElideRight
-                            }
+                            text: qsTr("No matching channels")
+                            horizontalAlignment: Text.AlignHCenter
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBody
+                            font.weight: Font.Medium
+                            color: theme.secondaryText
+                            wrapMode: Text.Wrap
                         }
 
-                        PillBadge {
-                            text: rowCard.badge
-                            variant: rowCard.live ? "live" : "subtle"
-                            pulsing: rowCard.live && rowCard.isCurrent
-                        }
-
-                        IconButton {
-                            iconName: rowCard.favorite ? "star-filled" : "star"
-                            iconSize: 14
-                            buttonSize: 28
-                            circular: true
-                            active: rowCard.favorite
-                            opacity: rowCard.favorite || cardHover.containsMouse ? 1.0 : 0.35
-                            tooltip: qsTr("Toggle favorite")
-                            onClicked: backend.toggleFavorite(rowCard.channelId)
+                        ActionButton {
+                            Layout.alignment: Qt.AlignHCenter
+                            variant: "ghost"
+                            text: qsTr("Reset filters")
+                            onClicked: {
+                                backend.filteredChannels.searchQuery = ""
+                                backend.filteredChannels.categoryFilter = "all"
+                            }
                         }
                     }
                 }
 
-                // Empty filtered state
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    width: parent.width - 32
-                    visible: channelList.count === 0
-                    spacing: Tokens.spaceSm
+                // Floating ghost pill when dragging a playlist
+                Rectangle {
+                    id: playlistGhost
+                    visible: root.draggingChannelId.length > 0
+                    width: listArea.width - 12
+                    height: 48
+                    radius: theme.controlRadius > 0 ? theme.controlRadius : 10
+                    color: theme.surfaceRaised
+                    border.width: 2
+                    border.color: theme.accent
+                    opacity: 0.94
+                    z: 50
 
-                    Icon {
-                        Layout.alignment: Qt.AlignHCenter
-                        name: "search"
-                        size: 26
-                        color: theme.mutedText
-                    }
+                    Drag.keys: ["smart-playlist"]
+                    Drag.hotSpot.x: width / 2
+                    Drag.hotSpot.y: height / 2
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("No matching channels")
-                        horizontalAlignment: Text.AlignHCenter
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.fontBody
-                        font.weight: Font.Medium
-                        color: theme.secondaryText
-                        wrapMode: Text.Wrap
-                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 8
 
-                    ActionButton {
-                        Layout.alignment: Qt.AlignHCenter
-                        variant: "ghost"
-                        text: qsTr("Reset filters")
-                        onClicked: {
-                            backend.filteredChannels.searchQuery = ""
-                            backend.filteredChannels.categoryFilter = "all"
+                        Icon {
+                            name: "layers"
+                            size: 15
+                            color: theme.accent
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.draggingChannelTitle
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBodySmall
+                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+
+                        PillBadge {
+                            text: qsTr("DRAG")
+                            variant: "accent"
                         }
                     }
                 }

@@ -42,7 +42,11 @@ class BezzController : public QObject {
     Q_PROPERTY(QString activeToolLabel READ activeToolLabel NOTIFY chatChanged)
     Q_PROPERTY(QVariantList chatEntries READ chatEntries NOTIFY chatChanged)
     Q_PROPERTY(bool youtubeEnabled READ youtubeEnabled WRITE setYoutubeEnabled NOTIFY connectorsChanged)
+    Q_PROPERTY(bool peertubeEnabled READ peertubeEnabled WRITE setPeertubeEnabled NOTIFY connectorsChanged)
     Q_PROPERTY(bool archiveEnabled READ archiveEnabled WRITE setArchiveEnabled NOTIFY connectorsChanged)
+    Q_PROPERTY(bool nasaEnabled READ nasaEnabled WRITE setNasaEnabled NOTIFY connectorsChanged)
+    Q_PROPERTY(bool cccEnabled READ cccEnabled WRITE setCccEnabled NOTIFY connectorsChanged)
+    Q_PROPERTY(bool iptvOrgEnabled READ iptvOrgEnabled WRITE setIptvOrgEnabled NOTIFY connectorsChanged)
     Q_PROPERTY(bool localMediaEnabled READ localMediaEnabled WRITE setLocalMediaEnabled NOTIFY connectorsChanged)
 
 public:
@@ -71,10 +75,18 @@ public:
     QVariantList chatEntries() const { return m_chatEntries; }
 
     bool youtubeEnabled() const;
+    bool peertubeEnabled() const;
     bool archiveEnabled() const;
+    bool nasaEnabled() const;
+    bool cccEnabled() const;
+    bool iptvOrgEnabled() const;
     bool localMediaEnabled() const;
     void setYoutubeEnabled(bool on);
+    void setPeertubeEnabled(bool on);
     void setArchiveEnabled(bool on);
+    void setNasaEnabled(bool on);
+    void setCccEnabled(bool on);
+    void setIptvOrgEnabled(bool on);
     void setLocalMediaEnabled(bool on);
 
     void setDrivingMode(const QString &mode);
