@@ -550,6 +550,12 @@ ModalSheet {
                                             color: theme.mutedText
                                             elide: Text.ElideRight
                                         }
+
+                                        PillBadge {
+                                            visible: !!modelData.isDefault
+                                            text: qsTr("DEFAULT")
+                                            variant: "accent"
+                                        }
                                     }
                                 }
                             }

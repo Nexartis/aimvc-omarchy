@@ -151,6 +151,9 @@ public:
     static QJsonObject buildPublishTargetPayload(const QString &siteDid, const QString &showrunnerDid,
                                                  const QString &showrunnerSlug,
                                                  const QStringList &cumulativePublishedSites);
+    static QVariantList parseAndOrderShowrunnerSites(const QJsonArray &sitesArray,
+                                                     const QSet<QString> &prevSelected,
+                                                     bool applyDefaultSelection);
 
 signals:
     void stateChanged();
@@ -196,6 +199,7 @@ private:
 
     QVariantList m_showrunnerSites;
     bool m_sitesLoading = false;
+    bool m_hasAppliedDefaultSiteSelection = false;
     QString m_sitesError;
 
     QVariantList m_creatorSearchResults;

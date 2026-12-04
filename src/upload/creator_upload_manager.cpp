@@ -354,6 +354,46 @@ QJsonObject CreatorUploadManager::buildPublishPayload(const QString &title, cons
     return root;
 }
 
+QVariantList CreatorUploadManager::parseAndOrderShowrunnerSites(const QJsonArray &sitesArray,
+                                                                const QSet<QString> &prevSelected,
+                                                                bool applyDefaultSelection) {
+    QVariantList preferred;
+    QVariantList others;
+    for (const QJsonValue &v : sitesArray) {
+        const QJsonObject o = v.toObject();
+        const QString status = o.value(QStringLiteral("status")).toString(QStringLiteral("active")).toLower();
+        if (status != QStringLiteral("active"))
+            continue;
+        const QString siteDid = o.value(QStringLiteral("site_did")).toString(o.value(QStringLiteral("siteDid")).toString()).trimmed();
+        const QString srDid = o.value(QStringLiteral("showrunner_did")).toString(o.value(QStringLiteral("showrunnerDid")).toString()).trimmed();
+        const QString srSlug = o.value(QStringLiteral("showrunner_slug")).toString(o.value(QStringLiteral("showrunnerSlug")).toString()).trimmed();
+        const QString domain = o.value(QStringLiteral("domain")).toString().trimmed();
+        const QString name = o.value(QStringLiteral("name")).toString(domain.isEmpty() ? srSlug : domain).trimmed();
+        if (siteDid.isEmpty())
+            continue;
+        const bool isDefault = domain.compare(QStringLiteral("omarchyrocks.com"), Qt::CaseInsensitive) == 0 ||
+                               srSlug.compare(QStringLiteral("c26u"), Qt::CaseInsensitive) == 0;
+        const bool selected = prevSelected.isEmpty() && applyDefaultSelection
+                                  ? isDefault
+                                  : prevSelected.contains(siteDid);
+        const QVariantMap entry{
+            {QStringLiteral("siteDid"), siteDid},
+            {QStringLiteral("showrunnerDid"), srDid},
+            {QStringLiteral("showrunnerSlug"), srSlug},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("domain"), domain},
+            {QStringLiteral("isDefault"), isDefault},
+            {QStringLiteral("selected"), selected},
+        };
+        if (isDefault)
+            preferred.append(entry);
+        else
+            others.append(entry);
+    }
+    preferred.append(others);
+    return preferred;
+}
+
 QJsonObject CreatorUploadManager::buildPublishTargetPayload(const QString &siteDid, const QString &showrunnerDid,
                                                             const QString &showrunnerSlug,
                                                             const QStringList &cumulativePublishedSites) {
@@ -514,28 +554,10 @@ void CreatorUploadManager::loadShowrunners() {
                     prevSelected.insert(v.toMap().value(QStringLiteral("siteDid")).toString());
             }
 
-            m_showrunnerSites.clear();
-            for (const QJsonValue &v : arr) {
-                const QJsonObject o = v.toObject();
-                const QString status = o.value(QStringLiteral("status")).toString(QStringLiteral("active")).toLower();
-                if (status != QStringLiteral("active"))
-                    continue;
-                const QString siteDid = o.value(QStringLiteral("site_did")).toString(o.value(QStringLiteral("siteDid")).toString()).trimmed();
-                const QString srDid = o.value(QStringLiteral("showrunner_did")).toString(o.value(QStringLiteral("showrunnerDid")).toString()).trimmed();
-                const QString srSlug = o.value(QStringLiteral("showrunner_slug")).toString(o.value(QStringLiteral("showrunnerSlug")).toString()).trimmed();
-                const QString domain = o.value(QStringLiteral("domain")).toString().trimmed();
-                const QString name = o.value(QStringLiteral("name")).toString(domain.isEmpty() ? srSlug : domain).trimmed();
-                if (siteDid.isEmpty())
-                    continue;
-                m_showrunnerSites.append(QVariantMap{
-                    {QStringLiteral("siteDid"), siteDid},
-                    {QStringLiteral("showrunnerDid"), srDid},
-                    {QStringLiteral("showrunnerSlug"), srSlug},
-                    {QStringLiteral("name"), name},
-                    {QStringLiteral("domain"), domain},
-                    {QStringLiteral("selected"), prevSelected.contains(siteDid)},
-                });
-            }
+            m_showrunnerSites = parseAndOrderShowrunnerSites(
+                arr, prevSelected, !m_hasAppliedDefaultSiteSelection);
+            if (!m_showrunnerSites.isEmpty())
+                m_hasAppliedDefaultSiteSelection = true;
             m_sitesError.clear();
             emit sitesChanged();
         });
@@ -543,6 +565,7 @@ void CreatorUploadManager::loadShowrunners() {
 }
 
 void CreatorUploadManager::toggleShowrunnerSite(const QString &siteDid) {
+    m_hasAppliedDefaultSiteSelection = true;
     for (int i = 0; i < m_showrunnerSites.size(); ++i) {
         QVariantMap row = m_showrunnerSites.at(i).toMap();
         if (row.value(QStringLiteral("siteDid")).toString() == siteDid) {
@@ -555,6 +578,7 @@ void CreatorUploadManager::toggleShowrunnerSite(const QString &siteDid) {
 }
 
 void CreatorUploadManager::selectAllShowrunners(bool selected) {
+    m_hasAppliedDefaultSiteSelection = true;
     for (int i = 0; i < m_showrunnerSites.size(); ++i) {
         QVariantMap row = m_showrunnerSites.at(i).toMap();
         row.insert(QStringLiteral("selected"), selected);

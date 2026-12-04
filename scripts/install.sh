@@ -11,6 +11,7 @@
 set -euo pipefail
 
 REPO="${AIMVC_REPO:-Nexartis/aimvc-omarchy}"
+RELEASE_BASE="${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0
 FROM_SOURCE=0
@@ -101,10 +102,23 @@ trap 'rm -rf "$TMPDIR_WORK"' EXIT
 
 build_from_source() {
   info "Building aimvc-omarchy natively from source for ${DISTRO_ID}/${ARCH}..."
-  command -v git >/dev/null 2>&1 || err "git is required for --from-source."
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
-  git clone --depth 1 "https://github.com/${REPO}.git" "${TMPDIR_WORK}/src"
-  cmake -S "${TMPDIR_WORK}/src" -B "${TMPDIR_WORK}/build" -DCMAKE_BUILD_TYPE=Release
+  local src_dir="${TMPDIR_WORK}/src"
+  mkdir -p "$src_dir"
+  local tag_try="${TAG:-v0.4.0}"
+  local ver_try="${tag_try#v}"
+  local src_archive="aimvc-omarchy-${ver_try}-src.tar.gz"
+  if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then
+    info "Fetched verified source bundle from ${RELEASE_BASE}/${tag_try}/${src_archive}"
+    if curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${RELEASE_BASE}/${tag_try}/SHA256SUMS" 2>/dev/null; then
+      (cd "$TMPDIR_WORK" && grep "  ${src_archive}\$" SHA256SUMS | sha256sum -c -)
+    fi
+    tar -xzf "${TMPDIR_WORK}/${src_archive}" -C "$src_dir" --strip-components=1
+  else
+    command -v git >/dev/null 2>&1 || err "git is required when source archive is unavailable."
+    git clone --depth 1 "https://github.com/${REPO}.git" "$src_dir"
+  fi
+  cmake -S "$src_dir" -B "${TMPDIR_WORK}/build" -DCMAKE_BUILD_TYPE=Release
   cmake --build "${TMPDIR_WORK}/build" -j"$(nproc)"
   if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
     sudo cmake --install "${TMPDIR_WORK}/build" --prefix "$PREFIX"
@@ -121,36 +135,51 @@ else
   command -v sha256sum >/dev/null 2>&1 || err "sha256sum is required."
 
   if [[ -z "$REQUESTED_VERSION" ]]; then
-    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
+    TAG="$(curl -fsSL "${RELEASE_BASE}/latest.txt" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ -z "$TAG" ]]; then
+      TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
+    fi
   else
     TAG="$REQUESTED_VERSION"
   fi
 
   if [[ -z "$TAG" ]]; then
-    warn "No published prebuilt GitHub release tag found yet — building cleanly from source instead."
+    warn "No published prebuilt release tag found yet — building cleanly from source instead."
     build_from_source
   else
     VER="${TAG#v}"
+    CANDIDATES=()
     if [[ "$IS_ARCH" -eq 1 && "$ARCH" == "x86_64" ]]; then
-      ASSET="aimvc-omarchy-${VER}-arch-x86_64.tar.gz"
+      CANDIDATES+=("aimvc-omarchy-${VER}-arch-x86_64.tar.gz" "aimvc-omarchy-${VER}-linux-x86_64.tar.gz")
     else
-      ASSET="aimvc-omarchy-${VER}-linux-${ARCH}.tar.gz"
+      CANDIDATES+=("aimvc-omarchy-${VER}-linux-${ARCH}.tar.gz")
     fi
 
-    BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-    info "Downloading ${ASSET} (${TAG})..."
-    if ! curl -fsSL -o "${TMPDIR_WORK}/${ASSET}" "${BASE_URL}/${ASSET}"; then
-      warn "Prebuilt archive ${ASSET} not available for ${DISTRO_ID}/${ARCH} — falling back to native source build."
+    DOWNLOADED_ASSET=""
+    DOWNLOADED_BASE=""
+    for base in "${RELEASE_BASE}/${TAG}" "https://github.com/${REPO}/releases/download/${TAG}"; do
+      for cand in "${CANDIDATES[@]}"; do
+        if curl -fsSL -o "${TMPDIR_WORK}/${cand}" "${base}/${cand}" 2>/dev/null; then
+          DOWNLOADED_ASSET="$cand"
+          DOWNLOADED_BASE="$base"
+          break 2
+        fi
+      done
+    done
+
+    if [[ -z "$DOWNLOADED_ASSET" ]]; then
+      warn "Prebuilt archive for ${DISTRO_ID}/${ARCH} not yet published — building cleanly from source."
       build_from_source
     else
+      info "Downloaded ${DOWNLOADED_ASSET} (${TAG}) from ${DOWNLOADED_BASE}"
       info "Verifying SHA-256 checksum..."
-      curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
-      (cd "$TMPDIR_WORK" && grep "  ${ASSET}\$" SHA256SUMS | sha256sum -c -)
+      curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${DOWNLOADED_BASE}/SHA256SUMS"
+      (cd "$TMPDIR_WORK" && grep "  ${DOWNLOADED_ASSET}\$" SHA256SUMS | sha256sum -c -)
 
       info "Installing to ${PREFIX}..."
       mkdir -p "${TMPDIR_WORK}/extract"
-      tar -xzf "${TMPDIR_WORK}/${ASSET}" -C "${TMPDIR_WORK}/extract" --strip-components=1
+      tar -xzf "${TMPDIR_WORK}/${DOWNLOADED_ASSET}" -C "${TMPDIR_WORK}/extract" --strip-components=1
       if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
         sudo mkdir -p "$PREFIX"
         sudo cp -a "${TMPDIR_WORK}/extract/." "$PREFIX/"

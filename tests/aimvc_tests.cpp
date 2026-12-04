@@ -1946,6 +1946,36 @@ private slots:
         freshBe.tuneSkinDefault("mvc-live", {}, {}, {}, {}, {}, 0, /*isAutoLaunch=*/true);
         QCOMPARE(enrollSpy.count(), 0);
         QVERIFY(freshBe.currentChannelId() != QString("mvc-live"));
+
+        // 8. Default Showrunner selection pins & pre-selects omarchyrocks.com (c26u) first.
+        QJsonArray mockSites;
+        mockSites.append(QJsonObject{
+            {"site_did", "did:webvh:prod.ocmeregistry.com:showrunner:aimv:site:aimv"},
+            {"showrunner_did", "did:webvh:prod.ocmeregistry.com:showrunner:aimv"},
+            {"showrunner_slug", "aimv"},
+            {"domain", "musicvideoshow.ai"},
+            {"name", "AI Music Video Show"},
+            {"status", "active"},
+        });
+        mockSites.append(QJsonObject{
+            {"site_did", "did:webvh:prod.ocmeregistry.com:showrunner:c26u:site:c26u"},
+            {"showrunner_did", "did:webvh:prod.ocmeregistry.com:showrunner:c26u"},
+            {"showrunner_slug", "c26u"},
+            {"domain", "omarchyrocks.com"},
+            {"name", "Omarchy Rocks"},
+            {"status", "active"},
+        });
+        const QVariantList ordered =
+            CreatorUploadManager::parseAndOrderShowrunnerSites(mockSites, {}, /*applyDefaultSelection=*/true);
+        QCOMPARE(ordered.size(), 2);
+        QCOMPARE(ordered.at(0).toMap().value("domain").toString(), QString("omarchyrocks.com"));
+        QVERIFY(ordered.at(0).toMap().value("isDefault").toBool());
+        QVERIFY(ordered.at(0).toMap().value("selected").toBool());
+        QVERIFY(!ordered.at(1).toMap().value("selected").toBool());
+        // Respects explicit user deselection on subsequent refreshes.
+        const QVariantList afterClear =
+            CreatorUploadManager::parseAndOrderShowrunnerSites(mockSites, {}, /*applyDefaultSelection=*/false);
+        QVERIFY(!afterClear.at(0).toMap().value("selected").toBool());
     }
 };
 
