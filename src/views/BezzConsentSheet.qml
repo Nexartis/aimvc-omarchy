@@ -221,22 +221,24 @@ ModalSheet {
         onToggled: function(v) { root.scopeSafeWrites = v }
     }
 
-    // Startup authority mode selector
-    RowLayout {
+    // Startup authority mode selector (stacks cleanly on narrow quarter-tiles)
+    GridLayout {
         Layout.fillWidth: true
-        spacing: Tokens.spaceMd
+        columns: root.width < 480 ? 1 : 2
+        columnSpacing: Tokens.spaceMd
+        rowSpacing: Tokens.spaceSm
 
         Text {
+            Layout.fillWidth: true
             text: qsTr("Startup authority")
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBodySmall
             color: theme.secondaryText
         }
 
-        Item { Layout.fillWidth: true }
-
         Rectangle {
-            implicitWidth: 240
+            Layout.fillWidth: root.width < 480
+            Layout.preferredWidth: root.width < 480 ? -1 : 240
             implicitHeight: 32
             radius: theme.controlRadius > 0 ? theme.controlRadius : 8
             color: theme.surface2

@@ -39,6 +39,7 @@ class BezzController : public QObject {
     Q_PROPERTY(bool wheelHeld READ wheelHeld NOTIFY modeChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY chatChanged)
     Q_PROPERTY(QString streamingText READ streamingText NOTIFY chatChanged)
+    Q_PROPERTY(QString streamingRichText READ streamingRichText NOTIFY chatChanged)
     Q_PROPERTY(QString activeToolLabel READ activeToolLabel NOTIFY chatChanged)
     Q_PROPERTY(QVariantList chatEntries READ chatEntries NOTIFY chatChanged)
     Q_PROPERTY(bool youtubeEnabled READ youtubeEnabled WRITE setYoutubeEnabled NOTIFY connectorsChanged)
@@ -71,6 +72,7 @@ public:
     bool wheelHeld() const { return m_wheelHeld; }
     bool busy() const { return m_busy; }
     QString streamingText() const { return m_streamingText; }
+    QString streamingRichText() const { return formatBezzRichText(m_streamingText); }
     QString activeToolLabel() const { return m_activeToolLabel; }
     QVariantList chatEntries() const { return m_chatEntries; }
 
@@ -104,9 +106,10 @@ public:
     Q_INVOKABLE void clearChat();
 
     Q_INVOKABLE void sendMessage(const QString &text);
+    Q_INVOKABLE void surpriseMe();
     Q_INVOKABLE void playCardItem(const QVariantMap &itemMap);
-    Q_INVOKABLE void saveSmartChannelFromCard(int chatSeq, const QString &title, const QString &query,
-                                              const QVariantList &items, bool tuneImmediately = true);
+    Q_INVOKABLE QString saveSmartChannelFromCard(int chatSeq, const QString &title, const QString &query,
+                                                 const QVariantList &items, bool tuneImmediately = true);
     Q_INVOKABLE void tuneChannelId(const QString &channelId);
     Q_INVOKABLE void removeSmartChannel(const QString &channelId);
 
@@ -116,6 +119,8 @@ public:
     static QJsonArray mcpToolSpecs();
 
     static QString deriveSmartChannelTitle(const QString &prompt);
+    static QString formatBezzRichText(const QString &raw);
+    static QString formatTotalDuration(const QList<MediaItem> &items);
 
 signals:
     void hostChanged();
@@ -129,6 +134,7 @@ signals:
 private:
     void connectSelectedTransport();
     void appendChat(const QString &sender, const QString &text, const QVariantMap &card = {});
+    QVariantMap buildSmartChannelCard(const SmartChannel &sc, const QString &sourceNote = {}) const;
     void runLocalCurator(const QString &prompt);
     void dispatchOsAgentTurn(const QString &prompt);
     QString buildSystemContext() const;
@@ -153,6 +159,8 @@ private:
     QString m_lastPrompt;
     QString m_streamingText;
     QString m_activeToolLabel;
+    QVariantMap m_turnPendingCard;
     QVariantList m_chatEntries;
     int m_nextChatSeq = 1;
+    int m_surpriseIndex = 0;
 };

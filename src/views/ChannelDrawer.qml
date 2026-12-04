@@ -36,16 +36,18 @@ Item {
         }
     }
 
-    width: Math.min(360, parent ? parent.width - 28 : 360)
+    readonly property int edgeMargin: (parent && parent.width < 520) ? 10 : 14
+
+    width: Math.min(Tokens.px(368), parent ? Math.max(280, parent.width - edgeMargin * 2) : 368)
     anchors.top: parent.top
     anchors.bottom: parent.bottom
-    anchors.margins: 14
+    anchors.margins: edgeMargin
     x: {
         if (!parent)
-            return 14
+            return edgeMargin
         if (root.rightToLeft)
-            return root.open ? (parent.width - width - 14) : (parent.width + 20)
-        return root.open ? 14 : (-width - 20)
+            return root.open ? (parent.width - width - edgeMargin) : (parent.width + 20)
+        return root.open ? edgeMargin : (-width - 20)
     }
     opacity: root.open ? 1.0 : 0.0
     visible: opacity > 0.01
@@ -67,7 +69,7 @@ Item {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: Tokens.spaceLg
+            anchors.margins: root.width < 340 ? Tokens.spaceMd : Tokens.spaceLg
             spacing: Tokens.spaceMd
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true

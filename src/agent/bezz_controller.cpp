@@ -108,17 +108,22 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     connect(&m_acp, &AcpClient::promptCompleted, this, [this](const QString &fullText) {
         m_busy = false;
         m_lastPrompt.clear();
-        const QString text = fullText.isEmpty() ? m_streamingText.trimmed() : fullText;
+        QString text = fullText.isEmpty() ? m_streamingText.trimmed() : fullText.trimmed();
+        const QVariantMap card = m_turnPendingCard;
+        m_turnPendingCard.clear();
         m_streamingText.clear();
         m_activeToolLabel.clear();
+        if (text.isEmpty() && !card.isEmpty())
+            text = tr("Queued up \"%1\" for your archive — hit Watch or open it in Playlist Studio.").arg(card.value(QStringLiteral("title")).toString());
         if (!text.isEmpty())
-            appendChat(QStringLiteral("bezz"), text);
+            appendChat(QStringLiteral("bezz"), text, card);
         emit chatChanged();
     });
     connect(&m_acp, &AcpClient::promptFailed, this, [this](const QString &error) {
         m_busy = false;
         const QString fallback = m_lastPrompt;
         m_lastPrompt.clear();
+        m_turnPendingCard.clear();
         m_streamingText.clear();
         m_activeToolLabel.clear();
         appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
@@ -130,15 +135,21 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     connect(&m_cli, &HeadlessCliClient::completed, this, [this](const QString &fullText) {
         m_busy = false;
         m_lastPrompt.clear();
+        const QVariantMap card = m_turnPendingCard;
+        m_turnPendingCard.clear();
         m_activeToolLabel.clear();
-        if (!fullText.isEmpty())
-            appendChat(QStringLiteral("bezz"), fullText);
+        QString text = fullText.trimmed();
+        if (text.isEmpty() && !card.isEmpty())
+            text = tr("Queued up \"%1\" for your archive — hit Watch or open it in Playlist Studio.").arg(card.value(QStringLiteral("title")).toString());
+        if (!text.isEmpty())
+            appendChat(QStringLiteral("bezz"), text, card);
         emit chatChanged();
     });
     connect(&m_cli, &HeadlessCliClient::failed, this, [this](const QString &error) {
         m_busy = false;
         const QString fallback = m_lastPrompt;
         m_lastPrompt.clear();
+        m_turnPendingCard.clear();
         m_activeToolLabel.clear();
         appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
         emit chatChanged();
@@ -157,7 +168,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     }
 
     appendChat(QStringLiteral("bezz"),
-               tr("Hi, I'm Bezz — your AIMVC & personal VoD archive curator. Tune into the 24/7 AI Music Video Channel anytime, or ask me to archive your favorite videos, talks, and streams from YouTube, PeerTube, Internet Archive, NASA 4K, CCC, and live TV."));
+               tr("Yo! I'm **Bezz** — your AIMVC booth VJ & personal VoD crate-digger. Spin the 24/7 **AI Music Video Channel** anytime, hit **Surprise Me**, or tell me a vibe and I'll dig up a playable playlist across YouTube, PeerTube, Internet Archive, NASA 4K, CCC, and live TV."));
 
     if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost)
         connectSelectedTransport();
@@ -176,6 +187,95 @@ QString BezzController::deriveSmartChannelTitle(const QString &prompt) {
     if (title.size() > 38)
         title = title.left(38).trimmed();
     return title;
+}
+
+QString BezzController::formatBezzRichText(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    QString escaped = trimmed.toHtmlEscaped();
+    escaped.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    escaped.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+    static const QRegularExpression headingRe(QStringLiteral(R"(^#{1,4}\s+(.+)$)"));
+    static const QRegularExpression bulletRe(QStringLiteral(R"(^\s*[\-\*]\s+(.+)$)"));
+    static const QRegularExpression orderedRe(QStringLiteral(R"(^\s*(\d+)\.\s+(.+)$)"));
+    static const QRegularExpression boldRe(QStringLiteral(R"(\*\*([^\*\n]+)\*\*)"));
+    static const QRegularExpression codeRe(QStringLiteral(R"(`([^`\n]+)`)"));
+    static const QRegularExpression italicRe(QStringLiteral(R"((?<!\*)\*([^\*\n]+)\*(?!\*))"));
+
+    const QStringList rawLines = escaped.split(QLatin1Char('\n'));
+    QStringList outLines;
+    outLines.reserve(rawLines.size());
+    bool prevBlank = false;
+    for (QString line : rawLines) {
+        const QString stripped = line.trimmed();
+        if (stripped.isEmpty()) {
+            if (!prevBlank && !outLines.isEmpty())
+                outLines.append(QString());
+            prevBlank = true;
+            continue;
+        }
+        prevBlank = false;
+
+        bool isHeading = false;
+        if (const auto hm = headingRe.match(stripped); hm.hasMatch()) {
+            line = QStringLiteral("<b>") + hm.captured(1) + QStringLiteral("</b>");
+            isHeading = true;
+        } else if (const auto bm = bulletRe.match(line); bm.hasMatch()) {
+            line = QStringLiteral("• ") + bm.captured(1);
+        } else if (const auto om = orderedRe.match(line); om.hasMatch()) {
+            line = QStringLiteral("<b>") + om.captured(1) + QStringLiteral(".</b> ") + om.captured(2);
+        }
+
+        if (!isHeading)
+            line.replace(boldRe, QStringLiteral("<b>\\1</b>"));
+        line.replace(codeRe, QStringLiteral("<code>\\1</code>"));
+        line.replace(italicRe, QStringLiteral("<i>\\1</i>"));
+        outLines.append(line);
+    }
+
+    while (!outLines.isEmpty() && outLines.last().isEmpty())
+        outLines.removeLast();
+    return outLines.join(QStringLiteral("<br>"));
+}
+
+QString BezzController::formatTotalDuration(const QList<MediaItem> &items) {
+    if (items.isEmpty())
+        return {};
+    int totalSec = 0;
+    int liveCount = 0;
+    for (const MediaItem &m : items) {
+        if (m.live)
+            ++liveCount;
+        else if (m.durationSec > 0)
+            totalSec += m.durationSec;
+    }
+    if (totalSec <= 0)
+        return liveCount > 0 ? QStringLiteral("LIVE") : QString();
+    const int hours = totalSec / 3600;
+    const int mins = (totalSec % 3600) / 60;
+    if (hours > 0)
+        return QStringLiteral("%1h %2m").arg(hours).arg(mins);
+    return QStringLiteral("%1m").arg(qMax(1, mins));
+}
+
+QVariantMap BezzController::buildSmartChannelCard(const SmartChannel &sc, const QString &sourceNote) const {
+    QVariantList cardItems;
+    cardItems.reserve(sc.items.size());
+    for (const MediaItem &m : sc.items)
+        cardItems.append(m.toVariantMap());
+    return QVariantMap{
+        {QStringLiteral("kind"), QStringLiteral("smart_channel")},
+        {QStringLiteral("title"), sc.title.isEmpty() ? deriveSmartChannelTitle(sc.query) : sc.title},
+        {QStringLiteral("query"), sc.query},
+        {QStringLiteral("sourceNote"), sourceNote},
+        {QStringLiteral("savedChannelId"), sc.id},
+        {QStringLiteral("itemCount"), static_cast<int>(sc.items.size())},
+        {QStringLiteral("totalDurationLabel"), formatTotalDuration(sc.items)},
+        {QStringLiteral("items"), cardItems},
+    };
 }
 
 QString BezzController::preferredHarness() const {
@@ -484,7 +584,25 @@ void BezzController::resumeAgent() {
 
 void BezzController::clearChat() {
     m_chatEntries.clear();
-    appendChat(QStringLiteral("bezz"), tr("Fresh slate. Tell me what mood or topic you want on your TV."));
+    m_turnPendingCard.clear();
+    appendChat(QStringLiteral("bezz"), tr("Fresh decks! Drop a mood, genre, or archive rabbit hole and I'll spin up a playlist."));
+}
+
+void BezzController::surpriseMe() {
+    if (m_busy)
+        return;
+    static const QStringList kDeck = {
+        QStringLiteral("Build a late-night synthwave and cyberpunk visual concert playlist"),
+        QStringLiteral("Build a NASA 4K spacewalks and orbital Earth timelapse channel"),
+        QStringLiteral("Find wild hardware hacking and Linux talks from CCC"),
+        QStringLiteral("Build a retro public-domain sci-fi marathon from Internet Archive"),
+        QStringLiteral("Find analog modular synthesizer live jams on PeerTube and YouTube"),
+        QStringLiteral("Build a Tokyo jazz fusion and lo-fi live session archive"),
+        QStringLiteral("Find free-to-air live music and culture TV channels via iptv-org"),
+    };
+    const QString pick = kDeck.at(m_surpriseIndex % kDeck.size());
+    ++m_surpriseIndex;
+    sendMessage(pick);
 }
 
 void BezzController::sendMessage(const QString &text) {
@@ -508,8 +626,9 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
 
     m_busy = true;
     m_lastPrompt = prompt;
+    m_turnPendingCard.clear();
     m_streamingText.clear();
-    m_activeToolLabel = tr("Thinking with %1...").arg(OmarchyHostProbe::harnessDisplayName(eff));
+    m_activeToolLabel = tr("Digging through the crates with %1...").arg(OmarchyHostProbe::harnessDisplayName(eff));
     emit chatChanged();
 
     if (transport == QStringLiteral("acp") && m_acp.isConnected()) {
@@ -527,13 +646,17 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
 
 QString BezzController::buildSystemContext() const {
     QStringList lines;
-    lines << QStringLiteral("You are Bezz, the native AI Music Video Channel (OmarchyTV) curator & personal VoD archive builder.");
-    lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 broadcast (`mvc-live`); you help the operator explore what's on air AND build their own personal Internet Archive / VoD playlists from open sources.");
-    lines << QStringLiteral("Use the `omarchytv` MCP tools (`bezz_get_state`, `bezz_list_channels`, `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, `bezz_merge_playlists`, `bezz_tune_channel`, `bezz_playback_control`) to answer the operator concisely.");
+    lines << QStringLiteral("You are Bezz — the charismatic, crate-digging late-night VJ and personal VoD archivist inside AI Music Video Channel (OmarchyTV Edition).");
+    lines << QStringLiteral("Voice & style: warm, playful, sharp, and concise (2-3 punchy sentences max). Use **bold** for show/track highlights or short bullets when helpful. NEVER dump raw URLs or walls of text.");
+    lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 live broadcast (`mvc-live`). You help the operator explore what's on air AND curate their personal VoD archive from open sources.");
+    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, or `bezz_merge_playlists`, OmarchyTV automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
+    lines << QStringLiteral("Therefore: ALWAYS call `bezz_search_sources` (and `bezz_create_smart_channel` when asked to build/save a channel or playlist) instead of inventing titles, then write a short, fun VJ intro riffing on the vibe without listing raw URLs.");
     lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
     lines << QStringLiteral("Current driving mode: ") + m_drivingMode;
     if (m_backend) {
         lines << QStringLiteral("Active channel: ") + (m_backend->currentTitle().isEmpty() ? QStringLiteral("None") : m_backend->currentTitle());
+        if (!m_backend->liveShowTitle().isEmpty())
+            lines << QStringLiteral("AIMVC 24/7 Live On Air right now: ") + m_backend->liveShowTitle();
         lines << QStringLiteral("Total channels in guide: ") + QString::number(m_backend->totalChannelCount());
     }
     return lines.join(QLatin1Char('\n'));
@@ -546,7 +669,8 @@ void BezzController::runLocalCurator(const QString &prompt) {
     const QString low = prompt.toLower();
 
     if (low.contains(QStringLiteral("what's live")) || low.contains(QStringLiteral("whats live"))
-        || low.contains(QStringLiteral("live right now")) || low.contains(QStringLiteral("music video channel"))) {
+        || low.contains(QStringLiteral("live right now")) || low.contains(QStringLiteral("music video channel"))
+        || low.contains(QStringLiteral("aimvc"))) {
         QVariantList liveItems;
         for (const QVariant &v : m_backend->channels()) {
             const QVariantMap ch = v.toMap();
@@ -558,14 +682,19 @@ void BezzController::runLocalCurator(const QString &prompt) {
                     {QStringLiteral("creator"), ch.value(QStringLiteral("subtitle"))},
                     {QStringLiteral("durationLabel"), ch.value(QStringLiteral("live")).toBool() ? QStringLiteral("LIVE") : QStringLiteral("SMART")},
                     {QStringLiteral("channelId"), ch.value(QStringLiteral("id"))},
+                    {QStringLiteral("live"), ch.value(QStringLiteral("live")).toBool()},
                 });
             }
         }
+        const QString show = m_backend->liveShowTitle();
+        const QString blurb = show.isEmpty()
+            ? tr("Spinning hot on your **AIMVC & Personal Archive** lineup right now:")
+            : tr("On air right now on **AI Music Video Channel**: **%1** — plus your live & archive channels below:").arg(show);
         appendChat(QStringLiteral("bezz"),
-                   tr("Here's what's live in your local OmarchyTV lineup right now:"),
+                   blurb,
                    QVariantMap{
                        {QStringLiteral("kind"), QStringLiteral("channel_picks")},
-                       {QStringLiteral("title"), tr("Live & Smart Channels")},
+                       {QStringLiteral("title"), tr("On Air & Saved Archive")},
                        {QStringLiteral("items"), liveItems},
                    });
         return;
@@ -606,47 +735,30 @@ void BezzController::runLocalCurator(const QString &prompt) {
                     curated.append(item);
             }
 
-            QVariantList cardItems;
-            for (const MediaItem &m : curated)
-                cardItems.append(m.toVariantMap());
-
-            const QString chTitle = deriveSmartChannelTitle(prompt);
+            SmartChannel draft;
+            draft.title = deriveSmartChannelTitle(prompt);
+            draft.query = query;
+            draft.connectors = requestedConnectors;
+            draft.items = curated;
 
             if (wantsBuildChannel && m_drivingMode == QStringLiteral("autopilot") && !m_wheelHeld) {
-                SmartChannel sc;
-                sc.title = chTitle;
-                sc.query = query;
-                sc.connectors = requestedConnectors;
-                sc.items = curated;
-                const QString id = m_backend->saveSmartChannel(sc);
+                const QString id = m_backend->saveSmartChannel(draft);
+                draft.id = id;
                 m_agentActedRecently = true;
                 m_backend->tuneChannelById(id, true);
                 appendChat(QStringLiteral("bezz"),
-                           tr("Built and tuned your new smart channel \"%1\" (%2 items from %3).")
-                               .arg(chTitle)
+                           tr("Dropped **%1** straight onto your TV (%2 picks from %3). Hit **Edit** anytime to remix the order in Playlist Studio.")
+                               .arg(draft.title)
                                .arg(curated.size())
                                .arg(note.isEmpty() ? QStringLiteral("open sources") : note),
-                           QVariantMap{
-                               {QStringLiteral("kind"), QStringLiteral("smart_channel")},
-                               {QStringLiteral("title"), chTitle},
-                               {QStringLiteral("query"), query},
-                               {QStringLiteral("sourceNote"), note},
-                               {QStringLiteral("savedChannelId"), id},
-                               {QStringLiteral("items"), cardItems},
-                           });
+                           buildSmartChannelCard(draft, note));
             } else {
                 appendChat(QStringLiteral("bezz"),
-                           tr("Found %1 playable picks for \"%2\" (%3). Play any track directly or save this lineup as a 24/7 Smart Channel:")
+                           tr("Pulled **%1** playable gems for **%2** (%3). Tap any track to preview, or save & remix it in Playlist Studio:")
                                .arg(curated.size())
                                .arg(query)
                                .arg(note.isEmpty() ? QStringLiteral("open sources") : note),
-                           QVariantMap{
-                               {QStringLiteral("kind"), QStringLiteral("smart_channel")},
-                               {QStringLiteral("title"), chTitle},
-                               {QStringLiteral("query"), query},
-                               {QStringLiteral("sourceNote"), note},
-                               {QStringLiteral("items"), cardItems},
-                           });
+                           buildSmartChannelCard(draft, note));
             }
             emit chatChanged();
         });
@@ -673,10 +785,10 @@ void BezzController::playCardItem(const QVariantMap &itemMap) {
     m_backend->playAdHocMediaItem(m);
 }
 
-void BezzController::saveSmartChannelFromCard(int chatSeq, const QString &title, const QString &query,
-                                              const QVariantList &items, bool tuneImmediately) {
+QString BezzController::saveSmartChannelFromCard(int chatSeq, const QString &title, const QString &query,
+                                                 const QVariantList &items, bool tuneImmediately) {
     if (!m_backend || items.isEmpty())
-        return;
+        return {};
     SmartChannel sc;
     sc.title = title.trimmed().isEmpty() ? deriveSmartChannelTitle(query) : title.trimmed();
     sc.query = query.trimmed();
@@ -704,6 +816,8 @@ void BezzController::saveSmartChannelFromCard(int chatSeq, const QString &title,
         if (entry.value(QStringLiteral("seq")).toInt() == chatSeq) {
             QVariantMap card = entry.value(QStringLiteral("card")).toMap();
             card.insert(QStringLiteral("savedChannelId"), id);
+            card.insert(QStringLiteral("totalDurationLabel"), formatTotalDuration(sc.items));
+            card.insert(QStringLiteral("itemCount"), static_cast<int>(sc.items.size()));
             entry.insert(QStringLiteral("card"), card);
             m_chatEntries[i] = entry;
             emit chatChanged();
@@ -713,6 +827,7 @@ void BezzController::saveSmartChannelFromCard(int chatSeq, const QString &title,
 
     if (tuneImmediately)
         m_backend->tuneChannelById(id, false);
+    return id;
 }
 
 void BezzController::tuneChannelId(const QString &channelId) {
@@ -811,7 +926,15 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(5), 10);
 
         m_backend->connectors()->searchAsync(
-            query, conns, limit, [respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+            query, conns, limit, [this, query, conns, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                if (!found.isEmpty() && m_turnPendingCard.value(QStringLiteral("savedChannelId")).toString().isEmpty()) {
+                    SmartChannel draft;
+                    draft.title = deriveSmartChannelTitle(query);
+                    draft.query = query;
+                    draft.connectors = conns;
+                    draft.items = found;
+                    m_turnPendingCard = buildSmartChannelCard(draft, note);
+                }
                 QJsonArray arr;
                 for (const MediaItem &m : found)
                     arr.append(m.toJson());
@@ -838,6 +961,8 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
             [this, chId, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
                 const int added = m_backend->appendItemsToSmartChannel(chId, found);
                 m_agentActedRecently = true;
+                if (const SmartChannel *updated = m_backend->findSmartChannel(chId))
+                    m_turnPendingCard = buildSmartChannelCard(*updated, note.isEmpty() ? QStringLiteral("Expanded") : note);
                 respond({{QStringLiteral("ok"), true},
                          {QStringLiteral("channelId"), chId},
                          {QStringLiteral("addedCount"), added},
@@ -891,11 +1016,19 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         SmartChannel sc;
         sc.title = args.value(QStringLiteral("title")).toString().trimmed();
         sc.query = args.value(QStringLiteral("query")).toString().trimmed();
-        for (const QJsonValue &v : args.value(QStringLiteral("items")).toArray())
-            sc.items.append(MediaItem::fromJson(v.toObject()));
+        QSet<QString> conns;
+        for (const QJsonValue &v : args.value(QStringLiteral("items")).toArray()) {
+            const MediaItem item = MediaItem::fromJson(v.toObject());
+            sc.items.append(item);
+            if (!item.connector.isEmpty())
+                conns.insert(item.connector);
+        }
+        sc.connectors = conns.values();
         if (sc.title.isEmpty() || sc.items.isEmpty())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("title_and_items_required")}};
         const QString id = m_backend->saveSmartChannel(sc);
+        sc.id = id;
+        m_turnPendingCard = buildSmartChannelCard(sc, QStringLiteral("Bezz curated"));
         m_agentActedRecently = true;
         if (args.value(QStringLiteral("tune")).toBool(false))
             m_backend->tuneChannelById(id, true);
@@ -935,8 +1068,11 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         const QString dstId = args.value(QStringLiteral("targetChannelId")).toString().trimmed();
         const bool removeSrc = args.value(QStringLiteral("removeSource")).toBool(false);
         const bool ok = m_backend->mergePlaylists(srcId, dstId, removeSrc);
-        if (ok)
+        if (ok) {
             m_agentActedRecently = true;
+            if (const SmartChannel *merged = m_backend->findSmartChannel(dstId))
+                m_turnPendingCard = buildSmartChannelCard(*merged, QStringLiteral("Merged archive"));
+        }
         return {{QStringLiteral("ok"), ok}, {QStringLiteral("sourceChannelId"), srcId}, {QStringLiteral("targetChannelId"), dstId}};
     }
 
@@ -957,6 +1093,7 @@ void BezzController::appendChat(const QString &sender, const QString &text, cons
     entry.insert(QStringLiteral("seq"), m_nextChatSeq++);
     entry.insert(QStringLiteral("sender"), sender);
     entry.insert(QStringLiteral("text"), text);
+    entry.insert(QStringLiteral("richText"), formatBezzRichText(text));
     entry.insert(QStringLiteral("card"), card);
     entry.insert(QStringLiteral("at"), QDateTime::currentDateTime().toString(QStringLiteral("HH:mm")));
     m_chatEntries.append(entry);

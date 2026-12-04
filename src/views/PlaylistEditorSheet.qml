@@ -423,15 +423,16 @@ ModalSheet {
                             }
                         }
 
-                        // Connector badge
+                        // Connector badge (hidden on ultra-narrow tiles to preserve title readability)
                         PillBadge {
+                            visible: root.width >= 480
                             text: trackRow.connector.toUpperCase()
                             variant: trackRow.connector === "iptv_org" ? "live" : "subtle"
                         }
 
                         // Duration label
                         Text {
-                            visible: trackRow.durationLabel.length > 0
+                            visible: root.width >= 440 && trackRow.durationLabel.length > 0
                             text: trackRow.durationLabel
                             font.family: Tokens.monoFamily
                             font.pixelSize: 11

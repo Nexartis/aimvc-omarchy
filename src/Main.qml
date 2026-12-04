@@ -129,6 +129,9 @@ Basic.ApplicationWindow {
             bezzOpen = !bezzOpen
             if (bezzOpen)
                 bezzRail.focusPrompt()
+        } else if (actionId === "bezzSurprise") {
+            bezzOpen = true
+            bezz.surpriseMe()
         } else if (actionId === "bezzGrant") {
             bezzConsentSheet.open()
         } else if (actionId === "askBezz") {
@@ -580,6 +583,13 @@ Basic.ApplicationWindow {
         rightToLeft: win.rightToLeft
         onCloseRequested: win.bezzOpen = false
         onOpenConsentRequested: bezzConsentSheet.open()
+        onEditPlaylistRequested: function(channelId) {
+            if (backend.openPlaylistEditor(channelId))
+                playlistEditorSheet.open()
+        }
+        onSharePlaylistRequested: function(channelId) {
+            sharePlaylistSheet.openForChannel(channelId)
+        }
     }
 
     // 6. Monospace "Stats for Nerds" telemetry HUD.
@@ -797,10 +807,12 @@ Basic.ApplicationWindow {
             onToggled: function(val) { backend.autoTuneOnLaunch = val }
         }
 
-        // Interface scale stepper (Ctrl++ / Ctrl+- / Ctrl+0)
-        RowLayout {
+        // Interface scale stepper (Ctrl++ / Ctrl+- / Ctrl+0) — stacks cleanly on narrow tiles
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Tokens.spaceSm
+            columns: settingsSheet.width < 480 ? 1 : 2
+            columnSpacing: Tokens.spaceSm
+            rowSpacing: Tokens.spaceSm
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -824,42 +836,47 @@ Basic.ApplicationWindow {
                 }
             }
 
-            ActionButton {
-                variant: "subtle"
-                text: "−"
-                implicitHeight: 30
-                leftPadding: 10
-                rightPadding: 10
-                onClicked: backend.zoomOut()
-            }
+            RowLayout {
+                spacing: Tokens.spaceSm
+                Layout.alignment: settingsSheet.width < 480 ? Qt.AlignLeft : Qt.AlignVCenter
 
-            Text {
-                Layout.preferredWidth: 44
-                horizontalAlignment: Text.AlignHCenter
-                text: Math.round(backend.uiZoom * 100) + "%"
-                font.family: Tokens.monoFamily
-                font.pixelSize: Tokens.fontBodySmall
-                font.weight: Font.DemiBold
-                color: theme.foreground
-            }
+                ActionButton {
+                    variant: "subtle"
+                    text: "−"
+                    implicitHeight: 30
+                    leftPadding: 10
+                    rightPadding: 10
+                    onClicked: backend.zoomOut()
+                }
 
-            ActionButton {
-                variant: "subtle"
-                text: "+"
-                implicitHeight: 30
-                leftPadding: 10
-                rightPadding: 10
-                onClicked: backend.zoomIn()
-            }
+                Text {
+                    Layout.preferredWidth: 44
+                    horizontalAlignment: Text.AlignHCenter
+                    text: Math.round(backend.uiZoom * 100) + "%"
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: Tokens.fontBodySmall
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                }
 
-            ActionButton {
-                visible: Math.abs(backend.uiZoom - 1.0) > 0.01
-                variant: "ghost"
-                text: qsTr("Reset")
-                implicitHeight: 30
-                leftPadding: 8
-                rightPadding: 8
-                onClicked: backend.resetZoom()
+                ActionButton {
+                    variant: "subtle"
+                    text: "+"
+                    implicitHeight: 30
+                    leftPadding: 10
+                    rightPadding: 10
+                    onClicked: backend.zoomIn()
+                }
+
+                ActionButton {
+                    visible: Math.abs(backend.uiZoom - 1.0) > 0.01
+                    variant: "ghost"
+                    text: qsTr("Reset")
+                    implicitHeight: 30
+                    leftPadding: 8
+                    rightPadding: 8
+                    onClicked: backend.resetZoom()
+                }
             }
         }
 

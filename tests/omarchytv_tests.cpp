@@ -716,6 +716,62 @@ private slots:
         QCOMPARE(backend.smartChannelCount(), 0);
     }
 
+    void bezzRichTextAndInteractiveCards() {
+        // 1. Markdown-to-StyledText formatting + strict XSS HTML escaping.
+        const QString formatted = BezzController::formatBezzRichText(
+            QStringLiteral("### Late-Night Spin\n**Synthwave** & `mvc-live`\n- *Track One*\n1. <script>alert(1)</script>"));
+        QVERIFY(formatted.contains(QStringLiteral("<b>Late-Night Spin</b>")));
+        QVERIFY(formatted.contains(QStringLiteral("<b>Synthwave</b>")));
+        QVERIFY(formatted.contains(QStringLiteral("<code>mvc-live</code>")));
+        QVERIFY(formatted.contains(QStringLiteral("• <i>Track One</i>")));
+        QVERIFY(formatted.contains(QStringLiteral("&lt;script&gt;alert(1)&lt;/script&gt;")));
+        QVERIFY(!formatted.contains(QStringLiteral("<script>")));
+
+        // 2. Total duration formatter.
+        MediaItem a;
+        a.durationSec = 1800;
+        MediaItem b;
+        b.durationSec = 3600;
+        QCOMPARE(BezzController::formatTotalDuration({a}), QString("30m"));
+        QCOMPARE(BezzController::formatTotalDuration({a, b}), QString("1h 30m"));
+        MediaItem live;
+        live.live = true;
+        QCOMPARE(BezzController::formatTotalDuration({live}), QString("LIVE"));
+
+        // 3. saveSmartChannelFromCard returns saved ID and upgrades card in chat feed for Edit/Share.
+        QTemporaryDir cfgDir, stateDir, dataDir;
+        Backend backend(cfgDir.path());
+        BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
+        bezz.sendMessage("What's live right now on AIMVC?");
+        QVERIFY(bezz.chatEntries().size() >= 3);
+        const QVariantMap reply = bezz.chatEntries().last().toMap();
+        QVERIFY(reply.value("richText").toString().contains(QStringLiteral("<b>")));
+
+        const QVariantList items{
+            QVariantMap{
+                {"id", "track-1"}, {"connector", "nasa"}, {"title", "ISS 4K Earth"},
+                {"creator", "NASA"}, {"durationSec", 600},
+                {"sourceUri", "https://images.nasa.gov/details-1"},
+                {"playableUrl", "https://images-assets.nasa.gov/video/1/1~orig.mp4"},
+            },
+            QVariantMap{
+                {"id", "track-2"}, {"connector", "ccc"}, {"title", "Wayland Compositors"},
+                {"creator", "CCC"}, {"durationSec", 1800},
+                {"sourceUri", "https://media.ccc.de/v/wayland"},
+                {"playableUrl", "https://cdn.media.ccc.de/v/wayland.mp4"},
+            },
+        };
+        const QString savedId = bezz.saveSmartChannelFromCard(
+            reply.value("seq").toInt(), QStringLiteral("Space & Systems"), QStringLiteral("nasa ccc"), items, false);
+        QVERIFY(!savedId.isEmpty());
+        QCOMPARE(backend.smartChannelCount(), 1);
+        const QVariantMap updatedReply = bezz.chatEntries().last().toMap();
+        const QVariantMap updatedCard = updatedReply.value("card").toMap();
+        QCOMPARE(updatedCard.value("savedChannelId").toString(), savedId);
+        QCOMPARE(updatedCard.value("totalDurationLabel").toString(), QString("40m"));
+        QCOMPARE(updatedCard.value("itemCount").toInt(), 2);
+    }
+
     void platformSingleInstanceAndServices() {
         QTemporaryDir dir;
         const QString sockName = dir.filePath("ipc.sock");
@@ -1049,6 +1105,35 @@ private slots:
         QVERIFY(editorSheet->property("height").toDouble() <= window->height());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!editorSheet->property("visible").toBool());
+
+        // Extreme quarter-tile resize check (460x380): drawers & modals must fit cleanly with zero clipping.
+        window->resize(460, 380);
+        QTRY_COMPARE(window->width(), 460);
+        QTRY_COMPARE(window->height(), 380);
+
+        auto *bezzRail = window->findChild<QQuickItem *>("bezzRail");
+        QVERIFY(bezzRail);
+        QTest::keyClick(window, Qt::Key_J);
+        QTRY_VERIFY(window->property("bezzOpen").toBool());
+        QVERIFY(bezzRail->width() <= window->width());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("bezzOpen").toBool());
+
+        auto *consentSheet = window->findChild<QObject *>("bezzConsentSheet");
+        QVERIFY(consentSheet);
+        QMetaObject::invokeMethod(consentSheet, "open");
+        QTRY_VERIFY(consentSheet->property("opened").toBool());
+        QVERIFY(consentSheet->property("width").toDouble() <= window->width());
+        QVERIFY(consentSheet->property("height").toDouble() <= window->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!consentSheet->property("visible").toBool());
+
+        QMetaObject::invokeMethod(shareSheet, "openForChannel", Q_ARG(QVariant, plId));
+        QTRY_VERIFY(shareSheet->property("opened").toBool());
+        QVERIFY(shareSheet->property("width").toDouble() <= window->width());
+        QVERIFY(shareSheet->property("height").toDouble() <= window->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!shareSheet->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

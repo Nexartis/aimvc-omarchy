@@ -151,18 +151,17 @@ ModalSheet {
         }
     }
 
-    // Footer confirmation actions
-    RowLayout {
+    // Footer confirmation actions (wraps gracefully on narrow tiles)
+    Flow {
         Layout.fillWidth: true
         spacing: Tokens.spaceSm
 
-        Item { Layout.fillWidth: true }
-
         ActionButton {
-            variant: "ghost"
-            text: qsTr("Cancel")
+            variant: "primary"
+            iconName: "play"
+            text: qsTr("Import & Watch")
             onClicked: {
-                backend.cancelPendingImport()
+                backend.confirmPendingImport(true)
                 root.close()
             }
         }
@@ -178,11 +177,10 @@ ModalSheet {
         }
 
         ActionButton {
-            variant: "primary"
-            iconName: "play"
-            text: qsTr("Import & Watch")
+            variant: "ghost"
+            text: qsTr("Cancel")
             onClicked: {
-                backend.confirmPendingImport(true)
+                backend.cancelPendingImport()
                 root.close()
             }
         }

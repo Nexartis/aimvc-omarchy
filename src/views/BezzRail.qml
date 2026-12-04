@@ -3,9 +3,10 @@ import QtQuick.Layouts
 import OmarchyUI
 
 // Bezz — Right-side frosted-glass Omarchy Agent OS Co-Drive Rail.
-// Mirrors dj-squircle-studio's AgentCoDriveRail with Observe/Co-Drive/Autopilot,
-// instant Take the Wheel, OS Grant badge, Superwhisper dictation indicator,
-// streaming replies, and clickable Declarative Smart Channel Cards.
+// Features an animated VJ audio-equalizer avatar, Observe/Co-Drive/Autopilot,
+// instant Take the Wheel, OS Grant badge, Surprise Me crate-digger, rich
+// StyledText replies, and interactive Playlist Cards with Watch, Save, Edit
+// (Playlist Studio), and Share actions.
 Item {
     id: root
 
@@ -15,8 +16,11 @@ Item {
 
     signal closeRequested()
     signal openConsentRequested()
+    signal editPlaylistRequested(string channelId)
+    signal sharePlaylistRequested(string channelId)
 
     readonly property bool inputFocused: root.open && promptField.activeFocusField
+    readonly property int edgeMargin: (parent && parent.width < 520) ? 10 : 14
 
     onOpenChanged: {
         if (!open)
@@ -27,16 +31,16 @@ Item {
         promptField.focusInput()
     }
 
-    width: Math.min(388, parent ? parent.width - 28 : 388)
+    width: Math.min(Tokens.px(396), parent ? Math.max(280, parent.width - edgeMargin * 2) : 396)
     anchors.top: parent.top
     anchors.bottom: parent.bottom
-    anchors.margins: 14
+    anchors.margins: edgeMargin
     x: {
         if (!parent)
-            return 14
+            return edgeMargin
         if (root.rightToLeft)
-            return root.open ? 14 : (-width - 20)
-        return root.open ? (parent.width - width - 14) : (parent.width + 20)
+            return root.open ? edgeMargin : (-width - 20)
+        return root.open ? (parent.width - width - edgeMargin) : (parent.width + 20)
     }
     opacity: root.open ? 1.0 : 0.0
     visible: opacity > 0.01
@@ -57,45 +61,93 @@ Item {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: Tokens.spaceLg
+            anchors.margins: root.width < 340 ? Tokens.spaceMd : Tokens.spaceLg
             spacing: Tokens.spaceMd
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Top Header Bar
+            // Top Header Bar with animated 3-bar VJ Equalizer Avatar
             RowLayout {
                 Layout.fillWidth: true
-                spacing: Tokens.spaceSm
+                spacing: 6
 
+                // Animated VJ EQ Avatar badge
                 Rectangle {
-                    implicitWidth: 8
-                    implicitHeight: 8
-                    radius: 4
-                    color: bezz.wheelHeld ? theme.warningColor
-                         : (bezz.osAgentActive ? theme.successColor : theme.accent)
+                    id: eqAvatar
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    radius: 8
+                    color: bezz.wheelHeld
+                         ? Qt.rgba(theme.warningColor.r, theme.warningColor.g, theme.warningColor.b, 0.22)
+                         : (bezz.busy ? theme.accent : theme.accentSoft)
+                    border.width: 1
+                    border.color: bezz.wheelHeld ? theme.warningColor : theme.accent
+
+                    Behavior on color { ColorAnimation { duration: Tokens.durationFast } }
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 2.5
+
+                        Repeater {
+                            model: [
+                                { minH: 5, maxH: 15, dur: 380 },
+                                { minH: 8, maxH: 18, dur: 310 },
+                                { minH: 4, maxH: 13, dur: 440 }
+                            ]
+
+                            Rectangle {
+                                required property var modelData
+                                required property int index
+                                width: 3
+                                height: bezz.wheelHeld ? 4 : (bezz.busy ? modelData.maxH : (index === 1 ? 11 : 7))
+                                radius: 1.5
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: bezz.wheelHeld
+                                     ? theme.warningColor
+                                     : (bezz.busy ? theme.accentForeground : theme.accent)
+
+                                SequentialAnimation on height {
+                                    running: root.open && bezz.busy && !bezz.wheelHeld
+                                    loops: Animation.Infinite
+                                    NumberAnimation {
+                                        from: modelData.minH
+                                        to: modelData.maxH
+                                        duration: modelData.dur
+                                        easing.type: Easing.InOutSine
+                                    }
+                                    NumberAnimation {
+                                        from: modelData.maxH
+                                        to: modelData.minH
+                                        duration: modelData.dur
+                                        easing.type: Easing.InOutSine
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                Icon {
-                    name: "bot"
-                    size: 17
-                    color: theme.accent
-                }
+                ColumnLayout {
+                    spacing: 0
 
-                Text {
-                    text: "Bezz"
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontTitle
-                    font.weight: Font.Bold
-                    color: theme.foreground
+                    Text {
+                        text: "Bezz"
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontTitle
+                        font.weight: Font.Bold
+                        color: theme.foreground
+                    }
                 }
 
                 PillBadge {
+                    visible: root.width >= 310
                     text: bezz.effectiveHarnessBadge
                     variant: bezz.osAgentActive ? "accent" : "mono"
                 }
 
                 PillBadge {
-                    visible: bezz.mcpRunning && root.width >= 350
+                    visible: bezz.mcpRunning && root.width >= 375
                     text: "MCP"
                     variant: "mono"
                 }
@@ -107,10 +159,10 @@ Item {
                     variant: bezz.consentGranted ? "ghost" : "subtle"
                     iconName: "shield"
                     iconSize: 13
-                    text: qsTr("OS Grant")
+                    text: root.width >= 355 ? qsTr("OS Grant") : ""
                     implicitHeight: 28
-                    leftPadding: 10
-                    rightPadding: 10
+                    leftPadding: root.width >= 355 ? 10 : 8
+                    rightPadding: root.width >= 355 ? 10 : 8
                     onClicked: root.openConsentRequested()
                 }
 
@@ -215,10 +267,13 @@ Item {
                     font.pixelSize: Tokens.fontCaption
                     font.weight: Font.Medium
                     color: theme.warningColor
+                    elide: Text.ElideRight
+                    width: parent.width - 16
+                    horizontalAlignment: Text.AlignHCenter
                 }
             }
 
-            // Quick starter prompt chips
+            // Quick starter prompt chips + Surprise Me crate-digger
             Flickable {
                 Layout.fillWidth: true
                 implicitHeight: 28
@@ -230,9 +285,51 @@ Item {
                     id: chipsRow
                     spacing: 6
 
+                    // Featured Surprise Me crate-digger chip
+                    Rectangle {
+                        height: 26
+                        width: surpriseRow.implicitWidth + 18
+                        radius: theme.radius > 0 ? Math.min(theme.radius, 13) : 6
+                        color: surpriseArea.containsMouse ? theme.accent : theme.accentSoft
+                        border.width: 1
+                        border.color: theme.accent
+                        opacity: bezz.busy ? 0.55 : 1.0
+
+                        Row {
+                            id: surpriseRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "sparkles"
+                                size: 11
+                                color: surpriseArea.containsMouse ? theme.accentForeground : theme.accent
+                            }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("Surprise Me")
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: Tokens.fontCaption
+                                font.weight: Font.DemiBold
+                                color: surpriseArea.containsMouse ? theme.accentForeground : theme.accent
+                            }
+                        }
+
+                        MouseArea {
+                            id: surpriseArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !bezz.busy
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: bezz.surpriseMe()
+                        }
+                    }
+
                     Repeater {
                         model: [
-                            { label: qsTr("What's on AIMVC?"), prompt: "What's live right now?" },
+                            { label: qsTr("What's on AIMVC?"), prompt: "What's live right now on AIMVC?" },
                             { label: qsTr("Archive NASA 4K"), prompt: "Build a NASA 4K spacewalks and Earth views VoD archive" },
                             { label: qsTr("CCC Tech Archive"), prompt: "Build a Linux and Wayland talks archive from CCC" },
                             { label: qsTr("PeerTube Synthwave"), prompt: "Build a synthwave live visuals archive on PeerTube and YouTube" },
@@ -247,6 +344,7 @@ Item {
                             color: chipArea.containsMouse ? theme.surfaceRaised : theme.surface2
                             border.width: 1
                             border.color: theme.hairline
+                            opacity: bezz.busy ? 0.55 : 1.0
 
                             Text {
                                 id: chipLbl
@@ -261,6 +359,7 @@ Item {
                                 id: chipArea
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                enabled: !bezz.busy
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: bezz.sendMessage(modelData.prompt)
                             }
@@ -287,41 +386,62 @@ Item {
                 onCountChanged: Qt.callLater(positionViewAtEnd)
 
                 delegate: ColumnLayout {
+                    id: msgDelegate
                     required property var modelData
                     readonly property bool isUser: modelData.sender === "operator"
+                    readonly property bool isSystem: modelData.sender === "system"
                     readonly property var card: modelData.card || ({})
                     readonly property bool hasCard: card && card.kind !== undefined && card.kind.length > 0
+                    readonly property var cardItems: card.items || []
+                    readonly property int extraCount: Math.max(0, cardItems.length - 5)
 
                     width: feedList.width
-                    spacing: 6
+                    spacing: 8
 
-                    // Message bubble
+                    // Message bubble with rich StyledText formatting
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: msgCol.implicitHeight + 20
                         radius: theme.controlRadius > 0 ? theme.controlRadius : 10
-                        color: isUser ? theme.accentSoft : theme.surface2
+                        color: msgDelegate.isUser ? theme.accentSoft
+                             : (msgDelegate.isSystem ? theme.surface1 : theme.surface2)
                         border.width: 1
-                        border.color: isUser ? theme.accentGlow : theme.hairline
+                        border.color: msgDelegate.isUser ? theme.accentGlow : theme.hairline
+
+                        // Subtle accent bar on Bezz replies
+                        Rectangle {
+                            visible: !msgDelegate.isUser && !msgDelegate.isSystem
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 6
+                            width: 2.5
+                            radius: 1.5
+                            color: theme.accent
+                            opacity: 0.7
+                        }
 
                         ColumnLayout {
                             id: msgCol
                             anchors.fill: parent
                             anchors.margins: 10
+                            anchors.leftMargin: (!msgDelegate.isUser && !msgDelegate.isSystem) ? 14 : 10
                             spacing: 4
 
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text {
-                                    text: isUser ? qsTr("You") : (modelData.sender === "system" ? qsTr("System") : "Bezz")
+                                    text: msgDelegate.isUser ? qsTr("You")
+                                        : (msgDelegate.isSystem ? qsTr("System") : "Bezz")
                                     font.family: Tokens.monoFamily
                                     font.pixelSize: 10
                                     font.weight: Font.Bold
-                                    color: isUser ? theme.accent : theme.mutedText
+                                    color: msgDelegate.isUser ? theme.accent
+                                         : (msgDelegate.isSystem ? theme.warningColor : theme.accent)
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text {
-                                    text: modelData.at || ""
+                                    text: msgDelegate.modelData.at || ""
                                     font.family: Tokens.monoFamily
                                     font.pixelSize: 10
                                     color: theme.mutedText
@@ -330,24 +450,26 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: modelData.text || ""
+                                text: msgDelegate.modelData.richText || msgDelegate.modelData.text || ""
+                                textFormat: Text.StyledText
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontBodySmall
+                                lineHeight: 1.28
                                 color: theme.foreground
                                 wrapMode: Text.Wrap
                             }
                         }
                     }
 
-                    // Declarative Native Card (Playable Smart Channel / Picks)
+                    // Declarative Native Playlist Card (Play, Save, Edit in Studio, Share)
                     Rectangle {
-                        visible: hasCard
+                        visible: msgDelegate.hasCard
                         Layout.fillWidth: true
                         implicitHeight: cardCol.implicitHeight + 24
                         radius: theme.controlRadius > 0 ? theme.controlRadius : 10
                         color: theme.surface1
                         border.width: 1
-                        border.color: theme.accentGlow
+                        border.color: msgDelegate.card.savedChannelId ? theme.accent : theme.accentGlow
 
                         ColumnLayout {
                             id: cardCol
@@ -360,40 +482,67 @@ Item {
                                 spacing: 6
 
                                 Icon {
-                                    name: "layers"
+                                    name: msgDelegate.card.savedChannelId ? "check" : "layers"
                                     size: 14
-                                    color: theme.accent
+                                    color: msgDelegate.card.savedChannelId ? theme.successColor : theme.accent
                                 }
 
-                                Text {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    text: card.title || ""
-                                    font.family: Tokens.sansFamily
-                                    font.pixelSize: Tokens.fontBody
-                                    font.weight: Font.DemiBold
-                                    color: theme.foreground
-                                    elide: Text.ElideRight
+                                    spacing: 1
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: msgDelegate.card.title || ""
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: Tokens.fontBody
+                                        font.weight: Font.DemiBold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        visible: (msgDelegate.card.sourceNote || "").length > 0
+                                                 || (msgDelegate.card.totalDurationLabel || "").length > 0
+                                                 || Boolean(msgDelegate.card.savedChannelId)
+                                        Layout.fillWidth: true
+                                        text: {
+                                            var parts = []
+                                            if (msgDelegate.card.savedChannelId)
+                                                parts.push(qsTr("Saved in Archive"))
+                                            if ((msgDelegate.card.totalDurationLabel || "").length > 0)
+                                                parts.push(msgDelegate.card.totalDurationLabel)
+                                            if ((msgDelegate.card.sourceNote || "").length > 0)
+                                                parts.push(msgDelegate.card.sourceNote)
+                                            return parts.join(" · ")
+                                        }
+                                        font.family: Tokens.monoFamily
+                                        font.pixelSize: 10
+                                        color: msgDelegate.card.savedChannelId ? theme.accent : theme.mutedText
+                                        elide: Text.ElideRight
+                                    }
                                 }
 
                                 PillBadge {
-                                    visible: (card.items || []).length > 0
-                                    text: String((card.items || []).length)
-                                    variant: "mono"
+                                    visible: msgDelegate.cardItems.length > 0
+                                    text: qsTr("%Ln tracks", "", msgDelegate.cardItems.length)
+                                    variant: msgDelegate.card.savedChannelId ? "accent" : "mono"
                                 }
                             }
 
                             // Up to 5 playable track rows inside card
                             Repeater {
-                                model: (card.items || []).slice(0, 5)
+                                model: msgDelegate.cardItems.slice(0, 5)
 
                                 Rectangle {
                                     required property var modelData
+                                    required property int index
                                     Layout.fillWidth: true
                                     implicitHeight: 44
                                     radius: 6
                                     color: itemMouse.containsMouse ? theme.surfaceRaised : theme.surface2
                                     border.width: 1
-                                    border.color: theme.hairline
+                                    border.color: itemMouse.containsMouse ? theme.accentGlow : theme.hairline
 
                                     MouseArea {
                                         id: itemMouse
@@ -407,11 +556,19 @@ Item {
                                         anchors.fill: parent
                                         anchors.leftMargin: 8
                                         anchors.rightMargin: 8
-                                        spacing: 8
+                                        spacing: 7
+
+                                        Text {
+                                            Layout.preferredWidth: 16
+                                            text: String(index + 1).padStart(2, "0")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 10
+                                            color: itemMouse.containsMouse ? theme.accent : theme.mutedText
+                                        }
 
                                         Icon {
                                             name: "play"
-                                            size: 12
+                                            size: 11
                                             color: itemMouse.containsMouse ? theme.accent : theme.secondaryText
                                         }
 
@@ -449,36 +606,112 @@ Item {
                                 }
                             }
 
-                            // Save as Smart Channel action bar
-                            RowLayout {
-                                visible: card.kind === "smart_channel" && (card.items || []).length > 0
+                            // "+N more tracks" link into Playlist Studio
+                            Rectangle {
+                                visible: msgDelegate.extraCount > 0 && msgDelegate.card.kind === "smart_channel"
+                                Layout.fillWidth: true
+                                implicitHeight: 26
+                                radius: 6
+                                color: moreArea.containsMouse ? theme.surfaceRaised : "transparent"
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("+ %1 more tracks — open in Playlist Studio").arg(msgDelegate.extraCount)
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    color: theme.accent
+                                }
+
+                                MouseArea {
+                                    id: moreArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (msgDelegate.card.savedChannelId) {
+                                            root.editPlaylistRequested(msgDelegate.card.savedChannelId)
+                                        } else {
+                                            const id = bezz.saveSmartChannelFromCard(
+                                                msgDelegate.modelData.seq, msgDelegate.card.title,
+                                                msgDelegate.card.query || "", msgDelegate.cardItems, false)
+                                            if (id.length > 0)
+                                                root.editPlaylistRequested(id)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Responsive Save / Watch / Edit in Studio / Share action bar
+                            Flow {
+                                visible: msgDelegate.card.kind === "smart_channel" && msgDelegate.cardItems.length > 0
                                 Layout.fillWidth: true
                                 Layout.topMargin: 2
                                 spacing: 6
 
                                 ActionButton {
-                                    Layout.fillWidth: true
                                     variant: "primary"
                                     iconName: "play"
-                                    iconSize: 13
-                                    implicitHeight: 32
-                                    text: card.savedChannelId ? qsTr("Tune In") : qsTr("Save & Watch Channel")
+                                    iconSize: 12
+                                    implicitHeight: 30
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    text: msgDelegate.card.savedChannelId ? qsTr("Watch") : qsTr("Save & Watch")
                                     onClicked: {
-                                        if (card.savedChannelId)
-                                            bezz.tuneChannelId(card.savedChannelId)
+                                        if (msgDelegate.card.savedChannelId)
+                                            bezz.tuneChannelId(msgDelegate.card.savedChannelId)
                                         else
-                                            bezz.saveSmartChannelFromCard(modelData.seq, card.title, card.query || "", card.items, true)
+                                            bezz.saveSmartChannelFromCard(
+                                                msgDelegate.modelData.seq, msgDelegate.card.title,
+                                                msgDelegate.card.query || "", msgDelegate.cardItems, true)
                                     }
                                 }
 
                                 ActionButton {
-                                    visible: !card.savedChannelId
                                     variant: "subtle"
+                                    iconName: "edit-3"
+                                    iconSize: 12
+                                    implicitHeight: 30
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    text: msgDelegate.card.savedChannelId ? qsTr("Edit") : qsTr("Save & Edit")
+                                    onClicked: {
+                                        if (msgDelegate.card.savedChannelId) {
+                                            root.editPlaylistRequested(msgDelegate.card.savedChannelId)
+                                        } else {
+                                            const id = bezz.saveSmartChannelFromCard(
+                                                msgDelegate.modelData.seq, msgDelegate.card.title,
+                                                msgDelegate.card.query || "", msgDelegate.cardItems, false)
+                                            if (id.length > 0)
+                                                root.editPlaylistRequested(id)
+                                        }
+                                    }
+                                }
+
+                                ActionButton {
+                                    visible: !msgDelegate.card.savedChannelId
+                                    variant: "ghost"
                                     iconName: "plus"
-                                    iconSize: 13
-                                    implicitHeight: 32
+                                    iconSize: 12
+                                    implicitHeight: 30
+                                    leftPadding: 9
+                                    rightPadding: 9
                                     text: qsTr("Save")
-                                    onClicked: bezz.saveSmartChannelFromCard(modelData.seq, card.title, card.query || "", card.items, false)
+                                    onClicked: bezz.saveSmartChannelFromCard(
+                                        msgDelegate.modelData.seq, msgDelegate.card.title,
+                                        msgDelegate.card.query || "", msgDelegate.cardItems, false)
+                                }
+
+                                ActionButton {
+                                    visible: Boolean(msgDelegate.card.savedChannelId)
+                                    variant: "ghost"
+                                    iconName: "share-2"
+                                    iconSize: 12
+                                    implicitHeight: 30
+                                    leftPadding: 9
+                                    rightPadding: 9
+                                    text: qsTr("Share")
+                                    onClicked: root.sharePlaylistRequested(msgDelegate.card.savedChannelId)
                                 }
                             }
                         }
@@ -487,33 +720,45 @@ Item {
             }
 
             // Streaming / active tool indicator
-            RowLayout {
+            Rectangle {
                 visible: bezz.busy || bezz.streamingText.length > 0
                 Layout.fillWidth: true
-                spacing: Tokens.spaceSm
+                implicitHeight: streamRow.implicitHeight + 14
+                radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                color: theme.surface2
+                border.width: 1
+                border.color: theme.accentGlow
 
-                Icon {
-                    name: "refresh"
-                    size: 14
-                    color: theme.accent
-                    RotationAnimator on rotation {
-                        from: 0
-                        to: 360
-                        duration: 1000
-                        loops: Animation.Infinite
-                        running: bezz.busy
+                RowLayout {
+                    id: streamRow
+                    anchors.fill: parent
+                    anchors.margins: 7
+                    spacing: Tokens.spaceSm
+
+                    Icon {
+                        name: "sparkles"
+                        size: 14
+                        color: theme.accent
+                        RotationAnimator on rotation {
+                            from: 0
+                            to: 360
+                            duration: 2400
+                            loops: Animation.Infinite
+                            running: bezz.busy
+                        }
                     }
-                }
 
-                Text {
-                    Layout.fillWidth: true
-                    text: bezz.streamingText.length > 0 ? bezz.streamingText : bezz.activeToolLabel
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontBodySmall
-                    color: theme.secondaryText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 4
-                    elide: Text.ElideRight
+                    Text {
+                        Layout.fillWidth: true
+                        text: bezz.streamingText.length > 0 ? bezz.streamingRichText : bezz.activeToolLabel
+                        textFormat: bezz.streamingText.length > 0 ? Text.StyledText : Text.PlainText
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBodySmall
+                        color: theme.secondaryText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 4
+                        elide: Text.ElideRight
+                    }
                 }
             }
 
@@ -530,7 +775,7 @@ Item {
                         id: promptField
                         Layout.fillWidth: true
                         iconName: "sparkles"
-                        placeholderText: qsTr("Ask Bezz to find or build a channel...")
+                        placeholderText: qsTr("Drop a vibe, artist, or archive topic...")
                         showClear: false
                         onAccepted: {
                             if (text.trim().length > 0 && !bezz.busy) {
@@ -569,13 +814,18 @@ Item {
 
                     Text {
                         visible: (bezz.hostInfo.dictationBackend || "").length > 0
+                        Layout.fillWidth: true
                         text: qsTr("Voice ready: %1").arg(bezz.hostInfo.dictationBackend || "")
                         font.family: Tokens.monoFamily
                         font.pixelSize: 10
                         color: theme.mutedText
+                        elide: Text.ElideRight
                     }
 
-                    Item { Layout.fillWidth: true }
+                    Item {
+                        visible: (bezz.hostInfo.dictationBackend || "").length === 0
+                        Layout.fillWidth: true
+                    }
 
                     Text {
                         readonly property int activeSources: (bezz.youtubeEnabled ? 1 : 0)

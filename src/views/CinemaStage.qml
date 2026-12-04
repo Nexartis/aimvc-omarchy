@@ -308,8 +308,10 @@ Item {
 
             // Flagship Broadcast Hero Card
             GlassPanel {
+                id: featuredPanel
+                readonly property int cardPad: heroCol.width < 460 ? Tokens.spaceLg : Tokens.spaceXl
                 Layout.fillWidth: true
-                implicitHeight: featuredCol.implicitHeight + Tokens.spaceXl * 2
+                implicitHeight: featuredCol.implicitHeight + cardPad * 2
                 fillColor: theme.glassFillStrong
                 borderColor: theme.glassBorder
                 cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 16
@@ -317,8 +319,8 @@ Item {
                 ColumnLayout {
                     id: featuredCol
                     anchors.fill: parent
-                    anchors.margins: Tokens.spaceXl
-                    spacing: Tokens.spaceMd
+                    anchors.margins: featuredPanel.cardPad
+                    spacing: heroCol.width < 460 ? Tokens.spaceSm : Tokens.spaceMd
 
                     // Broadcast status ribbon
                     Flow {
@@ -575,7 +577,7 @@ Item {
     GlassPanel {
         anchors.centerIn: parent
         visible: backend.loading && backend.errorText.length === 0
-        implicitWidth: loadingRow.implicitWidth + 44
+        implicitWidth: Math.min(loadingRow.implicitWidth + 44, parent.width - 32)
         implicitHeight: Tokens.px(54)
         fillColor: theme.glassFillStrong
         borderColor: theme.glassBorder
@@ -601,11 +603,13 @@ Item {
             }
 
             Text {
+                Layout.maximumWidth: Math.max(120, root.width - 110)
                 text: backend.statusText.length > 0 ? backend.statusText : qsTr("Connecting to channel...")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontSubtitle
                 font.weight: Font.Medium
                 color: theme.foreground
+                elide: Text.ElideRight
             }
         }
     }
@@ -651,7 +655,8 @@ Item {
                 wrapMode: Text.Wrap
             }
 
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
                 Layout.topMargin: Tokens.spaceXs
                 spacing: Tokens.spaceSm
 

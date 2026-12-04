@@ -46,9 +46,11 @@ ModalSheet {
             color: theme.secondaryText
         }
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Tokens.spaceSm
+            columns: root.width < 460 ? 1 : 2
+            columnSpacing: Tokens.spaceSm
+            rowSpacing: Tokens.spaceSm
 
             Rectangle {
                 Layout.fillWidth: true
@@ -152,9 +154,11 @@ ModalSheet {
             color: theme.secondaryText
         }
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: Tokens.spaceSm
+            columns: root.width < 460 ? 1 : 2
+            columnSpacing: Tokens.spaceSm
+            rowSpacing: Tokens.spaceSm
 
             SearchField {
                 id: importInput

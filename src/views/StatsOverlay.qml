@@ -8,7 +8,7 @@ GlassPanel {
 
     property bool shown: false
 
-    implicitWidth: 310
+    implicitWidth: Math.min(Tokens.px(310), parent ? Math.max(220, parent.width - 36) : 310)
     implicitHeight: statsCol.implicitHeight + 32
     fillColor: theme.glassFillStrong
     borderColor: theme.glassBorder
