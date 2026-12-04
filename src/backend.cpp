@@ -649,8 +649,18 @@ void Backend::setAutoHideHud(bool enabled) {
     emit settingsChanged();
 }
 
+void Backend::setWheelVolumeEnabled(bool enabled) {
+    if (m_wheelVolumeEnabled == enabled)
+        return;
+    m_wheelVolumeEnabled = enabled;
+    saveConfig();
+    emit settingsChanged();
+    showToast(enabled ? tr("Scroll over video adjusts player volume")
+                      : tr("Scroll-to-volume disabled — use fader or system volume"));
+}
+
 void Backend::setVolume(double volume) {
-    const double clamped = qBound(0.0, volume, 1.0);
+    const double clamped = qRound(qBound(0.0, volume, 1.0) * 100.0) / 100.0;
     if (qFuzzyCompare(m_volume + 1.0, clamped + 1.0))
         return;
     m_volume = clamped;
@@ -663,6 +673,71 @@ void Backend::setMuted(bool muted) {
         return;
     m_muted = muted;
     emit audioChanged();
+}
+
+void Backend::adjustVolume(double delta) {
+    if (m_muted && delta > 0.0)
+        setMuted(false);
+    setVolume(m_volume + delta);
+}
+
+void Backend::resetVolumeUnity() {
+    if (m_muted)
+        setMuted(false);
+    setVolume(1.0);
+    showToast(tr("Player volume: 100% (matches system volume)"));
+}
+
+bool Backend::seedDefaultSmartChannelsIfMissing() {
+    const QString userPath = m_configDir + QStringLiteral("/smart-channels.json");
+    if (QFileInfo::exists(userPath) || !m_smartChannels.isEmpty())
+        return false;
+    QFile bundled(QStringLiteral(":/defaults/smart-channels.json"));
+    if (!bundled.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonArray arr = QJsonDocument::fromJson(bundled.readAll()).array();
+    if (arr.isEmpty())
+        return false;
+    for (const QJsonValue &v : arr) {
+        SmartChannel sc = SmartChannel::fromJson(v.toObject());
+        if (!sc.id.isEmpty() && !sc.title.isEmpty()) {
+            if (sc.subtitle.isEmpty())
+                refreshSmartChannelSubtitle(sc);
+            m_smartChannels.append(sc);
+        }
+    }
+    if (m_smartChannels.isEmpty())
+        return false;
+    saveSmartChannels();
+    rebuildChannels();
+    return true;
+}
+
+int Backend::restoreDefaultSmartChannels() {
+    QFile bundled(QStringLiteral(":/defaults/smart-channels.json"));
+    if (!bundled.open(QIODevice::ReadOnly))
+        return 0;
+    const QJsonArray arr = QJsonDocument::fromJson(bundled.readAll()).array();
+    int added = 0;
+    for (const QJsonValue &v : arr) {
+        SmartChannel sc = SmartChannel::fromJson(v.toObject());
+        if (sc.id.isEmpty() || sc.title.isEmpty())
+            continue;
+        if (findSmartChannel(sc.id) != nullptr)
+            continue;
+        if (sc.subtitle.isEmpty())
+            refreshSmartChannelSubtitle(sc);
+        m_smartChannels.append(sc);
+        ++added;
+    }
+    if (added > 0) {
+        saveSmartChannels();
+        rebuildChannels();
+        showToast(tr("Restored %Ln default playlists", "", added), QStringLiteral("success"));
+    } else {
+        showToast(tr("All default playlists are already in your library"));
+    }
+    return added;
 }
 
 const SmartChannel *Backend::findSmartChannel(const QString &channelId) const {
@@ -1417,6 +1492,45 @@ bool Backend::tuneChannelById(const QString &channelId, bool fromAgent) {
         }
     }
     return false;
+}
+
+void Backend::tuneSkinDefault(const QString &channelId, const QString &itemId,
+                              const QString &fallbackTitle, const QString &fallbackCreator,
+                              const QString &fallbackSourceUri, const QString &fallbackConnector,
+                              int fallbackDurationSec) {
+    const QString targetCh = channelId.trimmed();
+    const QString targetItem = itemId.trimmed();
+
+    if (!targetCh.isEmpty()) {
+        if (!targetItem.isEmpty()) {
+            if (SmartChannel *sc = findSmartChannelMut(targetCh)) {
+                for (int i = 0; i < sc->items.size(); ++i) {
+                    if (sc->items.at(i).id == targetItem) {
+                        sc->cursor = i;
+                        saveSmartChannels();
+                        break;
+                    }
+                }
+            }
+        }
+        if (tuneChannelById(targetCh, false))
+            return;
+    }
+
+    if (!fallbackSourceUri.trimmed().isEmpty()) {
+        MediaItem item;
+        item.id = targetItem.isEmpty() ? QStringLiteral("skin-default") : targetItem;
+        item.title = fallbackTitle.trimmed().isEmpty() ? QStringLiteral("Featured Video") : fallbackTitle.trimmed();
+        item.creator = fallbackCreator.trimmed();
+        item.sourceUri = fallbackSourceUri.trimmed();
+        item.connector = fallbackConnector.trimmed().isEmpty() ? QStringLiteral("youtube") : fallbackConnector.trimmed();
+        item.durationSec = qMax(0, fallbackDurationSec);
+        playAdHocMediaItem(item);
+        return;
+    }
+
+    if (!m_channels.isEmpty())
+        tuneChannel(0, false);
 }
 
 void Backend::tuneSmartChannelIndex(int targetIndex) {
@@ -2254,7 +2368,7 @@ void Backend::loadConfig() {
             m_activeSkinId = s;
     }
     if (obj.contains("autoTuneOnLaunch"))
-        m_autoTuneOnLaunch = obj.value("autoTuneOnLaunch").toBool(false);
+        m_autoTuneOnLaunch = obj.value("autoTuneOnLaunch").toBool(true);
     if (obj.contains("uiZoom"))
         m_uiZoom = qBound(0.80, obj.value("uiZoom").toDouble(1.0), 1.45);
     if (obj.contains("ambientMode"))
@@ -2263,8 +2377,10 @@ void Backend::loadConfig() {
         m_fillScreen = obj.value("fillScreen").toBool(true);
     if (obj.contains("autoHideHud"))
         m_autoHideHud = obj.value("autoHideHud").toBool(true);
+    if (obj.contains("wheelVolumeEnabled"))
+        m_wheelVolumeEnabled = obj.value("wheelVolumeEnabled").toBool(true);
     if (obj.contains("volume"))
-        m_volume = qBound(0.0, obj.value("volume").toDouble(0.85), 1.0);
+        m_volume = qBound(0.0, obj.value("volume").toDouble(1.0), 1.0);
     if (obj.contains("youtubeConnectorEnabled"))
         m_connectors.setYoutubeEnabled(obj.value("youtubeConnectorEnabled").toBool(true));
     if (obj.contains("peertubeConnectorEnabled"))
@@ -2309,6 +2425,7 @@ void Backend::saveConfig() const {
     obj.insert("ambientMode", m_ambientMode);
     obj.insert("fillScreen", m_fillScreen);
     obj.insert("autoHideHud", m_autoHideHud);
+    obj.insert("wheelVolumeEnabled", m_wheelVolumeEnabled);
     obj.insert("volume", m_volume);
     obj.insert("youtubeConnectorEnabled", m_connectors.youtubeEnabled());
     obj.insert("peertubeConnectorEnabled", m_connectors.peertubeEnabled());

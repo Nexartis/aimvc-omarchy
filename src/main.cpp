@@ -127,6 +127,7 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    backend.seedDefaultSmartChannelsIfMissing();
     SkinManager skin;
 
     // Activate persisted skin (falling back to default `aimvc-lunar` if removed).
@@ -240,8 +241,10 @@ int main(int argc, char *argv[]) {
         backend.handleIpcCommand(QStringLiteral("import:") + initialImport);
     else if (!initialChannel.isEmpty())
         backend.handleIpcCommand(QStringLiteral("tune:") + initialChannel);
-    else if (!lookMode && backend.autoTuneOnLaunch() && backend.musicVideoChannelEnabled())
-        backend.tuneChannelById(QStringLiteral("mvc-live"));
+    else if (!lookMode && backend.autoTuneOnLaunch())
+        backend.tuneSkinDefault(skin.defaultChannelId(), skin.defaultItemId(), skin.defaultTitle(),
+                                skin.defaultCreator(), skin.defaultSourceUri(), skin.defaultConnector(),
+                                skin.defaultDurationSec());
 
     syncPlatform();
 

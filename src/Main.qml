@@ -150,11 +150,21 @@ Basic.ApplicationWindow {
         toggleCompactShell()
     }
 
+    function playThemeDefault() {
+        backend.tuneSkinDefault(skin.defaultChannelId, skin.defaultItemId, skin.defaultTitle,
+                                skin.defaultCreator, skin.defaultSourceUri, skin.defaultConnector,
+                                skin.defaultDurationSec)
+        pokeHud()
+    }
+
     function watchFirst() {
-        if (backend.totalChannelCount > 0) {
-            backend.tuneChannel(0)
-            pokeHud()
-        }
+        playThemeDefault()
+    }
+
+    function nudgePlayerVolume(delta) {
+        backend.adjustVolume(delta)
+        win.volOsdVisible = true
+        volOsdTimer.restart()
     }
 
     function togglePlayPause() {
@@ -183,6 +193,12 @@ Basic.ApplicationWindow {
             bezzConsentSheet.open()
         } else if (actionId === "enroll") {
             enrollSheet.open()
+        } else if (actionId === "resetVolume") {
+            backend.resetVolumeUnity()
+            win.volOsdVisible = true
+            volOsdTimer.restart()
+        } else if (actionId === "restoreDefaults") {
+            backend.restoreDefaultSmartChannels()
         } else if (actionId === "cast") {
             castSheet.open()
         } else if (actionId === "askBezz") {
@@ -224,8 +240,10 @@ Basic.ApplicationWindow {
         } else if (actionId === "shortcuts") {
             helpSheet.open()
         } else if (actionId === "switchSkin") {
-            if (skin.setActiveSkinId(payload))
+            if (skin.setActiveSkinId(payload)) {
                 backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
+                win.playThemeDefault()
+            }
         }
         pokeHud()
     }
@@ -307,7 +325,11 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "H"; enabled: !win.typing && backend.playbackRequested; onActivated: win.returnHome() }
     Shortcut { sequence: "X"; enabled: !win.typing && backend.playbackRequested; onActivated: win.toggleCompactShell() }
     Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
-    Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.pokeHud() } }
+    Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.volOsdVisible = true; volOsdTimer.restart(); win.pokeHud() } }
+    Shortcut { sequence: "="; enabled: !win.typing; onActivated: win.nudgePlayerVolume(0.05) }
+    Shortcut { sequence: "+"; enabled: !win.typing; onActivated: win.nudgePlayerVolume(0.05) }
+    Shortcut { sequence: "-"; enabled: !win.typing; onActivated: win.nudgePlayerVolume(-0.05) }
+    Shortcut { sequence: "0"; enabled: !win.typing; onActivated: { backend.resetVolumeUnity(); win.volOsdVisible = true; volOsdTimer.restart() } }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addSheet.open() }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: castSheet.opened ? castSheet.close() : castSheet.open() }
@@ -541,54 +563,96 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 2c. Mouse-wheel Volume OSD pill (brief feedback when scrolling over video).
+    // 2c. Explicit Player Volume OSD pill (anchored cleanly over the active player
+    //     so operators immediately distinguish app-local gain from Omarchy's OS volume).
     GlassPanel {
+        id: volOsd
+        readonly property int volPct: Math.round((backend.muted ? 0.0 : backend.volume) * 100)
+        readonly property bool isUnity: !backend.muted && volPct >= 99
         backdropSource: stage
-        anchors.centerIn: parent
-        implicitWidth: 196
-        implicitHeight: 44
+        implicitWidth: Math.min(256, Math.max(180, (stage.videoInHome ? stage.tvW : parent.width) - 24))
+        implicitHeight: 58
+        x: Math.round(stage.videoInHome
+                      ? (stage.tvX + (stage.tvW - width) * 0.5)
+                      : ((parent.width - width) * 0.5))
+        y: Math.round(stage.videoInHome
+                      ? (stage.tvY + (stage.tvH - height) * 0.5)
+                      : ((parent.height - height) * 0.5))
         fillColor: theme.glassFillStrong
-        borderColor: theme.glassBorder
-        cornerRadius: 22
+        borderColor: backend.muted ? theme.liveColor : (isUnity ? theme.glassBorder : theme.accentGlow)
+        cornerRadius: 14
         opacity: (win.volOsdVisible && !win.modalOpen) ? 1.0 : 0.0
         visible: opacity > 0.01
         z: 19
         Behavior on opacity { NumberAnimation { duration: Tokens.durationMicro } }
 
-        RowLayout {
+        ColumnLayout {
             anchors.fill: parent
             anchors.leftMargin: 14
             anchors.rightMargin: 14
-            spacing: 10
+            anchors.topMargin: 8
+            anchors.bottomMargin: 8
+            spacing: 6
 
-            Icon {
-                name: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
-                size: 16
-                color: theme.accent
-            }
-
-            Rectangle {
+            RowLayout {
                 Layout.fillWidth: true
-                implicitHeight: 5
-                radius: 3
-                color: theme.surfaceRaised
+                spacing: 6
 
-                Rectangle {
-                    width: parent.width * (backend.muted ? 0.0 : backend.volume)
-                    height: parent.height
-                    radius: 3
-                    color: theme.accent
+                Text {
+                    text: qsTr("PLAYER VOL")
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    font.letterSpacing: 1.1
+                    color: theme.mutedText
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: backend.muted
+                          ? qsTr("MUTED")
+                          : (volOsd.isUnity ? qsTr("UNITY · SYSTEM MATCH") : qsTr("APP ONLY · 0 = 100%"))
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 9
+                    font.weight: Font.Medium
+                    color: backend.muted ? theme.liveColor : (volOsd.isUnity ? theme.secondaryText : theme.accent)
                 }
             }
 
-            Text {
-                Layout.preferredWidth: 34
-                horizontalAlignment: Text.AlignRight
-                text: Math.round((backend.muted ? 0.0 : backend.volume) * 100) + "%"
-                font.family: Tokens.monoFamily
-                font.pixelSize: 11
-                font.weight: Font.Bold
-                color: theme.foreground
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                Icon {
+                    name: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
+                    size: 15
+                    color: backend.muted ? theme.liveColor : theme.accent
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 5
+                    radius: 3
+                    color: theme.surfaceRaised
+
+                    Rectangle {
+                        width: parent.width * (backend.muted ? 0.0 : backend.volume)
+                        height: parent.height
+                        radius: 3
+                        color: backend.muted ? theme.liveColor : theme.accent
+                    }
+                }
+
+                Text {
+                    Layout.preferredWidth: 36
+                    horizontalAlignment: Text.AlignRight
+                    text: volOsd.volPct + "%"
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 11
+                    font.weight: Font.Bold
+                    color: theme.foreground
+                }
             }
         }
     }
@@ -1189,8 +1253,10 @@ Basic.ApplicationWindow {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                if (skin.setActiveSkinId(modelData.id))
+                                if (skin.setActiveSkinId(modelData.id)) {
                                     backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
+                                    win.playThemeDefault()
+                                }
                             }
                         }
                     }
@@ -1208,10 +1274,79 @@ Basic.ApplicationWindow {
 
         ToggleRow {
             Layout.fillWidth: true
-            title: qsTr("Auto-tune AIMVC live broadcast on launch")
-            description: qsTr("Jump straight into the 24/7 AI Music Video Channel when opening the app")
+            title: qsTr("Auto-play theme default video on launch")
+            description: qsTr("Start the active skin's default channel or featured video when opening the app")
             checked: backend.autoTuneOnLaunch
             onToggled: function(val) { backend.autoTuneOnLaunch = val }
+        }
+
+        // Player Audio Pathway (clear separation from Omarchy system master volume)
+        GridLayout {
+            Layout.fillWidth: true
+            columns: settingsSheet.width < 480 ? 1 : 2
+            columnSpacing: Tokens.spaceSm
+            rowSpacing: Tokens.spaceSm
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Text {
+                    text: qsTr("Player volume (app gain)")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBody
+                    font.weight: Font.Medium
+                    color: theme.foreground
+                }
+
+                Text {
+                    text: qsTr("Independent of Omarchy system volume · keep at 100% to control loudness purely with system keys")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontCaption
+                    color: theme.mutedText
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+            }
+
+            RowLayout {
+                spacing: Tokens.spaceSm
+                Layout.alignment: settingsSheet.width < 480 ? Qt.AlignLeft : Qt.AlignVCenter
+
+                VolumeControl {
+                    compact: false
+                    showSlider: true
+                    sliderWidth: 86
+                    volume: backend.volume
+                    muted: backend.muted
+                    onVolumeEdited: function(v) {
+                        if (backend.muted && v > 0.01)
+                            backend.muted = false
+                        backend.volume = v
+                    }
+                    onMuteToggled: backend.muted = !backend.muted
+                    onUnityResetRequested: backend.resetVolumeUnity()
+                    onWheelAdjusted: function(delta) { backend.adjustVolume(delta) }
+                }
+
+                ActionButton {
+                    visible: backend.muted || backend.volume < 0.99
+                    variant: "ghost"
+                    text: qsTr("100%")
+                    implicitHeight: 28
+                    leftPadding: 8
+                    rightPadding: 8
+                    onClicked: backend.resetVolumeUnity()
+                }
+            }
+        }
+
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Scroll over video adjusts player volume")
+            description: qsTr("Two-finger drag or mouse wheel inside the video player changes app-only gain (turn off to avoid accidental dips)")
+            checked: backend.wheelVolumeEnabled
+            onToggled: function(val) { backend.wheelVolumeEnabled = val }
         }
 
         // Interface scale stepper (Ctrl++ / Ctrl+- / Ctrl+0) — stacks cleanly on narrow tiles
@@ -1413,6 +1548,13 @@ Basic.ApplicationWindow {
             }
 
             ActionButton {
+                variant: "subtle"
+                iconName: "layers"
+                text: qsTr("Restore default playlists")
+                onClicked: backend.restoreDefaultSmartChannels()
+            }
+
+            ActionButton {
                 visible: backend.customPlaylistCount > 0
                 variant: "danger"
                 iconName: "trash"
@@ -1462,7 +1604,8 @@ Basic.ApplicationWindow {
                     { key: "P", desc: qsTr("Toggle mini player") },
                     { key: "B", desc: qsTr("Toggle ambient glow") },
                     { key: "I", desc: qsTr("Toggle stream telemetry") },
-                    { key: "M", desc: qsTr("Mute or unmute") },
+                    { key: "M", desc: qsTr("Mute or unmute player") },
+                    { key: "- / + / 0", desc: qsTr("Player volume / reset 100%") },
                     { key: "R", desc: qsTr("Reload stream") },
                     { key: "C", desc: qsTr("Cast to TV or screen") },
                     { key: "A / S", desc: qsTr("Add M3U / Settings") },

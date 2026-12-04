@@ -17,6 +17,8 @@
     <file>OmarchyUI/ModalSheet.qml</file>
     <file>OmarchyUI/ToastOverlay.qml</file>
     <file>OmarchyUI/AnimatedEq.qml</file>
+    <file>OmarchyUI/VolumeControl.qml</file>
+    <file alias="defaults/smart-channels.json">../assets/defaults/smart-channels.json</file>
     <file>views/CinemaStage.qml</file>
     <file>views/FloatingHud.qml</file>
     <file>views/ChannelDrawer.qml</file>

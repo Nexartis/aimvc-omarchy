@@ -60,5 +60,9 @@
       "amplitude": 0.044,
       "speed": 0.90
     }
+  },
+  "defaultPlayback": {
+    "channelId": "mvc-live",
+    "label": "The AI Music Video Channel (24/7 Live)"
   }
 }

@@ -470,57 +470,20 @@ Item {
                 color: theme.hairline
             }
 
-            IconButton {
-                iconName: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
-                iconSize: 16
-                buttonSize: root.miniMode ? 32 : 36
-                circular: true
-                active: backend.muted
-                tooltip: qsTr("Mute or unmute (M)")
-                onClicked: backend.muted = !backend.muted
-            }
-
-            // Custom sleek volume slider (zero Material chrome; hides on narrow tiles where wheel-volume shines)
-            Basic.Slider {
-                id: volSlider
-                visible: !root.miniMode && !root.compactWidth
-                from: 0.0
-                to: 1.0
-                value: backend.muted ? 0.0 : backend.volume
-                implicitWidth: 82
-                implicitHeight: 28
-                onMoved: {
-                    if (backend.muted && value > 0.01)
+            VolumeControl {
+                compact: root.miniMode
+                showSlider: !root.miniMode && !root.compactWidth
+                sliderWidth: 82
+                volume: backend.volume
+                muted: backend.muted
+                onVolumeEdited: function(v) {
+                    if (backend.muted && v > 0.01)
                         backend.muted = false
-                    backend.volume = value
+                    backend.volume = v
                 }
-
-                background: Rectangle {
-                    x: volSlider.leftPadding
-                    y: volSlider.topPadding + volSlider.availableHeight / 2 - height / 2
-                    width: volSlider.availableWidth
-                    height: 4
-                    radius: 2
-                    color: theme.surfaceRaised
-
-                    Rectangle {
-                        width: volSlider.visualPosition * parent.width
-                        height: parent.height
-                        radius: 2
-                        color: theme.accent
-                    }
-                }
-
-                handle: Rectangle {
-                    x: volSlider.leftPadding + volSlider.visualPosition * (volSlider.availableWidth - width)
-                    y: volSlider.topPadding + volSlider.availableHeight / 2 - height / 2
-                    width: 12
-                    height: 12
-                    radius: 6
-                    color: theme.foreground
-                    border.width: 1
-                    border.color: theme.canvas
-                }
+                onMuteToggled: backend.muted = !backend.muted
+                onUnityResetRequested: backend.resetVolumeUnity()
+                onWheelAdjusted: function(delta) { backend.adjustVolume(delta) }
             }
 
             Rectangle {

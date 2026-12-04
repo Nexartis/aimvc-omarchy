@@ -23,6 +23,7 @@ Item {
     property bool mainVideoReady: false
     property int subtitleCount: 0
     property int activeSubtitleIndex: -1
+    readonly property Item activeVideoFrame: videoFrame
 
     readonly property bool showPrerollLoop: backend.playbackRequested
                                             && backend.currentPrerollUrl.toString().length > 0
@@ -554,6 +555,34 @@ Item {
             }
         }
 
+        // Scoped strictly to the active video frame (Home floating TV, Compact detached
+        // player, AND Fullscreen cinema) so scrolling on Home cards / backdrop never
+        // hijacks audio. Smooth pixelDelta accumulation for touchpads + crisp wheel steps.
+        WheelHandler {
+            enabled: backend.playbackRequested && backend.wheelVolumeEnabled
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            property real pixelAccum: 0
+            onWheel: function(event) {
+                if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+                    pixelAccum += event.pixelDelta.y
+                    if (Math.abs(pixelAccum) >= 36) {
+                        const steps = Math.trunc(pixelAccum / 36)
+                        pixelAccum -= steps * 36
+                        backend.adjustVolume(steps * 0.05)
+                        root.volumeWheelAdjusted()
+                    }
+                    event.accepted = true
+                    return
+                }
+                const dy = event.angleDelta.y
+                if (Math.abs(dy) < 15)
+                    return
+                backend.adjustVolume(dy > 0 ? 0.05 : -0.05)
+                root.volumeWheelAdjusted()
+                event.accepted = true
+            }
+        }
+
         // Sleek floating player bezel & inline controls (Home Lunar TV + Compact Detached Player!).
         Rectangle {
             id: playerBezel
@@ -755,13 +784,29 @@ Item {
                                 onClicked: backend.skipSmartTrack()
                             }
 
-                            IconButton {
-                                iconName: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
-                                iconSize: 13
-                                buttonSize: 28
-                                circular: true
-                                tooltip: backend.muted ? qsTr("Unmute (M)") : qsTr("Mute (M)")
-                                onClicked: backend.muted = !backend.muted
+                            VolumeControl {
+                                compact: true
+                                showSlider: videoFrame.width >= 380
+                                sliderWidth: videoFrame.width >= 500 ? 68 : 52
+                                volume: backend.volume
+                                muted: backend.muted
+                                onVolumeEdited: function(v) {
+                                    if (backend.muted && v > 0.01)
+                                        backend.muted = false
+                                    backend.volume = v
+                                }
+                                onMuteToggled: {
+                                    backend.muted = !backend.muted
+                                    root.volumeWheelAdjusted()
+                                }
+                                onUnityResetRequested: {
+                                    backend.resetVolumeUnity()
+                                    root.volumeWheelAdjusted()
+                                }
+                                onWheelAdjusted: function(delta) {
+                                    backend.adjustVolume(delta)
+                                    root.volumeWheelAdjusted()
+                                }
                             }
                         }
                     }
@@ -822,7 +867,7 @@ Item {
         }
     }
 
-    // Fullscreen cinema click / double-click + scroll-wheel volume surfing surface.
+    // Fullscreen cinema click / double-click surface.
     MouseArea {
         anchors.fill: parent
         z: 3
@@ -830,21 +875,6 @@ Item {
         acceptedButtons: Qt.LeftButton
         onClicked: root.stageClicked()
         onDoubleClicked: root.stageDoubleClicked()
-    }
-
-    WheelHandler {
-        enabled: backend.playbackRequested
-        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: function(event) {
-            const dy = event.angleDelta.y
-            if (Math.abs(dy) < 15)
-                return
-            const step = dy > 0 ? 0.05 : -0.05
-            if (backend.muted && step > 0)
-                backend.muted = false
-            backend.volume = Math.max(0.0, Math.min(1.0, backend.volume + step))
-            root.volumeWheelAdjusted()
-        }
     }
 
     // Layer 3: Single Unified Home Canvas.
@@ -1005,7 +1035,7 @@ Item {
                     visible: !root.videoInHome
                     variant: "primary"
                     iconName: "play"
-                    text: qsTr("Watch Live")
+                    text: skin.defaultChannelId === "mvc-live" ? qsTr("Watch Live") : qsTr("Play Featured")
                     shortcutHint: root.portraitLike ? "" : "Enter"
                     enabled: backend.totalChannelCount > 0
                     onClicked: root.watchFirstRequested()

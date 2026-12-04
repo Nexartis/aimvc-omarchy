@@ -46,6 +46,9 @@ QVariantMap SkinDescriptor::toVariantMap() const {
         {QStringLiteral("background"), palette.colors.value(QStringLiteral("background"), QColor(QStringLiteral("#09090F"))).name()},
         {QStringLiteral("backdropUrl"), backdropUrl.toString()},
         {QStringLiteral("brandMarkUrl"), brandMarkUrl.toString()},
+        {QStringLiteral("defaultChannelId"), defaultChannelId},
+        {QStringLiteral("defaultItemId"), defaultItemId},
+        {QStringLiteral("defaultLabel"), defaultLabel},
     };
 }
 
@@ -264,6 +267,18 @@ bool SkinManager::loadSkinManifest(const QString &skinDir, bool markCustom, Skin
             d.flagAmplitude = qBound(0.0, fl.value(QStringLiteral("amplitude")).toDouble(d.flagAmplitude), 0.14);
             d.flagSpeed = qBound(0.05, fl.value(QStringLiteral("speed")).toDouble(d.flagSpeed), 3.0);
         }
+    }
+
+    const QJsonObject defPlay = root.value(QStringLiteral("defaultPlayback")).toObject();
+    if (!defPlay.isEmpty()) {
+        d.defaultChannelId = defPlay.value(QStringLiteral("channelId")).toString(d.defaultChannelId).trimmed();
+        d.defaultItemId = defPlay.value(QStringLiteral("itemId")).toString().trimmed();
+        d.defaultLabel = defPlay.value(QStringLiteral("label")).toString(d.defaultLabel).trimmed();
+        d.defaultTitle = defPlay.value(QStringLiteral("title")).toString().trimmed();
+        d.defaultCreator = defPlay.value(QStringLiteral("creator")).toString().trimmed();
+        d.defaultSourceUri = defPlay.value(QStringLiteral("sourceUri")).toString().trimmed();
+        d.defaultConnector = defPlay.value(QStringLiteral("connector")).toString().trimmed();
+        d.defaultDurationSec = qMax(0, defPlay.value(QStringLiteral("durationSec")).toInt(0));
     }
 
     const QString iconsSub = dir.filePath(QStringLiteral("icons"));

@@ -101,6 +101,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool ambientMode READ ambientMode WRITE setAmbientMode NOTIFY settingsChanged)
     Q_PROPERTY(bool fillScreen READ fillScreen WRITE setFillScreen NOTIFY settingsChanged)
     Q_PROPERTY(bool autoHideHud READ autoHideHud WRITE setAutoHideHud NOTIFY settingsChanged)
+    Q_PROPERTY(bool wheelVolumeEnabled READ wheelVolumeEnabled WRITE setWheelVolumeEnabled NOTIFY settingsChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY audioChanged)
     Q_PROPERTY(int customPlaylistCount READ customPlaylistCount NOTIFY channelsChanged)
@@ -209,6 +210,7 @@ public:
     bool ambientMode() const { return m_ambientMode; }
     bool fillScreen() const { return m_fillScreen; }
     bool autoHideHud() const { return m_autoHideHud; }
+    bool wheelVolumeEnabled() const { return m_wheelVolumeEnabled; }
     double volume() const { return m_volume; }
     bool muted() const { return m_muted; }
     int customPlaylistCount() const { return static_cast<int>(m_playlistUrls.size()); }
@@ -255,8 +257,17 @@ public:
     void setAmbientMode(bool enabled);
     void setFillScreen(bool enabled);
     void setAutoHideHud(bool enabled);
+    void setWheelVolumeEnabled(bool enabled);
     void setVolume(double volume);
     void setMuted(bool muted);
+    Q_INVOKABLE void adjustVolume(double delta);
+    Q_INVOKABLE void resetVolumeUnity();
+    Q_INVOKABLE bool seedDefaultSmartChannelsIfMissing();
+    Q_INVOKABLE int restoreDefaultSmartChannels();
+    Q_INVOKABLE void tuneSkinDefault(const QString &channelId, const QString &itemId = {},
+                                     const QString &fallbackTitle = {}, const QString &fallbackCreator = {},
+                                     const QString &fallbackSourceUri = {}, const QString &fallbackConnector = {},
+                                     int fallbackDurationSec = 0);
 
     // Smart channels & Bezz playback operations.
     QString saveSmartChannel(SmartChannel channel);
@@ -450,7 +461,7 @@ private:
     QString m_mvcOrigin;
     bool m_aimvcBrandTheme = true;
     QString m_activeSkinId = QStringLiteral("aimvc-lunar");
-    bool m_autoTuneOnLaunch = false;
+    bool m_autoTuneOnLaunch = true;
     double m_uiZoom = 1.0;
     bool m_ambientMode = true;
     bool m_fillScreen = true;
@@ -464,7 +475,8 @@ private:
     bool m_liveOnAir = true;
     QVariantList m_scheduleSlots;
     bool m_autoHideHud = true;
-    double m_volume = 0.85;
+    bool m_wheelVolumeEnabled = true;
+    double m_volume = 1.0;
     bool m_muted = false;
 
     QString m_videoResolution;

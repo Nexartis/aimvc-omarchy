@@ -1787,6 +1787,63 @@ private slots:
         QCOMPARE(sm.activeSkinName(), QString("Custom Neon"));
         QCOMPARE(sm.activePalette().colors.value("accent").name().toLower(), QString("#ff00aa"));
     }
+
+    void defaultPlaylistsThemeDefaultsAndAudioPathway() {
+        // 1. Fresh Backend defaults to unity gain (100% system match), auto-play on launch, and wheel-volume enabled.
+        QTemporaryDir cfgDir;
+        Backend b(cfgDir.path());
+        QCOMPARE(b.volume(), 1.0);
+        QVERIFY(!b.muted());
+        QVERIFY(b.autoTuneOnLaunch());
+        QVERIFY(b.wheelVolumeEnabled());
+
+        // Adjust & reset volume cleanly + persist wheelVolumeEnabled toggle.
+        b.adjustVolume(-0.35);
+        QVERIFY(qAbs(b.volume() - 0.65) < 0.011);
+        b.setMuted(true);
+        b.resetVolumeUnity();
+        QCOMPARE(b.volume(), 1.0);
+        QVERIFY(!b.muted());
+        b.setWheelVolumeEnabled(false);
+        {
+            Backend reloaded(cfgDir.path());
+            QVERIFY(!reloaded.wheelVolumeEnabled());
+            QCOMPARE(reloaded.volume(), 1.0);
+        }
+
+        // 2. Bundled curated playlists seed on first launch and never overwrite user playlists.
+        QCOMPARE(b.smartChannelCount(), 0);
+        QVERIFY(b.seedDefaultSmartChannelsIfMissing());
+        QCOMPARE(b.smartChannelCount(), 8);
+        QVERIFY(b.findSmartChannel("smart-late-80s-industrial-goth-classics") != nullptr);
+        QVERIFY(b.findSmartChannel("smart-best-of-dhh-unfiltered-interviews") != nullptr);
+        // Second call is a no-op once seeded.
+        QVERIFY(!b.seedDefaultSmartChannelsIfMissing());
+        // Removing one default and calling restoreDefaultSmartChannels merges only the missing one back.
+        QVERIFY(b.deleteSmartChannel("smart-neon-80s-dancefloor"));
+        QCOMPARE(b.smartChannelCount(), 7);
+        QCOMPARE(b.restoreDefaultSmartChannels(), 1);
+        QCOMPARE(b.smartChannelCount(), 8);
+
+        // 3. Per-theme defaultPlayback metadata: AIMVC Lunar -> mvc-live; Solunaria -> Bauhaus Bela Lugosi's Dead!
+        QTemporaryDir userSkinsDir;
+        const QString repoSkins = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../assets/skins");
+        SkinManager sm(userSkinsDir.path(), repoSkins);
+        QCOMPARE(sm.activeSkinId(), QString("aimvc-lunar"));
+        QCOMPARE(sm.defaultChannelId(), QString("mvc-live"));
+
+        QVERIFY(sm.setActiveSkinId("solunaria"));
+        QCOMPARE(sm.defaultChannelId(), QString("smart-late-80s-industrial-goth-classics"));
+        QCOMPARE(sm.defaultItemId(), QString("yt-OMOKpcY12jI"));
+        QVERIFY(sm.defaultLabel().contains(QStringLiteral("Bela Lugosi"), Qt::CaseInsensitive));
+
+        // Tuning Solunaria's theme default positions the playlist cursor right onto Bela Lugosi's Dead!
+        b.tuneSkinDefault(sm.defaultChannelId(), sm.defaultItemId(), sm.defaultTitle(),
+                          sm.defaultCreator(), sm.defaultSourceUri(), sm.defaultConnector(),
+                          sm.defaultDurationSec());
+        QCOMPARE(b.currentChannelId(), QString("smart-late-80s-industrial-goth-classics"));
+        QVERIFY(b.currentSmartTrackTitle().contains(QStringLiteral("Bela Lugosi"), Qt::CaseInsensitive));
+    }
 };
 
 QTEST_MAIN(AimvcTests)

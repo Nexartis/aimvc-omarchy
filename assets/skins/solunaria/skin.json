@@ -50,5 +50,15 @@
       "zoom": 1.35,
       "intensity": 0.64
     }
+  },
+  "defaultPlayback": {
+    "channelId": "smart-late-80s-industrial-goth-classics",
+    "itemId": "yt-OMOKpcY12jI",
+    "label": "Bauhaus — Bela Lugosi's Dead (Riverside) HD",
+    "title": "Bauhaus - Bela Lugosi's Dead (Riverside) HD",
+    "creator": "Beggars Banquet Records",
+    "sourceUri": "https://www.youtube.com/watch?v=OMOKpcY12jI",
+    "connector": "youtube",
+    "durationSec": 372
   }
 }

@@ -65,6 +65,15 @@ struct SkinDescriptor {
     QString iconsDir;
     QString prerollDir;
 
+    QString defaultChannelId = QStringLiteral("mvc-live");
+    QString defaultItemId;
+    QString defaultLabel = QStringLiteral("The AI Music Video Channel (24/7 Live)");
+    QString defaultTitle;
+    QString defaultCreator;
+    QString defaultSourceUri;
+    QString defaultConnector;
+    int defaultDurationSec = 0;
+
     QVariantMap toVariantMap() const;
 };
 
@@ -122,6 +131,15 @@ class SkinManager : public QObject {
     Q_PROPERTY(double flagHeight READ flagHeight NOTIFY activeSkinChanged)
     Q_PROPERTY(double flagAmplitude READ flagAmplitude NOTIFY activeSkinChanged)
     Q_PROPERTY(double flagSpeed READ flagSpeed NOTIFY activeSkinChanged)
+
+    Q_PROPERTY(QString defaultChannelId READ defaultChannelId NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString defaultItemId READ defaultItemId NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString defaultLabel READ defaultLabel NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString defaultTitle READ defaultTitle NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString defaultCreator READ defaultCreator NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString defaultSourceUri READ defaultSourceUri NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString defaultConnector READ defaultConnector NOTIFY activeSkinChanged)
+    Q_PROPERTY(int defaultDurationSec READ defaultDurationSec NOTIFY activeSkinChanged)
 
     // Monotonic counter incremented on skin change so QML icon bindings re-evaluate cleanly.
     Q_PROPERTY(int iconRevision READ iconRevision NOTIFY activeSkinChanged)
@@ -184,6 +202,14 @@ public:
     double flagHeight() const { return m_active.flagHeight; }
     double flagAmplitude() const { return m_active.flagAmplitude; }
     double flagSpeed() const { return m_active.flagSpeed; }
+    QString defaultChannelId() const { return m_active.defaultChannelId; }
+    QString defaultItemId() const { return m_active.defaultItemId; }
+    QString defaultLabel() const { return m_active.defaultLabel; }
+    QString defaultTitle() const { return m_active.defaultTitle; }
+    QString defaultCreator() const { return m_active.defaultCreator; }
+    QString defaultSourceUri() const { return m_active.defaultSourceUri; }
+    QString defaultConnector() const { return m_active.defaultConnector; }
+    int defaultDurationSec() const { return m_active.defaultDurationSec; }
     int iconRevision() const { return m_iconRevision; }
 
     static QString defaultUserSkinsDir();
