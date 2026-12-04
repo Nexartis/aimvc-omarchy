@@ -7,13 +7,15 @@
 #include <QString>
 #include <functional>
 
-// Native C++20 Agent Client Protocol (ACP) stdio client for Omarchy OS agents
-// (`agy acp`), mirroring dj-squircle-studio's OmarchyAcpBridge with zero API-key
-// pasting and strict `session/request_permission` scoping to `bezz_*` / `omarchytv` MCP tools.
+#include "platform/app_identity.h"
+
+// Native C++17 Agent Client Protocol (ACP) stdio client for Omarchy OS agents
+// (`agy acp`). Reuses the operator's authenticated OS agent subscription with
+// zero API-key pasting and strict structured tool-call permission scoping.
 class AcpClient : public QObject {
     Q_OBJECT
 public:
-    explicit AcpClient(QObject *parent = nullptr);
+    explicit AcpClient(const AppIdentity &identity = {}, QObject *parent = nullptr);
     ~AcpClient() override;
 
     bool isConnected() const { return m_connected; }
@@ -27,8 +29,10 @@ public:
     void disconnectClient();
     void sendPrompt(const QString &systemContext, const QString &userMessage);
 
-    // Pure security helper exposed for unit testing.
-    static bool isPermittedToolCall(const QJsonObject &toolCall);
+    // Pure security boundary helper exposed for unit tests.
+    static bool isPermittedToolCall(const QJsonObject &toolCall,
+                                    const QString &toolPrefix = QStringLiteral("bezz_"),
+                                    const QString &mcpServerName = QStringLiteral("omarchytv"));
 
 signals:
     void connectedChanged();
@@ -47,6 +51,7 @@ private:
     void handleSessionUpdate(const QJsonObject &params);
     void handlePermissionRequest(int id, const QJsonObject &params);
 
+    AppIdentity m_identity;
     QProcess *m_proc = nullptr;
     QByteArray m_readBuf;
     int m_nextId = 1;

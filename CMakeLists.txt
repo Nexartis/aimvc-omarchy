@@ -11,31 +11,78 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Multimedia Qml Quick QuickControls2 DBus Test)
 
-# Everything but main.cpp, shared by the app and the tests, so each source
-# compiles once and a new file in src/ needs no line here.
-file(GLOB omarchytv_sources CONFIGURE_DEPENDS
-  src/*.cpp src/*.h
-  src/agent/*.cpp src/agent/*.h
-  src/connectors/*.cpp src/connectors/*.h)
-list(REMOVE_ITEM omarchytv_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
-add_library(omarchytv_core STATIC ${omarchytv_sources})
+set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
+
+# Layer 1 — Reusable Omarchy OS Platform Library (app-agnostic).
+# Copy `src/platform/` into any future Omarchy Qt 6 app for live theme/rounding,
+# i18n, MPRIS2, idle inhibit, single-instance IPC, and 0600 atomic storage.
+add_library(omarchy_platform STATIC
+  src/platform/app_identity.h
+  src/platform/fs_util.h
+  src/platform/fs_util.cpp
+  src/platform/theme.h
+  src/platform/theme.cpp
+  src/platform/translator.h
+  src/platform/translator.cpp
+  src/platform/mpris_service.h
+  src/platform/mpris_service.cpp
+  src/platform/idle_inhibitor.h
+  src/platform/idle_inhibitor.cpp
+  src/platform/single_instance.h
+  src/platform/single_instance.cpp
+)
+target_include_directories(omarchy_platform PUBLIC src)
+target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::DBus)
+target_compile_options(omarchy_platform PUBLIC ${OMARCHY_WARN_FLAGS})
+
+# Layer 2 — Reusable Omarchy Agent OS SDK (app-agnostic ACP + Loopback MCP + Consent).
+# Copy `src/agent/{omarchy_host_probe,consent_store,acp_client,mcp_loopback}.*`
+# into any Omarchy Qt 6 app for zero-key OS agent Co-Drive & single-binary MCP.
+add_library(omarchy_agent_os STATIC
+  src/agent/omarchy_host_probe.h
+  src/agent/omarchy_host_probe.cpp
+  src/agent/consent_store.h
+  src/agent/consent_store.cpp
+  src/agent/acp_client.h
+  src/agent/acp_client.cpp
+  src/agent/mcp_loopback.h
+  src/agent/mcp_loopback.cpp
+)
+target_include_directories(omarchy_agent_os PUBLIC src)
+target_link_libraries(omarchy_agent_os PUBLIC omarchy_platform Qt6::Network)
+target_compile_options(omarchy_agent_os PUBLIC ${OMARCHY_WARN_FLAGS})
+
+# Layer 3 — OmarchyTV Domain Core (Channels, Connectors, Bezz Curator).
+add_library(omarchytv_core STATIC
+  src/channel_model.h
+  src/channel_model.cpp
+  src/backend.h
+  src/backend.cpp
+  src/connectors/content_connector.h
+  src/connectors/content_connector.cpp
+  src/agent/bezz_controller.h
+  src/agent/bezz_controller.cpp
+)
 target_include_directories(omarchytv_core PUBLIC src)
 target_link_libraries(omarchytv_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
-target_compile_options(omarchytv_core PUBLIC -Wall -Wextra)
+  omarchy_platform
+  omarchy_agent_os
+  Qt6::Multimedia
+  Qt6::Qml
+  Qt6::Quick
+  Qt6::QuickControls2
+)
+target_compile_options(omarchytv_core PUBLIC ${OMARCHY_WARN_FLAGS})
 
 add_executable(omarchytv src/main.cpp src/resources.qrc)
 target_link_libraries(omarchytv PRIVATE omarchytv_core)
 
-# The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(omarchytv_tests tests/omarchytv_tests.cpp src/resources.qrc)
 target_link_libraries(omarchytv_tests PRIVATE omarchytv_core Qt6::Test)
 add_test(NAME omarchytv_tests COMMAND omarchytv_tests)
 set_tests_properties(omarchytv_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-# `cmake --install build --prefix ~/.local` puts the app in the launcher
-# before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
 install(TARGETS omarchytv RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/omarchytv.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

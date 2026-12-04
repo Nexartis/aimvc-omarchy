@@ -10,29 +10,23 @@ permissions:
 
 jobs:
   test:
-    name: Build and test
+    name: Build, lint, and test (Arch Linux Qt 6)
     runs-on: ubuntu-latest
-    # The app ships as an Arch package built against Arch's Qt, so it's tested there.
     container: archlinux:latest
     defaults:
       run:
         shell: bash
     steps:
-      - name: Install git for the checkout
-        run: pacman -Syu --noconfirm --needed git
+      - name: Install build and Qt 6 dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git base-devel cmake dbus \
+            qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
+            qt6-svg qt6-wayland
 
       - uses: actions/checkout@v4
 
-      - name: Install the package's dependencies
-        # The package lives in omarchy-pkgs, so its PKGBUILD is the one list of what the app needs and CI reads it rather than keeping a copy.
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
-          pacman -S --noconfirm --needed base-devel cmake dbus "${deps[@]%%[<>=]*}"
-
-      - name: Set up a user and a locale like a desktop's
-        # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.
+      - name: Set up unprivileged test user and locale
         run: |
           useradd -m tester
           groupadd other
@@ -44,5 +38,16 @@ jobs:
       - name: Build
         run: su tester -c bin/build
 
-      - name: Test
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+      - name: Run unit, security, i18n, and QML tests
+        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'
+
+      - name: Static QML lint check
+        run: |
+          out="$(/usr/lib/qt6/bin/qmllint -I src --unqualified disable src/Main.qml src/OmarchyUI/*.qml src/views/*.qml 2>&1 || true)"
+          echo "$out"
+          filtered="$(echo "$out" | grep -E '^Warning:' | grep -v 'QQmlApplication' | grep -v 'pragma Singleton' || true)"
+          if [ -n "$filtered" ]; then
+            echo "Unexpected qmllint warnings found:"
+            echo "$filtered"
+            exit 1
+          fi

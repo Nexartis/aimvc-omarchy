@@ -7,24 +7,58 @@
 #include <QStandardPaths>
 #include <QTimer>
 
-AcpClient::AcpClient(QObject *parent) : QObject(parent) {}
+AcpClient::AcpClient(const AppIdentity &identity, QObject *parent) : QObject(parent), m_identity(identity) {}
 
 AcpClient::~AcpClient() {
     disconnectClient();
 }
 
-bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall) {
-    const QString blob = QString::fromUtf8(QJsonDocument(toolCall).toJson(QJsonDocument::Compact)).toLower();
-    const QString name = toolCall.value(QStringLiteral("name")).toString().toLower();
-    const QString kind = toolCall.value(QStringLiteral("kind")).toString().toLower();
+bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &toolPrefix,
+                                    const QString &mcpServerName) {
+    const QString name = toolCall.value(QStringLiteral("name")).toString().trimmed().toLower();
+    const QString title = toolCall.value(QStringLiteral("title")).toString().trimmed().toLower();
+    const QString effectiveName = !name.isEmpty() ? name : title;
+    const QString prefix = toolPrefix.toLower();
+    const QString server = mcpServerName.toLower();
 
-    // Only allow OmarchyTV's own MCP tools (which pass through Bezz's authority
-    // gates) and read-only MCP schema lookups; deny arbitrary shell/file writes.
-    if (blob.contains(QStringLiteral("bezz_")) || blob.contains(QStringLiteral("omarchytv")))
+    // Never permit shell execution, arbitrary file writes, or unknown unnamed calls —
+    // even if their arguments mention our server or tool prefix!
+    static const QStringList kDeniedTools{
+        QStringLiteral("run_command"), QStringLiteral("bash"),       QStringLiteral("shell"),
+        QStringLiteral("exec"),        QStringLiteral("terminal"),   QStringLiteral("write_file"),
+        QStringLiteral("edit_file"),   QStringLiteral("delete_file"), QStringLiteral("patch_file"),
+    };
+    if (effectiveName.isEmpty() || kDeniedTools.contains(effectiveName))
+        return false;
+
+    // 1. Direct MCP tool matching this app's prefix or `mcp__<server>__*`.
+    if (!prefix.isEmpty() && effectiveName.startsWith(prefix))
         return true;
-    if ((name == QStringLiteral("read_file") || kind == QStringLiteral("read"))
-        && blob.contains(QStringLiteral("/mcp/omarchytv/")))
+    if (!server.isEmpty() && effectiveName.startsWith(QStringLiteral("mcp__") + server + QStringLiteral("__")))
         return true;
+
+    // 2. Generic `call_mcp_tool` wrapper strictly scoped to this app's MCP server.
+    if (effectiveName == QStringLiteral("call_mcp_tool")) {
+        const QJsonObject args = toolCall.value(QStringLiteral("arguments")).toObject();
+        const QString srv = args.value(QStringLiteral("ServerName"))
+                                .toString(args.value(QStringLiteral("serverName")).toString())
+                                .trimmed()
+                                .toLower();
+        return !server.isEmpty() && srv == server;
+    }
+
+    // 3. Read-only MCP schema lookup inside `/mcp/<server>/` (with traversal check).
+    if (effectiveName == QStringLiteral("read_file")) {
+        const QJsonObject args = toolCall.value(QStringLiteral("arguments")).toObject();
+        const QString path = toolCall.value(QStringLiteral("path"))
+                                 .toString(args.value(QStringLiteral("Path"))
+                                               .toString(args.value(QStringLiteral("path")).toString()))
+                                 .trimmed();
+        if (path.contains(QStringLiteral("..")))
+            return false;
+        return !server.isEmpty() && path.toLower().contains(QStringLiteral("/mcp/") + server + QStringLiteral("/"));
+    }
+
     return false;
 }
 
@@ -33,7 +67,7 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
     if (m_connected)
         return;
 
-    m_mockMode = mockMode || qEnvironmentVariable("OMARCHYTV_MOCK_OMARCHY") == QStringLiteral("1");
+    m_mockMode = mockMode || qEnvironmentVariable(m_identity.envMockVar.toUtf8().constData()) == QStringLiteral("1");
     if (m_mockMode) {
         m_connected = true;
         m_sessionId = QStringLiteral("mock-acp-session");
@@ -58,9 +92,9 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
     m_proc->setWorkingDirectory(workspaceDir);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     if (!bearerToken.isEmpty())
-        env.insert(QStringLiteral("OMARCHYTV_AGENT_OS_TOKEN"), bearerToken);
+        env.insert(m_identity.envTokenVar, bearerToken);
     if (!liveOrigin.isEmpty())
-        env.insert(QStringLiteral("OMARCHYTV_LIVE_URL"), liveOrigin);
+        env.insert(m_identity.envLiveUrlVar, liveOrigin);
     m_proc->setProcessEnvironment(env);
 
     connect(m_proc, &QProcess::readyReadStandardOutput, this, &AcpClient::handleStdout);
@@ -83,7 +117,6 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
         return;
     }
 
-    // Step 1: ACP initialize
     QJsonObject initParams;
     initParams.insert(QStringLiteral("protocolVersion"), 1);
     initParams.insert(QStringLiteral("clientCapabilities"), QJsonObject{});
@@ -101,24 +134,23 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
                 m_agentName = info.value(QStringLiteral("name")).toString(QStringLiteral("Antigravity ACP"));
                 m_agentVersion = info.value(QStringLiteral("version")).toString(QStringLiteral("1.0"));
 
-                // Step 2: session/new with scoped cwd & loopback MCP bridge if not already globally registered.
                 QJsonArray mcpServers;
                 if (!mcpAlreadyRegistered && !selfExePath.isEmpty()) {
                     QJsonArray envArr;
                     if (!bearerToken.isEmpty()) {
                         envArr.append(QJsonObject{
-                            {QStringLiteral("name"), QStringLiteral("OMARCHYTV_AGENT_OS_TOKEN")},
+                            {QStringLiteral("name"), m_identity.envTokenVar},
                             {QStringLiteral("value"), bearerToken},
                         });
                     }
                     if (!liveOrigin.isEmpty()) {
                         envArr.append(QJsonObject{
-                            {QStringLiteral("name"), QStringLiteral("OMARCHYTV_LIVE_URL")},
+                            {QStringLiteral("name"), m_identity.envLiveUrlVar},
                             {QStringLiteral("value"), liveOrigin},
                         });
                     }
                     mcpServers.append(QJsonObject{
-                        {QStringLiteral("name"), QStringLiteral("omarchytv")},
+                        {QStringLiteral("name"), m_identity.mcpServerName},
                         {QStringLiteral("command"), selfExePath},
                         {QStringLiteral("args"), QJsonArray{QStringLiteral("--mcp-bridge")}},
                         {QStringLiteral("env"), envArr},
@@ -153,7 +185,6 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
                                              .value(QStringLiteral("name"))
                                              .toString();
 
-                            // Best-effort low reasoning effort for snappy TV curator turns.
                             sendRpc(QStringLiteral("session/set_config_option"),
                                     QJsonObject{
                                         {QStringLiteral("sessionId"), m_sessionId},
@@ -193,7 +224,7 @@ void AcpClient::disconnectClient() {
 void AcpClient::sendPrompt(const QString &systemContext, const QString &userMessage) {
     if (m_mockMode && m_connected) {
         QTimer::singleShot(40, this, [this, userMessage] {
-            const QString reply = QStringLiteral("Bezz (OS Agent): Ready to curate \"%1\".").arg(userMessage);
+            const QString reply = QStringLiteral("OS Agent ready: \"%1\".").arg(userMessage);
             emit chunkReceived(reply);
             emit promptCompleted(reply);
         });
@@ -283,7 +314,10 @@ void AcpClient::handleMessage(const QJsonObject &msg) {
             const RpcCallback fn = it.value();
             m_pending.erase(it);
             if (msg.contains(QStringLiteral("error"))) {
-                const QString errMsg = msg.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(QStringLiteral("acp_rpc_error"));
+                const QString errMsg = msg.value(QStringLiteral("error"))
+                                           .toObject()
+                                           .value(QStringLiteral("message"))
+                                           .toString(QStringLiteral("acp_rpc_error"));
                 fn(false, {}, errMsg);
             } else {
                 fn(true, msg.value(QStringLiteral("result")), {});
@@ -315,7 +349,7 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
         }
     } else if (kind == QStringLiteral("tool_call")) {
         const QString title = update.value(QStringLiteral("title"))
-                                  .toString(update.value(QStringLiteral("toolCallId")).toString(QStringLiteral("bezz_tool")));
+                                  .toString(update.value(QStringLiteral("toolCallId")).toString(QStringLiteral("tool")));
         emit toolCallStarted(title);
     }
 }
@@ -336,7 +370,8 @@ void AcpClient::handlePermissionRequest(int id, const QJsonObject &params) {
             rejectId = optId;
     }
 
-    const QString chosen = isPermittedToolCall(toolCall) ? allowId : rejectId;
+    const bool permitted = isPermittedToolCall(toolCall, m_identity.toolPrefix, m_identity.mcpServerName);
+    const QString chosen = permitted ? allowId : rejectId;
     QJsonObject outcome;
     if (!chosen.isEmpty()) {
         outcome.insert(QStringLiteral("outcome"), QStringLiteral("selected"));

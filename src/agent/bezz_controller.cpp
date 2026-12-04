@@ -3,19 +3,16 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
-#include <QEventLoop>
 #include <QJsonDocument>
 #include <QRegularExpression>
-#include <QTimer>
 
 #include "backend.h"
+#include "platform/fs_util.h"
 
 namespace {
 
 QString defaultDataDir() {
-    const QString env = qEnvironmentVariable("XDG_DATA_HOME").trimmed();
-    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.local/share")) : env;
-    return base + QStringLiteral("/omarchytv");
+    return omarchy::fs::xdgDataDir(QStringLiteral("omarchytv"));
 }
 
 QString extractSearchQuery(const QString &rawPrompt) {
@@ -55,13 +52,16 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
       m_dataDir(dataDir.isEmpty() ? defaultDataDir() : dataDir),
       m_mockHost(mockHost),
       m_consentStore(backend ? backend->configDir() : QDir::tempPath()),
-      m_mcp(stateDir, m_dataDir) {
+      m_mcp(AppIdentity{}, stateDir, m_dataDir) {
     m_consent = m_consentStore.read();
     m_drivingMode = m_consent.defaultMode.isEmpty() ? QStringLiteral("codrive") : m_consent.defaultMode;
     m_hostInfo = OmarchyHostProbe::probe(m_mockHost);
 
     m_mcp.setTools(mcpToolSpecs());
-    m_mcp.setToolHandler([this](const QString &name, const QJsonObject &args) { return invokeMcpTool(name, args); });
+    m_mcp.setAsyncToolHandler(
+        [this](const QString &name, const QJsonObject &args, McpLoopbackServer::ToolResponder respond) {
+            invokeMcpToolAsync(name, args, std::move(respond));
+        });
     if (startServer)
         m_mcp.start();
 
@@ -142,6 +142,7 @@ void BezzController::setYoutubeEnabled(bool on) {
     if (!m_backend || m_backend->connectors()->youtubeEnabled() == on)
         return;
     m_backend->connectors()->setYoutubeEnabled(on);
+    m_backend->persistSettings();
     emit connectorsChanged();
 }
 
@@ -149,6 +150,7 @@ void BezzController::setArchiveEnabled(bool on) {
     if (!m_backend || m_backend->connectors()->archiveEnabled() == on)
         return;
     m_backend->connectors()->setArchiveEnabled(on);
+    m_backend->persistSettings();
     emit connectorsChanged();
 }
 
@@ -156,6 +158,7 @@ void BezzController::setLocalMediaEnabled(bool on) {
     if (!m_backend || m_backend->connectors()->localMediaEnabled() == on)
         return;
     m_backend->connectors()->setLocalMediaEnabled(on);
+    m_backend->persistSettings();
     emit connectorsChanged();
 }
 
@@ -424,7 +427,7 @@ void BezzController::playCardItem(const QVariantMap &itemMap) {
     m_backend->playAdHocMediaItem(m);
 }
 
-void BezzController::saveSmartChannelFromCard(const QString &title, const QString &query,
+void BezzController::saveSmartChannelFromCard(int chatSeq, const QString &title, const QString &query,
                                               const QVariantList &items, bool tuneImmediately) {
     if (!m_backend || items.isEmpty())
         return;
@@ -449,6 +452,20 @@ void BezzController::saveSmartChannelFromCard(const QString &title, const QStrin
     }
     sc.connectors = conns.values();
     const QString id = m_backend->saveSmartChannel(sc);
+
+    // Update the originating chat card's savedChannelId so the UI flips to "Tune In".
+    for (int i = 0; i < m_chatEntries.size(); ++i) {
+        QVariantMap entry = m_chatEntries.at(i).toMap();
+        if (entry.value(QStringLiteral("seq")).toInt() == chatSeq) {
+            QVariantMap card = entry.value(QStringLiteral("card")).toMap();
+            card.insert(QStringLiteral("savedChannelId"), id);
+            entry.insert(QStringLiteral("card"), card);
+            m_chatEntries[i] = entry;
+            emit chatChanged();
+            break;
+        }
+    }
+
     if (tuneImmediately)
         m_backend->tuneChannelById(id, false);
 }
@@ -519,6 +536,37 @@ QJsonArray BezzController::mcpToolSpecs() {
     };
 }
 
+void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObject &args,
+                                        McpLoopbackServer::ToolResponder respond) {
+    if (!m_backend) {
+        respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("backend_unavailable")}});
+        return;
+    }
+
+    if (toolName == QStringLiteral("bezz_search_sources")) {
+        const QString query = args.value(QStringLiteral("query")).toString().trimmed();
+        if (query.isEmpty()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_query")}});
+            return;
+        }
+        QStringList conns;
+        for (const QJsonValue &v : args.value(QStringLiteral("connectors")).toArray())
+            conns.append(v.toString());
+        const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(5), 10);
+
+        m_backend->connectors()->searchAsync(
+            query, conns, limit, [respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                QJsonArray arr;
+                for (const MediaItem &m : found)
+                    arr.append(m.toJson());
+                respond({{QStringLiteral("ok"), true}, {QStringLiteral("note"), note}, {QStringLiteral("items"), arr}});
+            });
+        return;
+    }
+
+    respond(invokeMcpTool(toolName, args));
+}
+
 QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonObject &args) {
     if (!m_backend)
         return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("backend_unavailable")}};
@@ -542,35 +590,6 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         for (const QVariant &v : m_backend->channels())
             arr.append(QJsonObject::fromVariantMap(v.toMap()));
         return {{QStringLiteral("ok"), true}, {QStringLiteral("channels"), arr}};
-    }
-
-    if (toolName == QStringLiteral("bezz_search_sources")) {
-        const QString query = args.value(QStringLiteral("query")).toString().trimmed();
-        if (query.isEmpty())
-            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_query")}};
-        QStringList conns;
-        for (const QJsonValue &v : args.value(QStringLiteral("connectors")).toArray())
-            conns.append(v.toString());
-        const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(5), 10);
-
-        QList<MediaItem> found;
-        QString note;
-        QEventLoop loop;
-        QTimer timeout;
-        timeout.setSingleShot(true);
-        connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-        timeout.start(12000);
-        m_backend->connectors()->searchAsync(query, conns, limit, [&](const QList<MediaItem> &res, const QString &n) {
-            found = res;
-            note = n;
-            loop.quit();
-        });
-        loop.exec();
-
-        QJsonArray arr;
-        for (const MediaItem &m : found)
-            arr.append(m.toJson());
-        return {{QStringLiteral("ok"), true}, {QStringLiteral("note"), note}, {QStringLiteral("items"), arr}};
     }
 
     if (toolName == QStringLiteral("bezz_tune_channel")) {

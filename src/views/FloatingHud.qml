@@ -295,6 +295,17 @@ Item {
                 onClicked: backend.nextChannel()
             }
 
+            IconButton {
+                visible: !root.miniMode && backend.currentIsSmart
+                iconName: "layers"
+                iconSize: 15
+                buttonSize: 34
+                circular: true
+                active: true
+                tooltip: qsTr("Next smart track (Shift+N)")
+                onClicked: backend.skipSmartTrack()
+            }
+
             Rectangle {
                 implicitWidth: 1
                 implicitHeight: 20

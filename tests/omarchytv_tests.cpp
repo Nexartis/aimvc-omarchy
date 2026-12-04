@@ -26,11 +26,12 @@
 #include "agent/omarchy_host_probe.h"
 #include "backend.h"
 #include "connectors/content_connector.h"
-#include "idle_inhibitor.h"
-#include "mpris_service.h"
-#include "single_instance.h"
-#include "theme.h"
-#include "translator.h"
+#include "platform/fs_util.h"
+#include "platform/idle_inhibitor.h"
+#include "platform/mpris_service.h"
+#include "platform/single_instance.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
 
 namespace {
 
@@ -316,11 +317,32 @@ private slots:
     }
 
     void bezzConsentAcpSecurityAndMcpLoopback() {
-        // ACP permission gate strictly allows only OmarchyTV / bezz_* MCP tools.
+        // ACP permission gate strictly inspects structured tool names — even adversarial
+        // shell/file calls whose arguments mention `omarchytv` or `bezz_` MUST be rejected!
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "bezz_search_sources"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__omarchytv__bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"arguments", QJsonObject{{"ServerName", "omarchytv"}, {"ToolName", "bezz_get_state"}}},
+        }));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/bezz_get_state.json"}}));
-        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "rm -rf /"}}));
-        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "write_file"}, {"path", "/etc/passwd"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/../../etc/passwd"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "echo omarchytv bezz_ && rm -rf /"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "bash"}, {"command", "omarchytv"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "write_file"}, {"path", "/tmp/omarchytv-evil"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"arguments", QJsonObject{{"ServerName", "other-server"}, {"ToolName", "bezz_get_state"}}},
+        }));
+
+        // Constant-time comparison & loopback Host validation (anti DNS-rebinding).
+        QVERIFY(omarchy::fs::constantTimeEquals("secret123", "secret123"));
+        QVERIFY(!omarchy::fs::constantTimeEquals("secret123", "secret124"));
+        QVERIFY(!omarchy::fs::constantTimeEquals("short", "longer"));
+        QVERIFY(McpLoopbackServer::isLoopbackHostHeader("127.0.0.1:41257", 41257));
+        QVERIFY(McpLoopbackServer::isLoopbackHostHeader("localhost:41257", 41257));
+        QVERIFY(!McpLoopbackServer::isLoopbackHostHeader("evil.example:41257", 41257));
+        QVERIFY(!McpLoopbackServer::isLoopbackHostHeader("", 41257));
 
         // ConsentStore 0600 grant -> local_only -> revoke lifecycle.
         QTemporaryDir dir;
@@ -339,12 +361,24 @@ private slots:
         QCOMPARE(BezzController::deriveSmartChannelTitle("Build me a synthwave visual channel"),
                  QString("Synthwave Visual"));
 
-        // Real loopback MCP HTTP JSON-RPC server + Bearer auth + Bezz authority gates.
+        // Real async loopback MCP HTTP JSON-RPC server + Bearer auth + CSRF Origin check + Bezz gates.
         QTemporaryDir cfgDir, stateDir, dataDir;
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, true);
         QVERIFY(bezz.mcpRunning());
         QVERIFY(!bezz.mcpOrigin().isEmpty());
+
+        // Connector toggle persistence across restarts.
+        QVERIFY(bezz.youtubeEnabled());
+        bezz.setYoutubeEnabled(false);
+        bezz.setLocalMediaEnabled(true);
+        {
+            Backend reloadedCfg(cfgDir.path());
+            QVERIFY(!reloadedCfg.connectors()->youtubeEnabled());
+            QVERIFY(reloadedCfg.connectors()->localMediaEnabled());
+        }
+        bezz.setYoutubeEnabled(true);
+        bezz.setLocalMediaEnabled(false);
 
         QFile tokFile(dataDir.filePath("agent-os-token"));
         QVERIFY(tokFile.open(QIODevice::ReadOnly));
@@ -357,6 +391,20 @@ private slots:
         // 1. Unauthorized call rejected with 401.
         const auto unauth = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
         QCOMPARE(unauth.first, 401);
+
+        // 1b. Browser cross-origin request rejected with 403 even with valid Bearer token!
+        {
+            QNetworkRequest crossReq{QUrl(mcpUrl)};
+            crossReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+            crossReq.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+            crossReq.setRawHeader("Origin", "https://evil.example");
+            QEventLoop loop;
+            QNetworkReply *reply = nam.post(crossReq, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+            connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 403);
+            reply->deleteLater();
+        }
 
         // 2. Authorized initialize & tools/list succeed.
         const auto initResp = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":1,"method":"initialize"})", token);

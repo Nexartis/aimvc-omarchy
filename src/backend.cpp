@@ -10,8 +10,9 @@
 #include <QNetworkRequest>
 #include <QRandomGenerator>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QStandardPaths>
+
+#include "platform/fs_util.h"
 
 namespace {
 
@@ -858,15 +859,9 @@ QString Backend::loadOrCreateTvId() const {
     }
 
     const QString created = randomHex32();
-    QSaveFile out(path);
-    out.setDirectWriteFallback(false);
-    if (out.open(QIODevice::WriteOnly)) {
-        QJsonObject obj;
-        obj.insert("tvId", created);
-        out.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-        out.commit();
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    }
+    QJsonObject obj;
+    obj.insert("tvId", created);
+    omarchy::fs::writeAtomicFile(path, QJsonDocument(obj).toJson(QJsonDocument::Compact), /*ownerOnly=*/true);
     return created;
 }
 
@@ -912,11 +907,6 @@ void Backend::loadConfig() {
 }
 
 void Backend::saveConfig() const {
-    QDir().mkpath(m_configDir);
-    QSaveFile out(m_configDir + "/config.json");
-    out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly))
-        return;
     QJsonObject obj;
     obj.insert("musicVideoChannelEnabled", m_mvcEnabled);
     obj.insert("mvcOrigin", m_mvcOrigin);
@@ -935,8 +925,7 @@ void Backend::saveConfig() const {
     for (const QString &id : m_favorites)
         favs.append(id);
     obj.insert("favorites", favs);
-    out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
-    out.commit();
+    omarchy::fs::writeAtomicFile(m_configDir + "/config.json", QJsonDocument(obj).toJson(QJsonDocument::Indented));
 }
 
 void Backend::loadSmartChannels() {
@@ -952,16 +941,11 @@ void Backend::loadSmartChannels() {
 }
 
 void Backend::saveSmartChannels() const {
-    QDir().mkpath(m_configDir);
-    QSaveFile out(m_configDir + QStringLiteral("/smart-channels.json"));
-    out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly))
-        return;
     QJsonArray arr;
     for (const SmartChannel &sc : m_smartChannels)
         arr.append(sc.toJson());
-    out.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
-    out.commit();
+    omarchy::fs::writeAtomicFile(m_configDir + QStringLiteral("/smart-channels.json"),
+                                 QJsonDocument(arr).toJson(QJsonDocument::Indented));
 }
 
 void Backend::loadWatchHistory() {
@@ -982,14 +966,9 @@ void Backend::recordWatchHistory(const QString &itemId) {
     m_watchHistory.prepend(itemId);
     while (m_watchHistory.size() > 200)
         m_watchHistory.removeLast();
-    QDir().mkpath(m_configDir);
-    QSaveFile out(m_configDir + QStringLiteral("/watch-history.json"));
-    out.setDirectWriteFallback(false);
-    if (out.open(QIODevice::WriteOnly)) {
-        QJsonArray arr;
-        for (const QString &id : m_watchHistory)
-            arr.append(id);
-        out.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
-        out.commit();
-    }
+    QJsonArray arr;
+    for (const QString &id : m_watchHistory)
+        arr.append(id);
+    omarchy::fs::writeAtomicFile(m_configDir + QStringLiteral("/watch-history.json"),
+                                 QJsonDocument(arr).toJson(QJsonDocument::Compact));
 }

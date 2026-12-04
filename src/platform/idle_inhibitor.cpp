@@ -1,10 +1,11 @@
-#include "idle_inhibitor.h"
+#include "platform/idle_inhibitor.h"
 
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
 
-IdleInhibitor::IdleInhibitor(QObject *parent) : QObject(parent) {}
+IdleInhibitor::IdleInhibitor(const QString &appName, const QString &reason, QObject *parent)
+    : QObject(parent), m_appName(appName), m_reason(reason) {}
 
 IdleInhibitor::~IdleInhibitor() {
     release();
@@ -31,9 +32,7 @@ void IdleInhibitor::acquire() {
                          QStringLiteral("org.freedesktop.ScreenSaver"), bus);
     if (!iface.isValid())
         return;
-    QDBusReply<quint32> reply = iface.call(QStringLiteral("Inhibit"),
-                                           QStringLiteral("OmarchyTV"),
-                                           QStringLiteral("Watching live video"));
+    QDBusReply<quint32> reply = iface.call(QStringLiteral("Inhibit"), m_appName, m_reason);
     if (reply.isValid()) {
         m_cookie = reply.value();
         m_hasCookie = true;

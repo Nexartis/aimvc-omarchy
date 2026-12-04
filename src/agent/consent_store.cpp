@@ -1,12 +1,11 @@
 #include "agent/consent_store.h"
 
 #include <QDateTime>
-#include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
+
+#include "platform/fs_util.h"
 
 QVariantMap AgentConsentRecord::toVariantMap() const {
     return {
@@ -54,7 +53,6 @@ AgentConsentRecord ConsentStore::read() const {
 }
 
 AgentConsentRecord ConsentStore::write(AgentConsentRecord record) const {
-    QDir().mkpath(QFileInfo(m_filePath).absolutePath());
     record.version = 1;
     record.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
@@ -75,13 +73,7 @@ AgentConsentRecord ConsentStore::write(AgentConsentRecord record) const {
     root.insert(QStringLiteral("mcpRegistered"), record.mcpRegistered);
     root.insert(QStringLiteral("updatedAt"), record.updatedAt);
 
-    QSaveFile out(m_filePath);
-    out.setDirectWriteFallback(false);
-    if (out.open(QIODevice::WriteOnly)) {
-        out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        out.commit();
-        QFile::setPermissions(m_filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    }
+    omarchy::fs::writeAtomicFile(m_filePath, QJsonDocument(root).toJson(QJsonDocument::Indented), /*ownerOnly=*/true);
     return record;
 }
 

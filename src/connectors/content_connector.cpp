@@ -9,6 +9,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <memory>
@@ -356,14 +357,24 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
         return;
     }
 
-    // 1. YouTube search via yt-dlp (zero API key, async non-blocking QProcess)
+    // 1. YouTube search via yt-dlp (zero API key, async QProcess with 15s kill timeout + `--` injection guard)
     if (!ytDlpBin.isEmpty()) {
         auto *proc = new QProcess(this);
-        const QString searchExpr = trimmed.startsWith(QStringLiteral("http"))
+        auto *killTimer = new QTimer(proc);
+        killTimer->setSingleShot(true);
+        killTimer->setInterval(15000);
+        connect(killTimer, &QTimer::timeout, proc, [proc] {
+            if (proc->state() != QProcess::NotRunning)
+                proc->kill();
+        });
+        const bool isHttpUrl = trimmed.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+                               || trimmed.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive);
+        const QString searchExpr = isHttpUrl
                                        ? trimmed
                                        : QStringLiteral("ytsearch%1:%2").arg(qBound(1, limitPerSource, 12)).arg(trimmed);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [proc, state, finishOne](int code, QProcess::ExitStatus status) {
+                [proc, killTimer, state, finishOne](int code, QProcess::ExitStatus status) {
+                    killTimer->stop();
                     const QByteArray out = proc->readAllStandardOutput();
                     proc->deleteLater();
                     if (status == QProcess::NormalExit && code == 0) {
@@ -373,15 +384,17 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
                     }
                     finishOne();
                 });
-        connect(proc, &QProcess::errorOccurred, this, [proc, state, finishOne](QProcess::ProcessError) {
+        connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, finishOne](QProcess::ProcessError) {
+            killTimer->stop();
             proc->deleteLater();
             finishOne();
         });
+        killTimer->start();
         proc->start(ytDlpBin,
                     {QStringLiteral("--dump-json"), QStringLiteral("--flat-playlist"),
                      QStringLiteral("--no-warnings"), QStringLiteral("--ignore-errors"),
                      QStringLiteral("--playlist-end"), QString::number(qBound(1, limitPerSource, 12)),
-                     searchExpr});
+                     QStringLiteral("--"), searchExpr});
     }
 
     // 2. Internet Archive open cinema JSON API (async QNetworkAccessManager)
@@ -435,16 +448,29 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     // YouTube just-in-time single-stream resolution via yt-dlp (video+audio muxed for QtMultimedia)
     if (item.connector == QStringLiteral("youtube") || item.sourceUri.contains(QStringLiteral("youtube.com"))
         || item.sourceUri.contains(QStringLiteral("youtu.be"))) {
+        if (!item.sourceUri.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+            && !item.sourceUri.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)) {
+            cb(false, {}, QStringLiteral("Invalid YouTube source URI"));
+            return;
+        }
         const QString ytDlpBin = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
         if (ytDlpBin.isEmpty()) {
             cb(false, {}, QStringLiteral("yt-dlp not installed"));
             return;
         }
         auto *proc = new QProcess(this);
+        auto *killTimer = new QTimer(proc);
+        killTimer->setSingleShot(true);
+        killTimer->setInterval(15000);
+        connect(killTimer, &QTimer::timeout, proc, [proc] {
+            if (proc->state() != QProcess::NotRunning)
+                proc->kill();
+        });
         const QString fmt = QStringLiteral("best[ext=mp4][height<=%1]/best[height<=%1]/best").arg(m_maxResolution);
         const QString key = item.sourceUri;
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, key, cb](int code, QProcess::ExitStatus status) {
+                [this, proc, killTimer, key, cb](int code, QProcess::ExitStatus status) {
+                    killTimer->stop();
                     const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
                     const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
                     proc->deleteLater();
@@ -457,12 +483,14 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
                         cb(false, {}, err.isEmpty() ? QStringLiteral("Could not resolve YouTube stream") : err.left(180));
                     }
                 });
-        connect(proc, &QProcess::errorOccurred, this, [proc, cb](QProcess::ProcessError) {
+        connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, cb](QProcess::ProcessError) {
+            killTimer->stop();
             proc->deleteLater();
             cb(false, {}, QStringLiteral("yt-dlp process failed"));
         });
+        killTimer->start();
         proc->start(ytDlpBin, {QStringLiteral("-g"), QStringLiteral("--no-warnings"),
-                               QStringLiteral("-f"), fmt, item.sourceUri});
+                               QStringLiteral("-f"), fmt, QStringLiteral("--"), item.sourceUri});
         return;
     }
 

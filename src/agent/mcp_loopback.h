@@ -7,19 +7,25 @@
 #include <QTcpServer>
 #include <functional>
 
-// Embedded loopback HTTP MCP server (`127.0.0.1:<port>/mcp`) with 0600 bearer
-// token + runtime.json discovery, plus single-binary `--mcp-bridge` stdio mode
-// so `agy mcp add omarchytv omarchytv --mcp-bridge` requires zero Node/Python!
+#include "platform/app_identity.h"
+
+// Embedded async loopback HTTP MCP server (`127.0.0.1:<port>/mcp`) hardened
+// with constant-time 0600 bearer auth, loopback Host validation (anti DNS-
+// rebinding), browser Origin rejection, and idle socket timeouts — plus a
+// zero-dependency single-binary `--mcp-bridge` stdio mode.
 class McpLoopbackServer : public QObject {
     Q_OBJECT
 public:
-    using ToolHandler = std::function<QJsonObject(const QString &toolName, const QJsonObject &arguments)>;
+    using ToolResponder = std::function<void(const QJsonObject &result)>;
+    using AsyncToolHandler =
+        std::function<void(const QString &toolName, const QJsonObject &arguments, ToolResponder respond)>;
 
-    explicit McpLoopbackServer(const QString &stateDir = {}, const QString &dataDir = {}, QObject *parent = nullptr);
+    explicit McpLoopbackServer(const AppIdentity &identity = {}, const QString &stateDir = {},
+                               const QString &dataDir = {}, QObject *parent = nullptr);
     ~McpLoopbackServer() override;
 
     void setTools(const QJsonArray &toolSpecs);
-    void setToolHandler(ToolHandler handler);
+    void setAsyncToolHandler(AsyncToolHandler handler);
 
     bool start();
     void stop();
@@ -29,8 +35,11 @@ public:
     QString origin() const;
     QString bearerToken() const { return m_token; }
 
-    // Runs a thin stdin/stdout <-> loopback HTTP MCP bridge (for `omarchytv --mcp-bridge`).
-    static int runStdioBridge();
+    // Pure security helper exposed for unit tests.
+    static bool isLoopbackHostHeader(const QByteArray &hostHeader, quint16 expectedPort);
+
+    // Runs a thin stdin/stdout <-> loopback HTTP MCP bridge (`<app> --mcp-bridge`).
+    static int runStdioBridge(const AppIdentity &identity = {});
 
 private:
     QString loadOrCreateToken() const;
@@ -38,13 +47,14 @@ private:
     void removeRuntimeJson() const;
     void handleConnection(class QTcpSocket *socket);
     void processHttpRequest(class QTcpSocket *socket, const QByteArray &rawRequest);
-    QJsonObject handleJsonRpc(const QJsonObject &req);
+    void dispatchJsonRpc(class QTcpSocket *socket, const QJsonObject &req);
     void sendHttpJson(class QTcpSocket *socket, int statusCode, const QByteArray &statusText, const QByteArray &body);
 
+    AppIdentity m_identity;
     QString m_stateDir;
     QString m_dataDir;
     QString m_token;
     QTcpServer m_server;
     QJsonArray m_tools;
-    ToolHandler m_handler;
+    AsyncToolHandler m_handler;
 };

@@ -1,4 +1,4 @@
-#include "mpris_service.h"
+#include "platform/mpris_service.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -24,8 +24,8 @@ public:
     bool canQuit() const { return true; }
     bool canRaise() const { return true; }
     bool hasTrackList() const { return false; }
-    QString identity() const { return QStringLiteral("OmarchyTV"); }
-    QString desktopEntry() const { return QStringLiteral("omarchytv"); }
+    QString identity() const { return m_service->identity().displayName; }
+    QString desktopEntry() const { return m_service->identity().appId; }
     QStringList supportedUriSchemes() const { return {QStringLiteral("http"), QStringLiteral("https")}; }
     QStringList supportedMimeTypes() const {
         return {QStringLiteral("application/vnd.apple.mpegurl"), QStringLiteral("video/mp4")};
@@ -99,7 +99,8 @@ QString sanitizeTrackSegment(const QString &raw) {
 
 } // namespace
 
-MprisService::MprisService(QObject *parent) : QObject(parent) {
+MprisService::MprisService(const AppIdentity &identity, QObject *parent)
+    : QObject(parent), m_identity(identity) {
     new MprisRootAdaptor(this);
     new MprisPlayerAdaptor(this);
 }
@@ -119,10 +120,10 @@ bool MprisService::registerOnSessionBus() {
     if (!bus.isConnected())
         return false;
 
-    m_serviceName = QStringLiteral("org.mpris.MediaPlayer2.omarchytv");
+    const QString base = QStringLiteral("org.mpris.MediaPlayer2.") + sanitizeTrackSegment(m_identity.appId);
+    m_serviceName = base;
     if (!bus.registerService(m_serviceName)) {
-        m_serviceName = QStringLiteral("org.mpris.MediaPlayer2.omarchytv.instance%1")
-                            .arg(QCoreApplication::applicationPid());
+        m_serviceName = QStringLiteral("%1.instance%2").arg(base).arg(QCoreApplication::applicationPid());
         if (!bus.registerService(m_serviceName))
             return false;
     }
@@ -134,7 +135,7 @@ bool MprisService::registerOnSessionBus() {
     return true;
 }
 
-void MprisService::setPlaybackState(const QString &status, const QString &channelId, const QString &title,
+void MprisService::setPlaybackState(const QString &status, const QString &trackId, const QString &title,
                                     const QString &subtitle, bool canNavigate) {
     QVariantMap changed;
     if (m_playbackStatus != status) {
@@ -150,8 +151,9 @@ void MprisService::setPlaybackState(const QString &status, const QString &channe
     QVariantMap nextMeta;
     if (!title.isEmpty()) {
         nextMeta.insert(QStringLiteral("mpris:trackid"),
-                        QVariant::fromValue(QDBusObjectPath(QStringLiteral("/org/omarchytv/channel/")
-                                                            + sanitizeTrackSegment(channelId))));
+                        QVariant::fromValue(QDBusObjectPath(QStringLiteral("/org/%1/track/%2")
+                                                                .arg(sanitizeTrackSegment(m_identity.appId),
+                                                                     sanitizeTrackSegment(trackId)))));
         nextMeta.insert(QStringLiteral("xesam:title"), title);
         if (!subtitle.isEmpty())
             nextMeta.insert(QStringLiteral("xesam:artist"), QStringList{subtitle});

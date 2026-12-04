@@ -95,7 +95,7 @@ Basic.Popup {
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     color: theme.mutedText
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
             }
 

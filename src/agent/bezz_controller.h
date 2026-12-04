@@ -74,12 +74,15 @@ public:
 
     Q_INVOKABLE void sendMessage(const QString &text);
     Q_INVOKABLE void playCardItem(const QVariantMap &itemMap);
-    Q_INVOKABLE void saveSmartChannelFromCard(const QString &title, const QString &query,
+    Q_INVOKABLE void saveSmartChannelFromCard(int chatSeq, const QString &title, const QString &query,
                                               const QVariantList &items, bool tuneImmediately = true);
     Q_INVOKABLE void tuneChannelId(const QString &channelId);
     Q_INVOKABLE void removeSmartChannel(const QString &channelId);
 
-    // Direct MCP tool dispatcher (used by loopback server & unit tests).
+    // Direct MCP tool dispatchers (async for live server without nested event loops,
+    // plus sync convenience wrapper for non-search unit tests).
+    void invokeMcpToolAsync(const QString &toolName, const QJsonObject &args,
+                            McpLoopbackServer::ToolResponder respond);
     QJsonObject invokeMcpTool(const QString &toolName, const QJsonObject &args);
     static QJsonArray mcpToolSpecs();
 

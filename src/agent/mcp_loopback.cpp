@@ -1,7 +1,6 @@
 #include "agent/mcp_loopback.h"
 
 #include <QCoreApplication>
-#include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
@@ -9,27 +8,20 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QRandomGenerator>
-#include <QSaveFile>
-#include <QStandardPaths>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QUrl>
 #include <iostream>
 #include <string>
 
+#include "platform/fs_util.h"
+
 namespace {
 
-QString defaultStateDir() {
-    const QString env = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
-    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.local/state")) : env;
-    return base + QStringLiteral("/omarchytv");
-}
-
-QString defaultDataDir() {
-    const QString env = qEnvironmentVariable("XDG_DATA_HOME").trimmed();
-    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.local/share")) : env;
-    return base + QStringLiteral("/omarchytv");
-}
+constexpr int kMaxHttpBodyBytes = 2 * 1024 * 1024;
+constexpr int kSocketIdleTimeoutMs = 5000;
 
 QString generateTokenHex() {
     QByteArray bytes(32, Qt::Uninitialized);
@@ -40,10 +32,12 @@ QString generateTokenHex() {
 
 } // namespace
 
-McpLoopbackServer::McpLoopbackServer(const QString &stateDir, const QString &dataDir, QObject *parent)
+McpLoopbackServer::McpLoopbackServer(const AppIdentity &identity, const QString &stateDir, const QString &dataDir,
+                                     QObject *parent)
     : QObject(parent),
-      m_stateDir(stateDir.isEmpty() ? defaultStateDir() : stateDir),
-      m_dataDir(dataDir.isEmpty() ? defaultDataDir() : dataDir) {
+      m_identity(identity),
+      m_stateDir(stateDir.isEmpty() ? omarchy::fs::xdgStateDir(identity.appId) : stateDir),
+      m_dataDir(dataDir.isEmpty() ? omarchy::fs::xdgDataDir(identity.appId) : dataDir) {
     connect(&m_server, &QTcpServer::newConnection, this, [this] {
         while (QTcpSocket *sock = m_server.nextPendingConnection())
             handleConnection(sock);
@@ -58,12 +52,24 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
     m_tools = toolSpecs;
 }
 
-void McpLoopbackServer::setToolHandler(ToolHandler handler) {
+void McpLoopbackServer::setAsyncToolHandler(AsyncToolHandler handler) {
     m_handler = std::move(handler);
 }
 
 QString McpLoopbackServer::origin() const {
     return m_server.isListening() ? QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()) : QString();
+}
+
+bool McpLoopbackServer::isLoopbackHostHeader(const QByteArray &hostHeader, quint16 expectedPort) {
+    const QByteArray h = hostHeader.trimmed().toLower();
+    if (h.isEmpty())
+        return false;
+    const QByteArray portStr = QByteArray::number(expectedPort);
+    return h == ("127.0.0.1:" + portStr)
+           || h == ("localhost:" + portStr)
+           || h == ("[::1]:" + portStr)
+           || h == "127.0.0.1"
+           || h == "localhost";
 }
 
 bool McpLoopbackServer::start() {
@@ -84,11 +90,10 @@ void McpLoopbackServer::stop() {
 }
 
 QString McpLoopbackServer::loadOrCreateToken() const {
-    const QString envTok = qEnvironmentVariable("OMARCHYTV_AGENT_OS_TOKEN").trimmed();
+    const QString envTok = qEnvironmentVariable(m_identity.envTokenVar.toUtf8().constData()).trimmed();
     if (!envTok.isEmpty())
         return envTok;
 
-    QDir().mkpath(m_dataDir);
     const QString path = m_dataDir + QStringLiteral("/agent-os-token");
     QFile in(path);
     if (in.open(QIODevice::ReadOnly)) {
@@ -98,30 +103,18 @@ QString McpLoopbackServer::loadOrCreateToken() const {
     }
 
     const QString created = generateTokenHex();
-    QSaveFile out(path);
-    out.setDirectWriteFallback(false);
-    if (out.open(QIODevice::WriteOnly)) {
-        out.write(created.toUtf8() + '\n');
-        out.commit();
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    }
+    omarchy::fs::writeAtomicFile(path, created.toUtf8() + '\n', /*ownerOnly=*/true);
     return created;
 }
 
 void McpLoopbackServer::writeRuntimeJson() const {
-    QDir().mkpath(m_stateDir);
-    const QString path = m_stateDir + QStringLiteral("/runtime.json");
     QJsonObject obj;
     obj.insert(QStringLiteral("port"), static_cast<int>(m_server.serverPort()));
     obj.insert(QStringLiteral("origin"), origin());
     obj.insert(QStringLiteral("pid"), static_cast<qint64>(QCoreApplication::applicationPid()));
-    QSaveFile out(path);
-    out.setDirectWriteFallback(false);
-    if (out.open(QIODevice::WriteOnly)) {
-        out.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-        out.commit();
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    }
+    omarchy::fs::writeAtomicFile(m_stateDir + QStringLiteral("/runtime.json"),
+                                 QJsonDocument(obj).toJson(QJsonDocument::Compact),
+                                 /*ownerOnly=*/true);
 }
 
 void McpLoopbackServer::removeRuntimeJson() const {
@@ -130,11 +123,25 @@ void McpLoopbackServer::removeRuntimeJson() const {
 
 void McpLoopbackServer::handleConnection(QTcpSocket *socket) {
     auto *buf = new QByteArray();
-    connect(socket, &QTcpSocket::readyRead, this, [this, socket, buf] {
+    auto *idleTimer = new QTimer(socket);
+    idleTimer->setSingleShot(true);
+    idleTimer->setInterval(kSocketIdleTimeoutMs);
+    connect(idleTimer, &QTimer::timeout, socket, [socket] {
+        socket->disconnectFromHost();
+    });
+    idleTimer->start();
+
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket, buf, idleTimer] {
+        idleTimer->start();
         buf->append(socket->readAll());
         const qsizetype headerEnd = buf->indexOf("\r\n\r\n");
-        if (headerEnd < 0)
+        if (headerEnd < 0) {
+            if (buf->size() > 64 * 1024) {
+                sendHttpJson(socket, 431, "Request Header Fields Too Large", R"({"error":"headers_too_large"})");
+                socket->disconnectFromHost();
+            }
             return;
+        }
 
         const QByteArray head = buf->left(headerEnd);
         int contentLength = 0;
@@ -144,7 +151,7 @@ void McpLoopbackServer::handleConnection(QTcpSocket *socket) {
                 break;
             }
         }
-        if (contentLength > 2 * 1024 * 1024) {
+        if (contentLength < 0 || contentLength > kMaxHttpBodyBytes) {
             sendHttpJson(socket, 413, "Payload Too Large", R"({"error":"payload_too_large"})");
             socket->disconnectFromHost();
             return;
@@ -152,8 +159,10 @@ void McpLoopbackServer::handleConnection(QTcpSocket *socket) {
         if (buf->size() < headerEnd + 4 + contentLength)
             return;
 
-        processHttpRequest(socket, buf->left(headerEnd + 4 + contentLength));
+        idleTimer->stop();
+        const QByteArray rawReq = buf->left(headerEnd + 4 + contentLength);
         buf->clear();
+        processHttpRequest(socket, rawReq);
     });
     connect(socket, &QTcpSocket::disconnected, socket, [socket, buf] {
         delete buf;
@@ -171,19 +180,37 @@ void McpLoopbackServer::processHttpRequest(QTcpSocket *socket, const QByteArray 
     const QByteArray path = reqLine.size() > 1 ? reqLine[1] : QByteArray();
 
     QByteArray authHeader;
+    QByteArray hostHeader;
+    QByteArray originHeader;
     for (int i = 1; i < headerLines.size(); ++i) {
         const QByteArray line = headerLines[i].trimmed();
-        if (line.toLower().startsWith("authorization:"))
+        const QByteArray low = line.toLower();
+        if (low.startsWith("authorization:"))
             authHeader = line.mid(14).trimmed();
+        else if (low.startsWith("host:"))
+            hostHeader = line.mid(5).trimmed();
+        else if (low.startsWith("origin:"))
+            originHeader = line.mid(7).trimmed();
+    }
+
+    // Anti-DNS-rebinding & anti-browser-CSRF defense-in-depth.
+    if (!isLoopbackHostHeader(hostHeader, m_server.serverPort())) {
+        sendHttpJson(socket, 403, "Forbidden", R"({"error":"invalid_host"})");
+        return;
+    }
+    if (!originHeader.isEmpty()) {
+        sendHttpJson(socket, 403, "Forbidden", R"({"error":"browser_origin_forbidden"})");
+        return;
     }
 
     if (method == "GET" && path == "/health") {
-        sendHttpJson(socket, 200, "OK", R"({"ok":true,"service":"omarchytv-mcp"})");
+        const QJsonObject ok{{QStringLiteral("ok"), true}, {QStringLiteral("service"), m_identity.mcpServerName}};
+        sendHttpJson(socket, 200, "OK", QJsonDocument(ok).toJson(QJsonDocument::Compact));
         return;
     }
 
     const QByteArray expectedAuth = QByteArray("Bearer ") + m_token.toUtf8();
-    if (authHeader != expectedAuth) {
+    if (!omarchy::fs::constantTimeEquals(authHeader, expectedAuth)) {
         sendHttpJson(socket, 401, "Unauthorized", R"({"error":"unauthorized"})");
         return;
     }
@@ -207,17 +234,16 @@ void McpLoopbackServer::processHttpRequest(QTcpSocket *socket, const QByteArray 
         return;
     }
 
-    const QJsonObject resp = handleJsonRpc(req);
-    sendHttpJson(socket, 200, "OK", QJsonDocument(resp).toJson(QJsonDocument::Compact));
+    dispatchJsonRpc(socket, req);
 }
 
-QJsonObject McpLoopbackServer::handleJsonRpc(const QJsonObject &req) {
+void McpLoopbackServer::dispatchJsonRpc(QTcpSocket *socket, const QJsonObject &req) {
     const QJsonValue id = req.value(QStringLiteral("id"));
     const QString method = req.value(QStringLiteral("method")).toString();
     const QJsonObject params = req.value(QStringLiteral("params")).toObject();
 
     if (method == QStringLiteral("initialize")) {
-        return QJsonObject{
+        const QJsonObject resp{
             {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
             {QStringLiteral("id"), id},
             {QStringLiteral("result"),
@@ -226,44 +252,59 @@ QJsonObject McpLoopbackServer::handleJsonRpc(const QJsonObject &req) {
                  {QStringLiteral("capabilities"), QJsonObject{{QStringLiteral("tools"), QJsonObject{}}}},
                  {QStringLiteral("serverInfo"),
                   QJsonObject{
-                      {QStringLiteral("name"), QStringLiteral("omarchytv")},
-                      {QStringLiteral("version"), QStringLiteral("0.2.0")},
+                      {QStringLiteral("name"), m_identity.mcpServerName},
+                      {QStringLiteral("version"), m_identity.version},
                   }},
              }},
         };
+        sendHttpJson(socket, 200, "OK", QJsonDocument(resp).toJson(QJsonDocument::Compact));
+        return;
     }
 
     if (method == QStringLiteral("tools/list")) {
-        return QJsonObject{
+        const QJsonObject resp{
             {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
             {QStringLiteral("id"), id},
             {QStringLiteral("result"), QJsonObject{{QStringLiteral("tools"), m_tools}}},
         };
+        sendHttpJson(socket, 200, "OK", QJsonDocument(resp).toJson(QJsonDocument::Compact));
+        return;
     }
 
     if (method == QStringLiteral("tools/call")) {
         const QString toolName = params.value(QStringLiteral("name")).toString();
         const QJsonObject args = params.value(QStringLiteral("arguments")).toObject();
-        QJsonObject toolResult = m_handler ? m_handler(toolName, args)
-                                           : QJsonObject{{QStringLiteral("ok"), false},
-                                                         {QStringLiteral("error"), QStringLiteral("no_tool_handler")}};
-        const QString text = QString::fromUtf8(QJsonDocument(toolResult).toJson(QJsonDocument::Compact));
-        return QJsonObject{
-            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
-            {QStringLiteral("id"), id},
-            {QStringLiteral("result"),
-             QJsonObject{
-                 {QStringLiteral("content"),
-                  QJsonArray{QJsonObject{
-                      {QStringLiteral("type"), QStringLiteral("text")},
-                      {QStringLiteral("text"), text},
-                  }}},
-                 {QStringLiteral("isError"), !toolResult.value(QStringLiteral("ok")).toBool(true)},
-             }},
+        QPointer<QTcpSocket> safeSock(socket);
+
+        auto respond = [this, safeSock, id](const QJsonObject &toolResult) {
+            if (!safeSock || safeSock->state() != QAbstractSocket::ConnectedState)
+                return;
+            const QString text = QString::fromUtf8(QJsonDocument(toolResult).toJson(QJsonDocument::Compact));
+            const QJsonObject resp{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), id},
+                {QStringLiteral("result"),
+                 QJsonObject{
+                     {QStringLiteral("content"),
+                      QJsonArray{QJsonObject{
+                          {QStringLiteral("type"), QStringLiteral("text")},
+                          {QStringLiteral("text"), text},
+                      }}},
+                     {QStringLiteral("isError"), !toolResult.value(QStringLiteral("ok")).toBool(true)},
+                 }},
+            };
+            sendHttpJson(safeSock, 200, "OK", QJsonDocument(resp).toJson(QJsonDocument::Compact));
         };
+
+        if (m_handler) {
+            m_handler(toolName, args, std::move(respond));
+        } else {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("no_tool_handler")}});
+        }
+        return;
     }
 
-    return QJsonObject{
+    const QJsonObject resp{
         {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
         {QStringLiteral("id"), id},
         {QStringLiteral("error"),
@@ -272,6 +313,7 @@ QJsonObject McpLoopbackServer::handleJsonRpc(const QJsonObject &req) {
              {QStringLiteral("message"), QStringLiteral("method_not_found: ") + method},
          }},
     };
+    sendHttpJson(socket, 200, "OK", QJsonDocument(resp).toJson(QJsonDocument::Compact));
 }
 
 void McpLoopbackServer::sendHttpJson(QTcpSocket *socket, int statusCode, const QByteArray &statusText,
@@ -279,19 +321,21 @@ void McpLoopbackServer::sendHttpJson(QTcpSocket *socket, int statusCode, const Q
     QByteArray resp;
     resp += "HTTP/1.1 " + QByteArray::number(statusCode) + " " + statusText + "\r\n";
     resp += "Content-Type: application/json; charset=utf-8\r\n";
+    resp += "Cache-Control: no-store\r\n";
     resp += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
     resp += "Connection: close\r\n\r\n";
     resp += body;
     socket->write(resp);
     socket->flush();
+    socket->disconnectFromHost();
 }
 
-int McpLoopbackServer::runStdioBridge() {
-    auto resolveOrigin = []() -> QString {
-        const QString envUrl = qEnvironmentVariable("OMARCHYTV_LIVE_URL").trimmed();
+int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
+    auto resolveOrigin = [&identity]() -> QString {
+        const QString envUrl = qEnvironmentVariable(identity.envLiveUrlVar.toUtf8().constData()).trimmed();
         if (!envUrl.isEmpty())
             return envUrl;
-        QFile f(defaultStateDir() + QStringLiteral("/runtime.json"));
+        QFile f(omarchy::fs::xdgStateDir(identity.appId) + QStringLiteral("/runtime.json"));
         if (f.open(QIODevice::ReadOnly)) {
             const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
             const int port = obj.value(QStringLiteral("port")).toInt();
@@ -301,11 +345,11 @@ int McpLoopbackServer::runStdioBridge() {
         return QString();
     };
 
-    auto resolveToken = []() -> QString {
-        const QString envTok = qEnvironmentVariable("OMARCHYTV_AGENT_OS_TOKEN").trimmed();
+    auto resolveToken = [&identity]() -> QString {
+        const QString envTok = qEnvironmentVariable(identity.envTokenVar.toUtf8().constData()).trimmed();
         if (!envTok.isEmpty())
             return envTok;
-        QFile f(defaultDataDir() + QStringLiteral("/agent-os-token"));
+        QFile f(omarchy::fs::xdgDataDir(identity.appId) + QStringLiteral("/agent-os-token"));
         if (f.open(QIODevice::ReadOnly))
             return QString::fromUtf8(f.readAll()).trimmed();
         return QString();
@@ -333,7 +377,7 @@ int McpLoopbackServer::runStdioBridge() {
                     {QStringLiteral("error"),
                      QJsonObject{
                          {QStringLiteral("code"), -32000},
-                         {QStringLiteral("message"), QStringLiteral("omarchytv_not_running")},
+                         {QStringLiteral("message"), identity.appId + QStringLiteral("_not_running")},
                      }},
                 };
                 std::cout << QJsonDocument(errObj).toJson(QJsonDocument::Compact).toStdString() << '\n' << std::flush;
@@ -345,7 +389,7 @@ int McpLoopbackServer::runStdioBridge() {
         req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         if (!token.isEmpty())
             req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
-        req.setTransferTimeout(15000);
+        req.setTransferTimeout(20000);
 
         QEventLoop loop;
         QNetworkReply *reply = nam.post(req, trimmed);
@@ -367,7 +411,7 @@ int McpLoopbackServer::runStdioBridge() {
                 {QStringLiteral("error"),
                  QJsonObject{
                      {QStringLiteral("code"), -32000},
-                     {QStringLiteral("message"), QStringLiteral("omarchytv_unreachable: ") + netErr},
+                     {QStringLiteral("message"), identity.appId + QStringLiteral("_unreachable: ") + netErr},
                  }},
             };
             std::cout << QJsonDocument(errObj).toJson(QJsonDocument::Compact).toStdString() << '\n' << std::flush;

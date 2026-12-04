@@ -117,6 +117,16 @@ Item {
                 }
 
                 IconButton {
+                    visible: bezz.chatEntries.length > 1
+                    iconName: "trash"
+                    iconSize: 13
+                    buttonSize: 28
+                    circular: true
+                    tooltip: qsTr("Clear conversation")
+                    onClicked: bezz.clearChat()
+                }
+
+                IconButton {
                     iconName: "close"
                     iconSize: 15
                     buttonSize: 28
@@ -458,7 +468,7 @@ Item {
                                         if (card.savedChannelId)
                                             bezz.tuneChannelId(card.savedChannelId)
                                         else
-                                            bezz.saveSmartChannelFromCard(card.title, card.query || "", card.items, true)
+                                            bezz.saveSmartChannelFromCard(modelData.seq, card.title, card.query || "", card.items, true)
                                     }
                                 }
 
@@ -469,7 +479,7 @@ Item {
                                     iconSize: 13
                                     implicitHeight: 32
                                     text: qsTr("Save")
-                                    onClicked: bezz.saveSmartChannelFromCard(card.title, card.query || "", card.items, false)
+                                    onClicked: bezz.saveSmartChannelFromCard(modelData.seq, card.title, card.query || "", card.items, false)
                                 }
                             }
                         }

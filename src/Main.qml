@@ -147,6 +147,7 @@ Basic.ApplicationWindow {
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
     Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
     Shortcut { sequence: "Ctrl+J"; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: bezzConsentSheet.open() }
     Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.drawerOpen = true; drawer.focusSearch() } }
@@ -485,6 +486,14 @@ Basic.ApplicationWindow {
             description: qsTr("Allow Bezz to curate public-domain films and concerts from archive.org")
             checked: bezz.archiveEnabled
             onToggled: function(val) { bezz.archiveEnabled = val }
+        }
+
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Local media library connector")
+            description: qsTr("Allow Bezz to scan ~/Videos for local films and clips")
+            checked: bezz.localMediaEnabled
+            onToggled: function(val) { bezz.localMediaEnabled = val }
         }
 
         Rectangle {

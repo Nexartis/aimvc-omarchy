@@ -74,6 +74,7 @@ public:
 
     QString configDir() const { return m_configDir; }
     ConnectorManager *connectors() { return &m_connectors; }
+    void persistSettings() const { saveConfig(); }
 
     QVariantList channels() const;
     ChannelModel *channelModel() { return &m_channelModel; }

@@ -16,11 +16,12 @@
 #include "agent/bezz_controller.h"
 #include "agent/mcp_loopback.h"
 #include "backend.h"
-#include "idle_inhibitor.h"
-#include "mpris_service.h"
-#include "single_instance.h"
-#include "theme.h"
-#include "translator.h"
+#include "platform/app_identity.h"
+#include "platform/idle_inhibitor.h"
+#include "platform/mpris_service.h"
+#include "platform/single_instance.h"
+#include "platform/theme.h"
+#include "platform/translator.h"
 
 int main(int argc, char *argv[]) {
     // Headless single-binary MCP stdio bridge (`agy mcp add omarchytv omarchytv --mcp-bridge`).
@@ -72,8 +73,9 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend;
     BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
-    IdleInhibitor idleInhibitor;
-    MprisService mpris;
+    AppIdentity identity;
+    IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
+    MprisService mpris(identity);
 
     if (!lookMode)
         mpris.registerOnSessionBus();
