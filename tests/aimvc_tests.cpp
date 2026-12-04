@@ -43,6 +43,7 @@
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
 #include "platform/skin_manager.h"
+#include "upload/creator_upload_manager.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 
@@ -773,6 +774,7 @@ private slots:
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
+        CreatorUploadManager uploader(&backend);
         bezz.setCastManager(&castManager);
         DesktopWindowController desktopWin;
 
@@ -1349,6 +1351,7 @@ private slots:
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
+        CreatorUploadManager uploader(&backend);
         bezz.setCastManager(&castManager);
         bezz.setSkinManager(&skin);
         DesktopWindowController desktopWin;
@@ -1382,6 +1385,7 @@ private slots:
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("bezz", &bezz);
         engine.rootContext()->setContextProperty("castManager", &castManager);
+        engine.rootContext()->setContextProperty("uploader", &uploader);
         engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1846,6 +1850,82 @@ private slots:
                           sm.defaultDurationSec());
         QCOMPARE(b.currentChannelId(), QString("smart-late-80s-industrial-goth-classics"));
         QVERIFY(b.currentSmartTrackTitle().contains(QStringLiteral("Bela Lugosi"), Qt::CaseInsensitive));
+    }
+
+    void creatorUploadSplitSheetAndPayloadContracts() {
+        // 1. OpenSSL SHA-256 hashing & MIME type detection.
+        QTemporaryDir dir;
+        const QString samplePath = dir.filePath("clip.mp4");
+        QVERIFY(write(samplePath, "aimvc-omarchy"));
+        const QString sha = CreatorUploadManager::computeFileSha256Hex(samplePath);
+        QCOMPARE(sha.size(), 64);
+        QCOMPARE(sha, QString::fromLatin1(QCryptographicHash::hash("aimvc-omarchy", QCryptographicHash::Sha256).toHex()));
+        QCOMPARE(CreatorUploadManager::detectMimeType("video.MP4"), QString("video/mp4"));
+        QCOMPARE(CreatorUploadManager::detectMimeType("demo.mov"), QString("video/quicktime"));
+        QCOMPARE(CreatorUploadManager::detectMimeType("clip.webm"), QString("video/webm"));
+        QCOMPARE(CreatorUploadManager::detectMimeType("clip.mkv"), QString("video/x-matroska"));
+        QVERIFY(CreatorUploadManager::detectMimeType("notes.txt").isEmpty());
+
+        // 2. Keyword parsing trims, deduplicates case-insensitively, and caps cleanly.
+        const QStringList kws = CreatorUploadManager::parseKeywordsCsv(" omarchy, Techno-Optimist ; omarchy , ai-music , ");
+        QCOMPARE(kws, QStringList({"omarchy", "Techno-Optimist", "ai-music"}));
+
+        // 3. Split sheet validation: strict 100.0% sum, unique emails, canonical roles.
+        double sum = 0.0;
+        QString err;
+        QVariantList validRows{
+            QVariantMap{{"creatorEmail", "alice@example.com"}, {"creatorName", "Alice"}, {"percentage", 60.0}, {"role", "primary"}},
+            QVariantMap{{"creatorEmail", "bob@example.com"}, {"creatorName", "Bob"}, {"percentage", 40.0}, {"role", "collaborator"}},
+        };
+        QVERIFY(CreatorUploadManager::validateSplitAllocations(validRows, &sum, &err));
+        QCOMPARE(sum, 100.0);
+        QVERIFY(err.isEmpty());
+
+        QVariantList badSum{
+            QVariantMap{{"creatorEmail", "alice@example.com"}, {"percentage", 99.5}, {"role", "primary"}},
+        };
+        QVERIFY(!CreatorUploadManager::validateSplitAllocations(badSum, &sum, &err));
+        QVERIFY(err.contains("100%"));
+
+        QVariantList dupEmail{
+            QVariantMap{{"creatorEmail", "alice@example.com"}, {"percentage", 50.0}, {"role", "primary"}},
+            QVariantMap{{"creatorEmail", "ALICE@example.com"}, {"percentage", 50.0}, {"role", "featured"}},
+        };
+        QVERIFY(!CreatorUploadManager::validateSplitAllocations(dupEmail, &sum, &err));
+        QVERIFY(err.contains("Duplicate", Qt::CaseInsensitive));
+
+        QVariantList badRole{
+            QVariantMap{{"creatorEmail", "alice@example.com"}, {"percentage", 100.0}, {"role", "admin"}},
+        };
+        QVERIFY(!CreatorUploadManager::validateSplitAllocations(badRole, &sum, &err));
+
+        // 4. Manager splitEvenly() distributes 3 collaborators cleanly to exact 100.0%.
+        QTemporaryDir cfgDir;
+        Backend be(cfgDir.path());
+        CreatorUploadManager mgr(&be);
+        QVERIFY(mgr.addCollaborator("one@example.com", "One", {}, false, "primary"));
+        QVERIFY(mgr.addCollaborator("two@example.com", "Two", {}, false, "collaborator"));
+        QVERIFY(mgr.addCollaborator("three@example.com", "Three", {}, false, "featured"));
+        QCOMPARE(mgr.splitAllocations().size(), 3);
+        QVERIFY(mgr.splitValid());
+        QVERIFY(qAbs(mgr.splitTotalPercent() - 100.0) < 0.001);
+
+        // 5. Publish payload & cumulative Showrunner publish-target payload match RIC Gateway contract.
+        const QJsonObject pub = CreatorUploadManager::buildPublishPayload(
+            "Omarchy Techno Optimist Anthem", "Built on Omarchy", "music_video", kws, validRows);
+        QCOMPARE(pub.value("title").toString(), QString("Omarchy Techno Optimist Anthem"));
+        QCOMPARE(pub.value("surfaceClass").toString(), QString("personal_upload"));
+        QCOMPARE(pub.value("genre").toString(), QString("music_video"));
+        QCOMPARE(pub.value("splitSheet").toObject().value("allocations").toArray().size(), 2);
+
+        const QJsonObject tgt = CreatorUploadManager::buildPublishTargetPayload(
+            "did:webvh:ocmeregistry.com:sites:omarchyrocks",
+            "did:webvh:ocmeregistry.com:showrunners:omarchyrocks",
+            "omarchyrocks",
+            {"did:webvh:ocmeregistry.com:sites:aimvs", "did:webvh:ocmeregistry.com:sites:omarchyrocks"});
+        QCOMPARE(tgt.value("action").toString(), QString("publish"));
+        QCOMPARE(tgt.value("showrunnerSlug").toString(), QString("omarchyrocks"));
+        QCOMPARE(tgt.value("publishedSites").toArray().size(), 2);
     }
 };
 

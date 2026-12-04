@@ -31,6 +31,7 @@
     <file>views/ImportPlaylistSheet.qml</file>
     <file>views/EnrollSheet.qml</file>
     <file>views/CastSheet.qml</file>
+    <file>views/ShareVideoSheet.qml</file>
   </qresource>
   <qresource prefix="/icons">
     <file alias="play.svg">../assets/icons/play.svg</file>

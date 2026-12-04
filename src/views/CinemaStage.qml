@@ -38,6 +38,7 @@ Item {
     signal openGuideRequested()
     signal openBezzRequested()
     signal openCastRequested()
+    signal openShareVideoRequested()
     signal openCommandPaletteRequested()
     signal openSettingsRequested()
     signal tuneIndexRequested(int index)
@@ -1260,6 +1261,15 @@ Item {
                     text: qsTr("Cast")
                     shortcutHint: root.portraitLike ? "" : "C"
                     onClicked: root.openCastRequested()
+                }
+
+                ActionButton {
+                    objectName: "homeShareVideoBtn"
+                    variant: "subtle"
+                    iconName: "upload"
+                    text: qsTr("Share Video")
+                    shortcutHint: root.portraitLike ? "" : "U"
+                    onClicked: root.openShareVideoRequested()
                 }
 
                 IconButton {

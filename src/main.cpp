@@ -30,6 +30,7 @@
 #include "platform/skin_manager.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
+#include "upload/creator_upload_manager.h"
 
 namespace {
 
@@ -157,6 +158,7 @@ int main(int argc, char *argv[]) {
 
     BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
     CastManager castManager(&backend, !lookMode);
+    CreatorUploadManager uploader(&backend);
     bezz.setCastManager(&castManager);
     bezz.setSkinManager(&skin);
     AppIdentity identity;
@@ -222,6 +224,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("bezz", &bezz);
     engine.rootContext()->setContextProperty("castManager", &castManager);
+    engine.rootContext()->setContextProperty("uploader", &uploader);
     engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())

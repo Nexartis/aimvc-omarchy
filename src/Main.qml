@@ -76,7 +76,7 @@ Basic.ApplicationWindow {
                                       || commandPalette.opened || bezzConsentSheet.opened
                                       || playlistEditorSheet.opened || sharePlaylistSheet.opened
                                       || importPlaylistSheet.opened || enrollSheet.opened
-                                      || castSheet.opened
+                                      || castSheet.opened || shareVideoSheet.opened
     readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused
     readonly property bool shouldShowHud: {
         if (modalOpen)
@@ -217,6 +217,8 @@ Basic.ApplicationWindow {
             backend.restoreDefaultSmartChannels()
         } else if (actionId === "cast") {
             castSheet.open()
+        } else if (actionId === "shareVideo") {
+            shareVideoSheet.open()
         } else if (actionId === "askBezz") {
             bezzOpen = true
             bezzRail.focusPrompt()
@@ -349,6 +351,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addSheet.open() }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: castSheet.opened ? castSheet.close() : castSheet.open() }
+    Shortcut { sequence: "U"; enabled: !win.typing; onActivated: shareVideoSheet.opened ? shareVideoSheet.close() : shareVideoSheet.open() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: settingsSheet.open() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpSheet.opened ? helpSheet.close() : helpSheet.open() }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: win.togglePlayPause() }
@@ -381,6 +384,8 @@ Basic.ApplicationWindow {
         onActivated: {
             if (importPlaylistSheet.opened)
                 importPlaylistSheet.close()
+            else if (shareVideoSheet.opened)
+                shareVideoSheet.close()
             else if (castSheet.opened)
                 castSheet.close()
             else if (enrollSheet.opened)
@@ -436,6 +441,7 @@ Basic.ApplicationWindow {
         onOpenGuideRequested: { win.drawerOpen = true; win.pokeHud() }
         onOpenBezzRequested: { win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
         onOpenCastRequested: castSheet.open()
+        onOpenShareVideoRequested: shareVideoSheet.open()
         onOpenCommandPaletteRequested: commandPalette.open()
         onOpenSettingsRequested: settingsSheet.open()
         onTuneIndexRequested: function(idx) {
@@ -992,6 +998,16 @@ Basic.ApplicationWindow {
     CastSheet {
         id: castSheet
         rightToLeft: win.rightToLeft
+    }
+
+    // 7h. "Have a video to share?" Native OCME Creator Upload & Split Sheet Studio (U).
+    ShareVideoSheet {
+        id: shareVideoSheet
+        rightToLeft: win.rightToLeft
+        onOpenEnrollRequested: {
+            shareVideoSheet.close()
+            enrollSheet.open()
+        }
     }
 
     Connections {
@@ -1693,6 +1709,7 @@ Basic.ApplicationWindow {
                     { key: "- / + / 0", desc: qsTr("Player volume / reset 100%") },
                     { key: "R", desc: qsTr("Reload stream") },
                     { key: "C", desc: qsTr("Cast to TV or screen") },
+                    { key: "U", desc: qsTr("Have a video to share? (Upload)") },
                     { key: "A / S", desc: qsTr("Add M3U / Settings") },
                     { key: "? / Q", desc: qsTr("Shortcuts / Quit") }
                 ]

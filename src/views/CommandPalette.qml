@@ -66,6 +66,7 @@ Basic.Popup {
         const cmds = [
             { title: qsTr("Ask Bezz AI curator"), subtitle: qsTr("Co-Drive"), icon: "bot", shortcut: "J", actionId: "bezz" },
             { title: qsTr("Cast to TV or screen"), subtitle: qsTr("Multi-screen"), icon: "cast", shortcut: "C", actionId: "cast" },
+            { title: qsTr("Have a video to share? (Upload)"), subtitle: qsTr("OCME Creator"), icon: "upload", shortcut: "U", actionId: "shareVideo" },
             { title: qsTr("Surprise Me (Bezz crate-dig)"), subtitle: qsTr("Bezz VJ"), icon: "sparkles", shortcut: "", actionId: "bezzSurprise" },
             { title: backend.enrolled ? qsTr("aimvc-omarchy Creator Pass active") : qsTr("Verify email"), subtitle: "OCME Creator Pass", icon: "shield", shortcut: "", actionId: "enroll" },
             { title: qsTr("Reset player volume to 100%"), subtitle: qsTr("Audio"), icon: "volume", shortcut: "0", actionId: "resetVolume" },

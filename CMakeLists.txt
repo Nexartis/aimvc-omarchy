@@ -89,6 +89,8 @@ add_library(aimvc_core STATIC
   src/cast/cast_manager.cpp
   src/agent/bezz_controller.h
   src/agent/bezz_controller.cpp
+  src/upload/creator_upload_manager.h
+  src/upload/creator_upload_manager.cpp
 )
 target_include_directories(aimvc_core PUBLIC src)
 target_link_libraries(aimvc_core PUBLIC
