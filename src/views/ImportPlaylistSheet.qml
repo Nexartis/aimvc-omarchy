@@ -20,7 +20,7 @@ ModalSheet {
                     .arg(info.itemCount || 0)
                     .arg(info.totalDurationLabel || "0m")
                     .arg(info.sourceSummary || "external")
-              : qsTr("Inspect sources before importing into OmarchyTV")
+              : qsTr("Inspect sources before importing into AIMVC")
     iconName: "shield"
     sheetWidth: 560
 

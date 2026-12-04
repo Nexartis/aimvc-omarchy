@@ -25,6 +25,8 @@ add_library(omarchy_platform STATIC
   src/platform/fs_util.cpp
   src/platform/theme.h
   src/platform/theme.cpp
+  src/platform/fractal_backdrop.h
+  src/platform/fractal_backdrop.cpp
   src/platform/translator.h
   src/platform/translator.cpp
   src/platform/mpris_service.h
@@ -35,7 +37,7 @@ add_library(omarchy_platform STATIC
   src/platform/single_instance.cpp
 )
 target_include_directories(omarchy_platform PUBLIC src)
-target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::DBus OpenSSL::Crypto)
+target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Quick Qt6::Network Qt6::DBus OpenSSL::Crypto)
 target_compile_options(omarchy_platform PUBLIC ${OMARCHY_WARN_FLAGS})
 
 # Layer 2 — Reusable Omarchy Agent OS SDK (app-agnostic ACP + Loopback MCP + Consent).
@@ -57,8 +59,8 @@ target_include_directories(omarchy_agent_os PUBLIC src)
 target_link_libraries(omarchy_agent_os PUBLIC omarchy_platform Qt6::Network)
 target_compile_options(omarchy_agent_os PUBLIC ${OMARCHY_WARN_FLAGS})
 
-# Layer 3 — OmarchyTV Domain Core (Channels, Connectors, Bezz Curator).
-add_library(omarchytv_core STATIC
+# Layer 3 — AI Music Video Channel Domain Core (Channels, Connectors, Cast, Bezz Curator).
+add_library(aimvc_core STATIC
   src/channel_model.h
   src/channel_model.cpp
   src/playlist_codec.h
@@ -80,8 +82,8 @@ add_library(omarchytv_core STATIC
   src/agent/bezz_controller.h
   src/agent/bezz_controller.cpp
 )
-target_include_directories(omarchytv_core PUBLIC src)
-target_link_libraries(omarchytv_core PUBLIC
+target_include_directories(aimvc_core PUBLIC src)
+target_link_libraries(aimvc_core PUBLIC
   omarchy_platform
   omarchy_agent_os
   Qt6::Multimedia
@@ -89,22 +91,20 @@ target_link_libraries(omarchytv_core PUBLIC
   Qt6::Quick
   Qt6::QuickControls2
 )
-target_compile_options(omarchytv_core PUBLIC ${OMARCHY_WARN_FLAGS})
+target_compile_options(aimvc_core PUBLIC ${OMARCHY_WARN_FLAGS})
 
 add_executable(aimvc src/main.cpp src/resources.qrc)
-target_link_libraries(aimvc PRIVATE omarchytv_core)
+target_link_libraries(aimvc PRIVATE aimvc_core)
 
 enable_testing()
-add_executable(omarchytv_tests tests/omarchytv_tests.cpp src/resources.qrc)
-target_link_libraries(omarchytv_tests PRIVATE omarchytv_core Qt6::Test)
-add_test(NAME omarchytv_tests COMMAND omarchytv_tests)
-set_tests_properties(omarchytv_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_executable(aimvc_tests tests/aimvc_tests.cpp src/resources.qrc)
+target_link_libraries(aimvc_tests PRIVATE aimvc_core Qt6::Test)
+add_test(NAME aimvc_tests COMMAND aimvc_tests)
+set_tests_properties(aimvc_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 include(GNUInstallDirs)
 install(TARGETS aimvc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink aimvc \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/omarchytv\")")
 install(FILES share/aimvc.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/aimvc.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES share/omarchytv.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)

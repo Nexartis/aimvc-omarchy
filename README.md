@@ -1,4 +1,4 @@
-# AI Music Video Channel (`aimvc`) — OmarchyTV Edition
+# AI Music Video Channel (`aimvc`)
 
 ![AI Music Video Channel](docs/screenshot.png)
 
@@ -11,8 +11,9 @@ An open-source native **C++17 / Qt 6 Quick** broadcast & personal VoD archive pl
 - **Personal VoD & Open Internet Archive (100% Local, Zero Account Required):**
   - Search and curate across **YouTube** (`yt-dlp` + Atom RSS), **PeerTube / SepiaSearch**, **Internet Archive**, **NASA 4K**, **media.ccc.de**, **iptv-org** (legal Free-to-Air live TV), custom **M3U/M3U8**, and local **`~/Videos`**.
   - **Playlist Studio (`E` or double-click):** Drag-and-drop track reordering, drag-to-merge playlists in the guide, deduplicate, shuffle, link health checking, Bezz recursive expansion, and 20-step Undo (`Ctrl+Z`).
-  - **4-Way Zero-Lock-In Sharing:** Serverless `aimvc://` / `omarchytv://` compressed links, `.m3u8`, `.omarchytv.json`, and optional `gh gist` publishing with safe host-inspection preview on import.
-- **Native Omarchy Craft (`src/OmarchyUI/` & `src/platform/`):** Pure `QtQuick.Controls.Basic` + `MultiEffect` glassmorphism (zero KDE/KF6 or Material chrome), bundled **Poppins** + **JetBrains Mono** fonts, Studio Obsidian brand theme with live Omarchy `colors.toml` toggle, Hyprland window rounding, fluid responsive tiling (`440×340` quarter-tiles up to `4K` with `Ctrl+±`), MPRIS2, idle inhibition, and live Omarchy language switching (`en`, `da`, RTL).
+  - **4-Way Zero-Lock-In Sharing:** Serverless `aimvc://` compressed links (with legacy `omarchytv://` import support), `.m3u8`, `.aimvc.json`, and optional `gh gist` publishing with safe host-inspection preview on import.
+- **Multi-Protocol LAN Casting (`C`):** Native Chromecast (CastV2 TLS), DLNA/UPnP Smart TVs & Roku, AirPlay (with automatic Safari QR fallback), Kodi, secondary HDMI/DP monitors, and an opt-in read-only LAN Web Receiver + crisp native QR code.
+- **Native Omarchy Craft (`src/OmarchyUI/` & `src/platform/`):** Pure `QtQuick.Controls.Basic` + `MultiEffect` glassmorphism + GPU-accelerated Mandelbrot micro-detail gradient swirl backdrop, bundled **Poppins** + **JetBrains Mono** fonts, Studio Obsidian brand theme with live Omarchy `colors.toml` toggle, TV-first floating controls over full-bleed video (`Fill`/`Fit`), VoD scrubber/speed/captions, Hyprland window rounding, fluid responsive tiling (vertical splits, quarter-tiles, 4K TVs), full MPRIS2 + PipeWire video role, idle inhibition, and live Omarchy language switching (`en`, `da`, RTL).
 
 ## Keyboard Shortcuts
 

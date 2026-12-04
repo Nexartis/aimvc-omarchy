@@ -9,7 +9,7 @@
 class IdleInhibitor : public QObject {
     Q_OBJECT
 public:
-    explicit IdleInhibitor(const QString &appName = QStringLiteral("OmarchyTV"),
+    explicit IdleInhibitor(const QString &appName = QStringLiteral("AI Music Video Channel"),
                            const QString &reason = QStringLiteral("Watching live video"),
                            QObject *parent = nullptr);
     ~IdleInhibitor() override;

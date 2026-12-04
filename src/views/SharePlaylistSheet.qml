@@ -111,7 +111,7 @@ ModalSheet {
             ActionButton {
                 variant: "ghost"
                 iconName: "download"
-                text: qsTr("Export .omarchytv.json")
+                text: qsTr("Export .aimvc.json")
                 onClicked: backend.exportPlaylistFile(root.channelId, "json")
             }
 
@@ -164,7 +164,7 @@ ModalSheet {
                 id: importInput
                 Layout.fillWidth: true
                 iconName: "upload"
-                placeholderText: qsTr("Paste omarchytv:// link or .m3u8 / .json path...")
+                placeholderText: qsTr("Paste aimvc:// link or .m3u8 / .json path...")
                 onAccepted: {
                     if (backend.previewImportFromString(importInput.text))
                         root.close()

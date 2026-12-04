@@ -29,7 +29,7 @@ constexpr const char *kEnrollPollPath = "/api/omarchy/v1/enroll/poll";
 constexpr const char *kEnrollRevokePath = "/api/omarchy/v1/enroll/revoke";
 constexpr const char *kNowPlayingPath = "/api/broadcasts/schedule/weekly/now-playing";
 constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
-constexpr const char *kUserAgent = "AIMVC-OmarchyTV/0.4.0";
+constexpr const char *kUserAgent = "AIMVC/0.4.0";
 constexpr const char *kAppVersion = "0.4.0";
 constexpr int kRequestTimeoutMs = 8000;
 constexpr qint64 kRebootstrapCooldownMs = 60000;
@@ -72,7 +72,7 @@ QString slugifyId(const QString &title) {
 Backend::Backend(const QString &configDir, QObject *parent)
     : QObject(parent),
       m_configDir(configDir.isEmpty()
-                      ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/omarchytv-desktop"
+                      ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/aimvc"
                       : configDir),
       m_deviceIdentity(configDir.isEmpty() ? QString() : configDir) {
     m_filterModel.setSourceModel(&m_channelModel);
@@ -82,7 +82,9 @@ Backend::Backend(const QString &configDir, QObject *parent)
     loadSmartChannels();
     loadWatchHistory();
     if (m_mvcOrigin.isEmpty()) {
-        const QString envOrigin = qEnvironmentVariable("OMARCHYTV_MVC_ORIGIN").trimmed();
+        const QString envOrigin = !qEnvironmentVariable("AIMVC_ORIGIN").trimmed().isEmpty()
+                                      ? qEnvironmentVariable("AIMVC_ORIGIN").trimmed()
+                                      : qEnvironmentVariable("OMARCHYTV_MVC_ORIGIN").trimmed();
         if (!envOrigin.isEmpty())
             m_mvcOrigin = resolveOrigin(envOrigin);
     }
@@ -607,6 +609,15 @@ void Backend::setAmbientMode(bool enabled) {
     showToast(enabled ? tr("Ambient glow on") : tr("Ambient glow off"));
 }
 
+void Backend::setFillScreen(bool enabled) {
+    if (m_fillScreen == enabled)
+        return;
+    m_fillScreen = enabled;
+    saveConfig();
+    emit settingsChanged();
+    showToast(enabled ? tr("Video: Full-bleed fill") : tr("Video: Original aspect fit"));
+}
+
 void Backend::setAutoHideHud(bool enabled) {
     if (m_autoHideHud == enabled)
         return;
@@ -1092,7 +1103,7 @@ QString Backend::exportPlaylistFile(const QString &channelId, const QString &for
 
     const QString slug = PlaylistCodec::slugifyFilename(sc->title);
     const bool isJson = format.trimmed().toLower() == QStringLiteral("json");
-    const QString filename = slug + (isJson ? QStringLiteral(".omarchytv.json") : QStringLiteral(".m3u8"));
+    const QString filename = slug + (isJson ? QStringLiteral(".aimvc.json") : QStringLiteral(".m3u8"));
     const QString fullPath = dir + QLatin1Char('/') + filename;
     const QByteArray payload = isJson ? PlaylistCodec::toBundleJson(*sc) : PlaylistCodec::toExtendedM3u8(*sc).toUtf8();
 
@@ -1144,7 +1155,7 @@ bool Backend::previewImportFromString(const QString &uriOrPath) {
             localPath = QUrl(localPath).toLocalFile();
         const QFileInfo fi(localPath);
         if (!fi.exists() || !fi.isFile()) {
-            showToast(tr("Paste an omarchytv:// share link or drop a .m3u8 / .omarchytv.json file"),
+            showToast(tr("Paste an aimvc:// share link or drop a .m3u8 / .aimvc.json file"),
                       QStringLiteral("error"));
             return false;
         }
@@ -2026,6 +2037,8 @@ void Backend::loadConfig() {
         m_uiZoom = qBound(0.80, obj.value("uiZoom").toDouble(1.0), 1.45);
     if (obj.contains("ambientMode"))
         m_ambientMode = obj.value("ambientMode").toBool(true);
+    if (obj.contains("fillScreen"))
+        m_fillScreen = obj.value("fillScreen").toBool(true);
     if (obj.contains("autoHideHud"))
         m_autoHideHud = obj.value("autoHideHud").toBool(true);
     if (obj.contains("volume"))
@@ -2071,6 +2084,7 @@ void Backend::saveConfig() const {
     obj.insert("autoTuneOnLaunch", m_autoTuneOnLaunch);
     obj.insert("uiZoom", m_uiZoom);
     obj.insert("ambientMode", m_ambientMode);
+    obj.insert("fillScreen", m_fillScreen);
     obj.insert("autoHideHud", m_autoHideHud);
     obj.insert("volume", m_volume);
     obj.insert("youtubeConnectorEnabled", m_connectors.youtubeEnabled());

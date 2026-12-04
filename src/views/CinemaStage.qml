@@ -19,6 +19,7 @@ Item {
     signal watchFirstRequested()
     signal openGuideRequested()
     signal openBezzRequested()
+    signal openCastRequested()
     signal openCommandPaletteRequested()
     signal openSettingsRequested()
     signal tuneIndexRequested(int index)
@@ -41,7 +42,22 @@ Item {
         color: theme.canvas
     }
 
-    // Flagship AIMVC Moon Astronaut atmospheric backdrop (idle landing only).
+    // Living GPU-textured Mandelbrot micro-detail gradient swirl backdrop (idle canvas).
+    // qmllint disable import unresolved-type
+    FractalBackdrop {
+        id: fractalSwirl
+        anchors.fill: parent
+        visible: !backend.playbackRequested && !root.miniMode
+        running: visible && backend.ambientMode
+        baseColor: theme.canvas
+        accentColor: theme.accent
+        secondaryColor: theme.colors.cyan || theme.colors.magenta || theme.accent
+        lightMode: theme.light
+        intensity: backend.ambientMode ? 1.0 : 0.45
+    }
+    // qmllint enable import unresolved-type
+
+    // Subtle AIMVC Moon Astronaut atmospheric texture blended delicately over the swirl.
     Item {
         anchors.fill: parent
         visible: !backend.playbackRequested && !root.miniMode
@@ -52,64 +68,18 @@ Item {
             source: "qrc:/brand/aimvc-moon-hero.jpg"
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            opacity: theme.light ? 0.14 : 0.34
+            opacity: theme.light ? 0.08 : 0.16
         }
 
-        // Cinematic gradient vignette ensuring razor-sharp foreground contrast
+        // Cinematic bottom-weighted readability scrim so floating TV typography pops effortlessly.
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.80 : 0.72) }
-                GradientStop { position: 0.45; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.72 : 0.52) }
-                GradientStop { position: 1.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.94 : 0.96) }
+                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.36 : 0.28) }
+                GradientStop { position: 0.48; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.24 : 0.18) }
+                GradientStop { position: 1.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.86 : 0.88) }
             }
         }
-    }
-
-    // Silky atmospheric ambient nebula backdrop (softly blurred via MultiEffect).
-    Item {
-        id: ambientOrbsSource
-        anchors.fill: parent
-        visible: false
-
-        Rectangle {
-            width: Math.min(parent.width, parent.height) * 0.84
-            height: width
-            radius: width / 2
-            x: -width * 0.22
-            y: -height * 0.26
-            color: theme.accent
-            opacity: backend.playbackRequested ? 0.18 : (theme.light ? 0.22 : 0.34)
-        }
-
-        Rectangle {
-            width: Math.min(parent.width, parent.height) * 0.72
-            height: width
-            radius: width / 2
-            x: parent.width - width * 0.72
-            y: parent.height - height * 0.62
-            color: theme.colors.cyan || theme.colors.magenta || theme.accent
-            opacity: backend.playbackRequested ? 0.14 : (theme.light ? 0.16 : 0.24)
-        }
-    }
-
-    ShaderEffectSource {
-        id: ambientNebulaTex
-        visible: false
-        sourceItem: ambientOrbsSource
-        live: backend.ambientMode && !backend.playbackRequested
-        textureSize: Qt.size(240, 140)
-    }
-
-    MultiEffect {
-        anchors.fill: parent
-        source: ambientNebulaTex
-        visible: backend.ambientMode
-        blurEnabled: true
-        blur: 1.0
-        blurMax: 64
-        opacity: backend.playbackRequested ? 0.35 : 0.85
-        Behavior on opacity { NumberAnimation { duration: Tokens.durationSlow } }
     }
 
     // Live video layer (lazy-loaded so offscreen startup and tests stay fast).
@@ -291,7 +261,7 @@ Item {
             VideoOutput {
                 id: stageVideoOutput
                 anchors.fill: parent
-                fillMode: VideoOutput.PreserveAspectFit
+                fillMode: backend.fillScreen ? VideoOutput.PreserveAspectCrop : VideoOutput.PreserveAspectFit
             }
         }
     }
@@ -320,13 +290,17 @@ Item {
         }
     }
 
-    // Flagship AIMVC Broadcast Hero (fluidly scales from 440px quarter-tile up to 4K cinema).
+    // TV-First Minimal Floating Landing Canvas (adapts smoothly to vertical splits,
+    // square quarter-tiles, mobile portraits, desktop monitors, and 4K TVs).
     Flickable {
         id: heroOverlay
         anchors.fill: parent
         visible: !backend.playbackRequested && !root.miniMode
+        readonly property bool portraitLike: height > width * 1.08 || width < 560
+        readonly property bool tightTile: height < 460
+        readonly property int safeMargin: width < 520 ? 18 : 28
         contentWidth: heroOverlay.width
-        contentHeight: Math.max(heroOverlay.height, heroCol.implicitHeight + 96)
+        contentHeight: Math.max(heroOverlay.height, heroCol.implicitHeight + safeMargin * 2 + 56)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height + 2
@@ -334,27 +308,29 @@ Item {
         ColumnLayout {
             id: heroCol
             x: (heroOverlay.width - width) / 2
-            y: Math.max(58, (heroOverlay.height - implicitHeight) / 2)
-            width: Math.min(Tokens.px(820), Math.max(280, heroOverlay.width - 40))
-            spacing: heroOverlay.height < 520 ? Tokens.spaceMd : Tokens.spaceLg
+            y: heroOverlay.tightTile
+               ? 72
+               : Math.max(74, heroOverlay.height - implicitHeight - (heroOverlay.portraitLike ? 28 : 42))
+            width: Math.min(Tokens.px(940), Math.max(260, heroOverlay.width - heroOverlay.safeMargin * 2))
+            spacing: heroOverlay.tightTile ? Tokens.spaceMd : Tokens.spaceLg
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Top AIMVC vector brand lockup
-            RowLayout {
+            // Minimal floating TV brand & live status eyebrow (no heavy boxed chrome)
+            Flow {
                 Layout.fillWidth: true
-                spacing: Tokens.spaceMd
+                spacing: Tokens.spaceSm
 
                 Item {
-                    implicitWidth: Tokens.px(116)
-                    implicitHeight: Tokens.px(30)
+                    implicitWidth: Tokens.px(96)
+                    implicitHeight: Tokens.px(25)
 
                     Image {
                         id: aimvcMarkImg
                         anchors.fill: parent
                         source: "qrc:/brand/aimvc-horizontal.svg"
-                        sourceSize.width: 320
-                        sourceSize.height: 80
+                        sourceSize.width: 280
+                        sourceSize.height: 70
                         fillMode: Image.PreserveAspectFit
                         visible: false
                     }
@@ -367,179 +343,139 @@ Item {
                     }
                 }
 
-                Rectangle {
-                    visible: heroCol.width >= 440
-                    implicitWidth: 1
-                    implicitHeight: Tokens.px(18)
-                    color: theme.hairlineStrong
+                PillBadge {
+                    text: backend.liveOnAir ? qsTr("NOW STREAMING") : qsTr("READY")
+                    variant: "live"
+                    pulsing: backend.liveOnAir
+                }
+
+                PillBadge {
+                    visible: heroCol.width >= 380
+                    text: "24/7 LIVE"
+                    variant: "mono"
+                }
+
+                PillBadge {
+                    visible: backend.smartChannelCount > 0 && heroCol.width >= 420
+                    text: qsTr("%Ln archives", "", backend.smartChannelCount)
+                    variant: "mono"
+                }
+
+                PillBadge {
+                    visible: backend.mvcOrigin.length > 0
+                    text: "DEV ORIGIN"
+                    variant: "mono"
+                }
+            }
+
+            // Frameless editorial TV headline floating directly over the fractal swirl
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: heroOverlay.tightTile ? 6 : 10
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "AI MUSIC\nVIDEO CHANNEL"
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Math.round(Math.max(28, Math.min(62, heroCol.width * (heroOverlay.portraitLike ? 0.095 : 0.066))) * Math.min(1.22, Tokens.uiScale))
+                    font.weight: Font.ExtraBold
+                    font.letterSpacing: -1.4
+                    lineHeight: 0.92
+                    color: theme.foreground
                 }
 
                 Text {
-                    visible: heroCol.width >= 440
                     Layout.fillWidth: true
-                    text: "OMARCHYTV EDITION"
+                    Layout.maximumWidth: Tokens.px(640)
+                    text: backend.liveShowTitle.length > 0
+                              ? (qsTr("ON AIR · ") + backend.liveShowTitle)
+                              : qsTr("24/7 independent AI music videos, curated live around the clock.")
                     font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontCaption
+                    font.pixelSize: heroOverlay.tightTile ? Tokens.fontBody : Tokens.fontSubtitle
+                    font.weight: backend.liveShowTitle.length > 0 ? Font.Medium : Font.Light
+                    color: theme.foreground
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    visible: backend.liveTrackTitle.length > 0
+                             && (backend.liveTrackTitle !== backend.liveShowTitle || backend.liveTrackCreator.length > 0)
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Tokens.px(640)
+                    text: "♫  " + backend.liveTrackTitle
+                          + (backend.liveTrackCreator.length > 0 ? ("  ·  " + backend.liveTrackCreator) : "")
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.Light
-                    font.letterSpacing: 3.2
                     color: theme.secondaryText
                     elide: Text.ElideRight
                 }
-            }
 
-            // Flagship Broadcast Hero Card
-            GlassPanel {
-                id: featuredPanel
-                readonly property int cardPad: heroCol.width < 460 ? Tokens.spaceLg : Tokens.spaceXl
-                Layout.fillWidth: true
-                implicitHeight: featuredCol.implicitHeight + cardPad * 2
-                fillColor: theme.glassFillStrong
-                borderColor: theme.glassBorder
-                cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 16
+                // Subtle 2px live broadcast progress hairline
+                Rectangle {
+                    visible: backend.liveProgress > 0.01
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Tokens.px(420)
+                    Layout.topMargin: 2
+                    implicitHeight: 2
+                    radius: 1
+                    color: theme.hairline
 
-                ColumnLayout {
-                    id: featuredCol
-                    anchors.fill: parent
-                    anchors.margins: featuredPanel.cardPad
-                    spacing: heroCol.width < 460 ? Tokens.spaceSm : Tokens.spaceMd
-
-                    // Broadcast status ribbon
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: Tokens.spaceSm
-
-                        PillBadge {
-                            text: backend.liveOnAir ? qsTr("NOW STREAMING") : qsTr("READY")
-                            variant: "live"
-                            pulsing: backend.liveOnAir
-                        }
-
-                        PillBadge {
-                            text: "24/7 LIVE"
-                            variant: "mono"
-                        }
-
-                        PillBadge {
-                            visible: backend.smartChannelCount > 0
-                            text: qsTr("%Ln archives", "", backend.smartChannelCount)
-                            variant: "mono"
-                        }
-
-                        PillBadge {
-                            visible: backend.mvcOrigin.length > 0
-                            text: "DEV ORIGIN"
-                            variant: "mono"
-                        }
-                    }
-
-                    // Stacked iconic musicvideochannel.ai broadcast headline
-                    Text {
-                        Layout.fillWidth: true
-                        text: "AI MUSIC\nVIDEO CHANNEL"
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Math.round(Math.max(24, Math.min(54, heroCol.width * 0.068)) * Math.min(1.25, Tokens.uiScale))
-                        font.weight: Font.ExtraBold
-                        font.letterSpacing: -1.2
-                        lineHeight: 0.92
-                        color: theme.foreground
-                    }
-
-                    // Live Now-Playing show + track intelligence from musicvideochannel.ai
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: backend.liveShowTitle.length > 0
-                                      ? (qsTr("ON AIR · ") + backend.liveShowTitle)
-                                      : qsTr("24/7 independent AI music videos, curated live around the clock.")
-                            font.family: Tokens.sansFamily
-                            font.pixelSize: Tokens.fontSubtitle
-                            font.weight: backend.liveShowTitle.length > 0 ? Font.Medium : Font.Light
-                            color: theme.foreground
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            visible: backend.liveTrackTitle.length > 0
-                                     && (backend.liveTrackTitle !== backend.liveShowTitle || backend.liveTrackCreator.length > 0)
-                            Layout.fillWidth: true
-                            text: "♫  " + backend.liveTrackTitle
-                                  + (backend.liveTrackCreator.length > 0 ? ("  ·  " + backend.liveTrackCreator) : "")
-                            font.family: Tokens.sansFamily
-                            font.pixelSize: Tokens.fontBodySmall
-                            font.weight: Font.Light
-                            color: theme.secondaryText
-                            elide: Text.ElideRight
-                        }
-
-                        // Subtle live broadcast progress bar
-                        Rectangle {
-                            visible: backend.liveProgress > 0.01
-                            Layout.fillWidth: true
-                            Layout.topMargin: 4
-                            implicitHeight: 2
-                            radius: 1
-                            color: theme.hairline
-
-                            Rectangle {
-                                width: parent.width * backend.liveProgress
-                                height: parent.height
-                                radius: 1
-                                color: theme.accent
-                            }
-                        }
-                    }
-
-                    // Primary Broadcast & Personal Archive CTAs
-                    Flow {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Tokens.spaceXs
-                        spacing: Tokens.spaceSm
-
-                        ActionButton {
-                            objectName: "heroWatchButton"
-                            variant: "primary"
-                            iconName: "play"
-                            text: qsTr("Watch Live")
-                            shortcutHint: "Enter"
-                            enabled: backend.totalChannelCount > 0
-                            onClicked: root.watchFirstRequested()
-                        }
-
-                        ActionButton {
-                            variant: "subtle"
-                            iconName: "guide"
-                            text: qsTr("My Archive & Guide")
-                            shortcutHint: "G"
-                            onClicked: root.openGuideRequested()
-                        }
-
-                        ActionButton {
-                            variant: "subtle"
-                            iconName: "bot"
-                            text: qsTr("Ask Bezz")
-                            shortcutHint: "J"
-                            onClicked: root.openBezzRequested()
-                        }
-
-                        ActionButton {
-                            variant: "ghost"
-                            iconName: "command"
-                            text: qsTr("Commands")
-                            shortcutHint: "Ctrl+K"
-                            onClicked: root.openCommandPaletteRequested()
-                        }
+                    Rectangle {
+                        width: parent.width * backend.liveProgress
+                        height: parent.height
+                        radius: 1
+                        color: theme.accent
                     }
                 }
             }
 
-            // Personal VoD Archive & Up Next quick strip
+            // Touch & mouse friendly floating Liquid Glass action pills
+            Flow {
+                Layout.fillWidth: true
+                spacing: Tokens.spaceSm
+
+                ActionButton {
+                    objectName: "heroWatchButton"
+                    variant: "primary"
+                    iconName: "play"
+                    text: qsTr("Watch Live")
+                    shortcutHint: heroOverlay.portraitLike ? "" : "Enter"
+                    enabled: backend.totalChannelCount > 0
+                    onClicked: root.watchFirstRequested()
+                }
+
+                ActionButton {
+                    variant: "subtle"
+                    iconName: "guide"
+                    text: qsTr("Channels")
+                    shortcutHint: heroOverlay.portraitLike ? "" : "G"
+                    onClicked: root.openGuideRequested()
+                }
+
+                ActionButton {
+                    variant: "subtle"
+                    iconName: "bot"
+                    text: qsTr("Ask Bezz")
+                    shortcutHint: heroOverlay.portraitLike ? "" : "J"
+                    onClicked: root.openBezzRequested()
+                }
+
+                ActionButton {
+                    variant: "subtle"
+                    iconName: "cast"
+                    text: qsTr("Cast")
+                    shortcutHint: heroOverlay.portraitLike ? "" : "C"
+                    onClicked: root.openCastRequested()
+                }
+            }
+
+            // Bottom contextual floating channel & archive strip
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.topMargin: heroOverlay.tightTile ? 0 : Tokens.spaceXs
                 spacing: Tokens.spaceSm
                 visible: backend.totalChannelCount > 1
 
@@ -559,7 +495,7 @@ Item {
                     Item { Layout.fillWidth: true }
 
                     Text {
-                        visible: backend.smartChannelCount > 0 && heroCol.width >= 480
+                        visible: backend.smartChannelCount > 0 && heroCol.width >= 500
                         text: qsTr("Double-click any archive playlist to edit")
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.px(10)
@@ -569,7 +505,7 @@ Item {
 
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: heroCol.width < 460 ? 1 : (heroCol.width < 640 ? 2 : 3)
+                    columns: heroCol.width < 520 ? 1 : (heroCol.width < 760 ? 2 : 3)
                     columnSpacing: Tokens.spaceMd
                     rowSpacing: Tokens.spaceSm
 

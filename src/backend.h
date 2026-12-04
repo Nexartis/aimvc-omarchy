@@ -89,6 +89,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool autoTuneOnLaunch READ autoTuneOnLaunch WRITE setAutoTuneOnLaunch NOTIFY settingsChanged)
     Q_PROPERTY(double uiZoom READ uiZoom WRITE setUiZoom NOTIFY settingsChanged)
     Q_PROPERTY(bool ambientMode READ ambientMode WRITE setAmbientMode NOTIFY settingsChanged)
+    Q_PROPERTY(bool fillScreen READ fillScreen WRITE setFillScreen NOTIFY settingsChanged)
     Q_PROPERTY(bool autoHideHud READ autoHideHud WRITE setAutoHideHud NOTIFY settingsChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY audioChanged)
@@ -183,6 +184,7 @@ public:
     bool autoTuneOnLaunch() const { return m_autoTuneOnLaunch; }
     double uiZoom() const { return m_uiZoom; }
     bool ambientMode() const { return m_ambientMode; }
+    bool fillScreen() const { return m_fillScreen; }
     bool autoHideHud() const { return m_autoHideHud; }
     double volume() const { return m_volume; }
     bool muted() const { return m_muted; }
@@ -216,6 +218,7 @@ public:
     void setAutoTuneOnLaunch(bool enabled);
     void setUiZoom(double zoom);
     void setAmbientMode(bool enabled);
+    void setFillScreen(bool enabled);
     void setAutoHideHud(bool enabled);
     void setVolume(double volume);
     void setMuted(bool muted);
@@ -405,6 +408,7 @@ private:
     bool m_autoTuneOnLaunch = false;
     double m_uiZoom = 1.0;
     bool m_ambientMode = true;
+    bool m_fillScreen = true;
 
     QTimer m_guideTimer;
     QString m_liveShowTitle;

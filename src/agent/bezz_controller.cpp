@@ -647,10 +647,10 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
 
 QString BezzController::buildSystemContext() const {
     QStringList lines;
-    lines << QStringLiteral("You are Bezz — the charismatic, crate-digging late-night VJ and personal VoD archivist inside AI Music Video Channel (OmarchyTV Edition).");
+    lines << QStringLiteral("You are Bezz — the charismatic, crate-digging late-night VJ and personal VoD archivist inside AI Music Video Channel (aimvc).");
     lines << QStringLiteral("Voice & style: warm, playful, sharp, and concise (2-3 punchy sentences max). Use **bold** for show/track highlights or short bullets when helpful. NEVER dump raw URLs or walls of text.");
     lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 live broadcast (`mvc-live`). You help the operator explore what's on air AND curate their personal VoD archive from open sources.");
-    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, or `bezz_merge_playlists`, OmarchyTV automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
+    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, or `bezz_merge_playlists`, AIMVC automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
     lines << QStringLiteral("Therefore: ALWAYS call `bezz_search_sources` (and `bezz_create_smart_channel` when asked to build/save a channel or playlist) instead of inventing titles, then write a short, fun VJ intro riffing on the vibe without listing raw URLs.");
     lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
     lines << QStringLiteral("Current driving mode: ") + m_drivingMode;
@@ -863,10 +863,10 @@ QJsonArray BezzController::mcpToolSpecs() {
 
     return QJsonArray{
         spec(QStringLiteral("bezz_get_state"),
-             QStringLiteral("Get active OmarchyTV channel, playback status, connectors, driving mode, and watch history."),
+             QStringLiteral("Get active AIMVC channel, playback status, connectors, driving mode, and watch history."),
              {}),
         spec(QStringLiteral("bezz_list_channels"),
-             QStringLiteral("List all channels in the local OmarchyTV guide (live, smart, open cinema, M3U)."),
+             QStringLiteral("List all channels in the local AIMVC guide (live, smart, open cinema, M3U)."),
              {}),
         spec(QStringLiteral("bezz_search_sources"),
              QStringLiteral("Search enabled open connectors (youtube, peertube, archive, nasa, ccc, iptv_org, local) for playable media."),
@@ -886,7 +886,7 @@ QJsonArray BezzController::mcpToolSpecs() {
               {QStringLiteral("removeSource"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
              {QStringLiteral("sourceChannelId"), QStringLiteral("targetChannelId")}),
         spec(QStringLiteral("bezz_tune_channel"),
-             QStringLiteral("Tune the local OmarchyTV player to a channel ID (e.g. mvc-live or smart-*)."),
+             QStringLiteral("Tune the local AIMVC player to a channel ID (e.g. mvc-live or smart-*)."),
              {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_create_smart_channel"),

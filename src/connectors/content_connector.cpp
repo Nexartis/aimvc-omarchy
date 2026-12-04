@@ -21,7 +21,7 @@
 
 namespace {
 
-constexpr const char *kUa = "OmarchyTV-Desktop/0.3.0 (+https://github.com/Nexartis/omarchytv-desktop)";
+constexpr const char *kUa = "AIMVC/0.4.0 (+https://github.com/Nexartis/aimvc)";
 
 int parseRuntimeSeconds(const QString &runtimeStr) {
     const QString s = runtimeStr.trimmed();
@@ -53,7 +53,7 @@ QString formatDurationLabel(int sec) {
 QString iptvCacheDir() {
     const QString env = qEnvironmentVariable("XDG_CACHE_HOME").trimmed();
     const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache")) : env;
-    return base + QStringLiteral("/omarchytv");
+    return base + QStringLiteral("/aimvc");
 }
 
 } // namespace

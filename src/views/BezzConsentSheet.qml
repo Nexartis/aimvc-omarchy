@@ -199,8 +199,8 @@ ModalSheet {
 
     ToggleRow {
         Layout.fillWidth: true
-        title: qsTr("Register live OmarchyTV MCP server")
-        description: qsTr("Registers `omarchytv --mcp-bridge` with a 0600 loopback bearer token")
+        title: qsTr("Register live AIMVC MCP server")
+        description: qsTr("Registers `aimvc --mcp-bridge` with a 0600 loopback bearer token")
         checked: root.scopeMcp
         onToggled: function(v) { root.scopeMcp = v }
     }

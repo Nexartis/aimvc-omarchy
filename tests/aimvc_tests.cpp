@@ -35,6 +35,7 @@
 #include "playlist_items_model.h"
 #include "platform/fs_util.h"
 #include "platform/device_identity.h"
+#include "platform/fractal_backdrop.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
@@ -196,11 +197,14 @@ QPair<int, QByteArray> postJsonSync(QNetworkAccessManager &nam, const QString &u
 
 } // namespace
 
-class OmarchyTVTests : public QObject {
+class AimvcTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Basic"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Basic");
+        qmlRegisterType<FractalBackdrop>("OmarchyUI", 1, 0, "FractalBackdrop");
+    }
 
     void originResolutionAndSessionParsing() {
         QCOMPARE(Backend::resolveOrigin(""), QString("https://www.musicvideochannel.ai"));
@@ -440,15 +444,15 @@ private slots:
 
         ch.items = {a, b};
 
-        // 1. Serverless omarchytv:// share URI round-trip + domain inspection.
+        // 1. Serverless aimvc:// share URI round-trip + domain inspection (legacy omarchytv:// also supported).
         const QString uri = PlaylistCodec::encodeShareUri(ch);
-        QVERIFY(uri.startsWith(QStringLiteral("omarchytv://playlist?v=1&d=")));
+        QVERIFY(uri.startsWith(QStringLiteral("aimvc://playlist?v=1&d=")));
         const PlaylistDecodeResult uriDec = PlaylistCodec::decodeShareUri(uri);
         QVERIFY2(uriDec.ok, qPrintable(uriDec.error));
-        // Both aimvc:// and omarchytv:// share URI schemes decode identically.
-        QString aimvcUri = uri;
-        aimvcUri.replace(QStringLiteral("omarchytv://"), QStringLiteral("aimvc://"));
-        QVERIFY(PlaylistCodec::decodeShareUri(aimvcUri).ok);
+        // Both aimvc:// and legacy omarchytv:// share URI schemes decode identically.
+        QString legacyUri = uri;
+        legacyUri.replace(QStringLiteral("aimvc://"), QStringLiteral("omarchytv://"));
+        QVERIFY(PlaylistCodec::decodeShareUri(legacyUri).ok);
         QCOMPARE(uriDec.channel.title, ch.title);
         QCOMPARE(uriDec.channel.folder, ch.folder);
         QCOMPARE(uriDec.channel.playMode, QString("shuffle"));
@@ -549,31 +553,31 @@ private slots:
 
     void bezzConsentAcpSecurityAndMcpLoopback() {
         // ACP permission gate strictly inspects structured tool names — even adversarial
-        // shell/file calls whose arguments mention `omarchytv` or `bezz_` MUST be rejected!
+        // shell/file calls whose arguments mention `aimvc` or `bezz_` MUST be rejected!
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "bezz_search_sources"}}));
-        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__omarchytv__bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__aimvc__bezz_get_state"}}));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
-            {"arguments", QJsonObject{{"ServerName", "omarchytv"}, {"ToolName", "bezz_get_state"}}},
+            {"arguments", QJsonObject{{"ServerName", "aimvc"}, {"ToolName", "bezz_get_state"}}},
         }));
         // Real `agy acp` wire shape uses `"args"` instead of `"arguments"`.
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
-            {"args", QJsonObject{{"ServerName", "omarchytv"}, {"ToolName", "bezz_search_sources"}}},
+            {"args", QJsonObject{{"ServerName", "aimvc"}, {"ToolName", "bezz_search_sources"}}},
         }));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "read_file"},
-            {"args", QJsonObject{{"Path", "/home/alice/.gemini/antigravity-cli/mcp/omarchytv/bezz_get_state.json"}}},
+            {"args", QJsonObject{{"Path", "/home/alice/.gemini/antigravity-cli/mcp/aimvc/bezz_get_state.json"}}},
         }));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
             {"args", QJsonObject{{"ServerName", "other-server"}, {"ToolName", "bezz_get_state"}}},
         }));
-        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/bezz_get_state.json"}}));
-        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/../../etc/passwd"}}));
-        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "echo omarchytv bezz_ && rm -rf /"}}));
-        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "bash"}, {"command", "omarchytv"}}));
-        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "write_file"}, {"path", "/tmp/omarchytv-evil"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/aimvc/bezz_get_state.json"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/aimvc/../../etc/passwd"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "echo aimvc bezz_ && rm -rf /"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "bash"}, {"command", "aimvc"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "write_file"}, {"path", "/tmp/aimvc-evil"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
             {"arguments", QJsonObject{{"ServerName", "other-server"}, {"ToolName", "bezz_get_state"}}},
@@ -699,7 +703,7 @@ private slots:
         QCOMPARE(initResp.first, 200);
         const QJsonObject initJson = QJsonDocument::fromJson(initResp.second).object();
         QCOMPARE(initJson.value("result").toObject().value("serverInfo").toObject().value("name").toString(),
-                 QString("omarchytv"));
+                 QString("aimvc"));
 
         const auto listResp = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})", token);
         QCOMPARE(listResp.first, 200);
@@ -1085,6 +1089,20 @@ private slots:
         QCOMPARE(st.value("activeStreamHost").toString(), QString("example.com"));
         QVERIFY(st.contains("errorText"));
         QVERIFY(st.contains("videoResolution"));
+
+        // 5. FractalBackdrop renders aspect-correct non-uniform Mandelbrot swirl across landscape & portrait.
+        FractalBackdrop fb;
+        const QImage land = fb.renderPreviewImage(160, 90, 0.25);
+        QCOMPARE(land.size(), QSize(160, 90));
+        QVERIFY(land.pixel(0, 0) != land.pixel(80, 45));
+        const QImage port = fb.renderPreviewImage(90, 160, 0.5);
+        QCOMPARE(port.size(), QSize(90, 160));
+        QVERIFY(port.pixel(0, 0) != port.pixel(45, 80));
+
+        // 6. Full-bleed Fill defaults true for non-standard/vertical tiles and toggles cleanly.
+        QVERIFY(be.fillScreen());
+        be.setFillScreen(false);
+        QVERIFY(!be.fillScreen());
     }
 
     void themeFallsBack() {
@@ -1448,10 +1466,20 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!castSheet->property("visible").toBool());
 
+        // Tall vertical split / mobile portrait check (460x900) + Fill/Fit toggle (Z).
+        window->resize(460, 900);
+        QTRY_COMPARE(window->width(), 460);
+        QTRY_COMPARE(window->height(), 900);
+        QVERIFY(backend.fillScreen());
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(!backend.fillScreen());
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(backend.fillScreen());
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
 };
 
-QTEST_MAIN(OmarchyTVTests)
-#include "omarchytv_tests.moc"
+QTEST_MAIN(AimvcTests)
+#include "aimvc_tests.moc"

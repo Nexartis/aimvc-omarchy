@@ -52,7 +52,7 @@ QString PlaylistCodec::slugifyFilename(const QString &title) {
     while (slug.endsWith(QLatin1Char('-')))
         slug.chop(1);
     if (slug.isEmpty())
-        slug = QStringLiteral("omarchytv-playlist");
+        slug = QStringLiteral("aimvc-playlist");
     return slug.left(48);
 }
 
@@ -134,7 +134,7 @@ QString PlaylistCodec::encodeShareUri(const SmartChannel &channel) {
     const QByteArray compact = QJsonDocument(root).toJson(QJsonDocument::Compact);
     const QByteArray compressed = qCompress(compact, 9);
     const QByteArray b64 = compressed.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
-    return QStringLiteral("omarchytv://playlist?v=1&d=") + QString::fromLatin1(b64);
+    return QStringLiteral("aimvc://playlist?v=1&d=") + QString::fromLatin1(b64);
 }
 
 PlaylistDecodeResult PlaylistCodec::decodeShareUri(const QString &uri) {
@@ -246,7 +246,7 @@ PlaylistDecodeResult PlaylistCodec::decodeShareUri(const QString &uri) {
 QByteArray PlaylistCodec::toBundleJson(const SmartChannel &channel) {
     QJsonObject root = channel.toJson();
     root.insert(QStringLiteral("version"), 1);
-    root.insert(QStringLiteral("format"), QStringLiteral("omarchytv-playlist"));
+    root.insert(QStringLiteral("format"), QStringLiteral("aimvc-playlist"));
     root.insert(QStringLiteral("exportedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }

@@ -8,10 +8,10 @@
 
 ```mermaid
 flowchart TD
-    App["aimvc executable (src/main.cpp + src/views/)"] --> Core["omarchytv_core (Channels, Connectors, Playlist Studio, BezzController)"]
+    App["aimvc executable (src/main.cpp + src/views/)"] --> Core["aimvc_core (Channels, Connectors, Cast, Playlist Studio, BezzController)"]
     App --> UI["OmarchyUI QML Design Kit (src/OmarchyUI/)"]
     Core --> Agent["omarchy_agent_os (ACP, Headless CLI, Async Loopback MCP, Consent, Host Probe)"]
-    Core --> Platform["omarchy_platform (Theme, Translator, DeviceIdentity, MPRIS2, IdleInhibit, SingleInstance, fs_util)"]
+    Core --> Platform["omarchy_platform (Theme, FractalBackdrop, Translator, DeviceIdentity, MPRIS2, IdleInhibit, SingleInstance, fs_util)"]
     Agent --> Platform
 ```
 
@@ -20,7 +20,7 @@ flowchart TD
 | **Layer 1: Platform** | `src/platform/` (`omarchy_platform`) | **Yes** | Live `colors.toml` + Hyprland `decoration:rounding` tonal ladder + optional brand palette (`Theme`), live Omarchy language + CLDR plurals (`Translator`), `0600` Ed25519 machine identity (`DeviceIdentity`), MPRIS2 D-Bus (`MprisService`), ScreenSaver idle inhibit (`IdleInhibitor`), single-instance IPC (`SingleInstance`), `0600` atomic file IO & constant-time compare (`fs_util`), `AppIdentity`. |
 | **Layer 2: Agent OS** | `src/agent/` (`omarchy_agent_os`) | **Yes** | Omarchy host discovery + live `~/.config/omarchy/defaults/agent` watcher (`OmarchyHostProbe` / `OmarchyAgentWatcher`), `0600` scoped permission grants (`ConsentStore`), multi-harness zero-key transports (`AcpClient` for `agy`/`opencode` with live model switching + `HeadlessCliClient` for `claude`/`codex`/`pi`), and async loopback HTTP MCP server with anti-DNS-rebinding + single-binary `--mcp-bridge` (`McpLoopbackServer`). |
 | **Layer 3: Design System** | `src/OmarchyUI/` (`import OmarchyUI`) | **Yes** | Pure `QtQuick.Controls.Basic` + `QtQuick.Effects.MultiEffect` primitives (`Tokens`, `GlassPanel`, `EdgeScrim`, `Icon`, `ActionButton`, `IconButton`, `PillBadge`, `SearchField`, `ToggleRow`, `ModalSheet`, `ToastOverlay`) + 43 ISC Lucide-style SVGs. Zero KDE/KF6 or Material chrome. |
-| **Layer 4: Domain & Views** | `src/`, `src/connectors/`, `src/views/` (`omarchytv_core`) | App-specific | `ChannelModel` / `ChannelFilterModel`, `PlaylistItemsModel`, `PlaylistCodec`, `Backend` (Sentinel Ed25519 enrollment, partner door + proactive refresh, live MVC schedule, smart channels, Undo stack), `ConnectorManager` (YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, Local), `BezzController`, and Cinema UI views. |
+| **Layer 4: Domain & Views** | `src/`, `src/connectors/`, `src/cast/`, `src/views/` (`aimvc_core`) | App-specific | `ChannelModel` / `ChannelFilterModel`, `PlaylistItemsModel`, `PlaylistCodec`, `Backend` (Sentinel Ed25519 enrollment, partner door + proactive refresh, live MVC schedule, smart channels, Undo stack), `ConnectorManager` (YouTube, PeerTube, Internet Archive, NASA 4K, CCC, iptv-org, Local), `CastManager` / `CastRelayServer` / `QrMatrix`, `BezzController`, and TV-first floating Cinema UI views. |
 
 ---
 

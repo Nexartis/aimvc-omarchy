@@ -436,7 +436,7 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
                 label = QStringLiteral("Running ") + toolName + QStringLiteral("...");
         }
         if (label.isEmpty() && name == QStringLiteral("read_file"))
-            label = QStringLiteral("Inspecting OmarchyTV tool schema...");
+            label = QStringLiteral("Inspecting AIMVC tool schema...");
         if (label.isEmpty())
             label = !name.isEmpty() ? name : QStringLiteral("Running tool...");
         emit toolCallStarted(label);

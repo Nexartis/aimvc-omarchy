@@ -2,7 +2,6 @@
   <qresource prefix="/">
     <file>Main.qml</file>
     <file alias="aimvc.svg">../share/aimvc.svg</file>
-    <file alias="omarchytv.svg">../share/omarchytv.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/da.json</file>
     <file>OmarchyUI/qmldir</file>

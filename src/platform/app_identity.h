@@ -9,11 +9,11 @@ struct AppIdentity {
     QString appId = QStringLiteral("aimvc");
     QString displayName = QStringLiteral("AI Music Video Channel");
     QString version = QStringLiteral("0.4.0");
-    QString configFolder = QStringLiteral("omarchytv-desktop");
-    QString mcpServerName = QStringLiteral("omarchytv");
+    QString configFolder = QStringLiteral("aimvc");
+    QString mcpServerName = QStringLiteral("aimvc");
     QString toolPrefix = QStringLiteral("bezz_");
-    QString ipcServerName = QStringLiteral("omarchytv-desktop-ipc");
-    QString envTokenVar = QStringLiteral("OMARCHYTV_AGENT_OS_TOKEN");
-    QString envLiveUrlVar = QStringLiteral("OMARCHYTV_LIVE_URL");
-    QString envMockVar = QStringLiteral("OMARCHYTV_MOCK_OMARCHY");
+    QString ipcServerName = QStringLiteral("aimvc-ipc");
+    QString envTokenVar = QStringLiteral("AIMVC_AGENT_OS_TOKEN");
+    QString envLiveUrlVar = QStringLiteral("AIMVC_LIVE_URL");
+    QString envMockVar = QStringLiteral("AIMVC_MOCK_OMARCHY");
 };

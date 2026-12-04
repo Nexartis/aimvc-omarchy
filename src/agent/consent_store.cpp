@@ -46,7 +46,7 @@ AgentConsentRecord ConsentStore::read() const {
     rec.scopeExternalMcpRegister = scopes.value(QStringLiteral("external_mcp_register")).toBool(false);
     rec.scopeLiveTelemetrySpotlight = scopes.value(QStringLiteral("live_telemetry_spotlight")).toBool(false);
     rec.scopeSafeLocalWrites = scopes.value(QStringLiteral("safe_local_writes")).toBool(false);
-    rec.mcpServerName = obj.value(QStringLiteral("mcpServerName")).toString(QStringLiteral("omarchytv"));
+    rec.mcpServerName = obj.value(QStringLiteral("mcpServerName")).toString(QStringLiteral("aimvc"));
     rec.mcpRegistered = obj.value(QStringLiteral("mcpRegistered")).toBool(false);
     rec.updatedAt = obj.value(QStringLiteral("updatedAt")).toString();
     return rec;

@@ -526,10 +526,43 @@ Item {
                 visible: !root.miniMode && !root.veryCompact
                 iconName: "refresh"
                 iconSize: 15
-                buttonSize: 34
+                buttonSize: 36
                 circular: true
                 tooltip: qsTr("Reload stream (R)")
                 onClicked: backend.reloadCurrent()
+            }
+
+            // Full-bleed Fill / Original Fit aspect toggle (ideal for vertical splits & non-16:9 tiles)
+            Rectangle {
+                id: fillPill
+                visible: !root.miniMode && !root.veryCompact
+                implicitWidth: fillLbl.implicitWidth + 14
+                implicitHeight: 28
+                radius: 14
+                color: backend.fillScreen ? theme.accentSoft : (fillHover.hovered ? theme.surface2 : "transparent")
+                border.width: 1
+                border.color: backend.fillScreen ? theme.accent : theme.hairline
+
+                Text {
+                    id: fillLbl
+                    anchors.centerIn: parent
+                    text: backend.fillScreen ? qsTr("FILL") : qsTr("FIT")
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    color: backend.fillScreen ? theme.accent : theme.foreground
+                }
+
+                HoverHandler {
+                    id: fillHover
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler {
+                    onTapped: backend.fillScreen = !backend.fillScreen
+                }
+                Basic.ToolTip.visible: fillHover.hovered
+                Basic.ToolTip.delay: 500
+                Basic.ToolTip.text: qsTr("Toggle full-bleed fill / aspect fit (Z)")
             }
 
             // VoD playback speed pill (cycles 1× -> 1.25× -> 1.5× -> 2× -> 0.75×)

@@ -14,7 +14,7 @@ Basic.ApplicationWindow {
     visible: true
     title: backend.currentTitle.length > 0
            ? (backend.currentTitle + " — AI Music Video Channel")
-           : "AI Music Video Channel — OmarchyTV"
+           : "AI Music Video Channel"
     color: theme.canvas
     flags: miniMode ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint) : Qt.Window
 
@@ -165,6 +165,8 @@ Basic.ApplicationWindow {
             toggleMiniMode()
         } else if (actionId === "fullscreen") {
             toggleFullscreen()
+        } else if (actionId === "fillScreen") {
+            backend.fillScreen = !backend.fillScreen
         } else if (actionId === "reload") {
             backend.reloadCurrent()
         } else if (actionId === "addM3u") {
@@ -251,6 +253,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "I"; enabled: !win.typing; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
     Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
+    Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
     Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.pokeHud() } }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addSheet.open() }
@@ -326,6 +329,7 @@ Basic.ApplicationWindow {
         onWatchFirstRequested: win.watchFirst()
         onOpenGuideRequested: { win.drawerOpen = true; win.pokeHud() }
         onOpenBezzRequested: { win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
+        onOpenCastRequested: castSheet.open()
         onOpenCommandPaletteRequested: commandPalette.open()
         onOpenSettingsRequested: settingsSheet.open()
         onTuneIndexRequested: function(idx) {
@@ -550,26 +554,34 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 3. Minimal top-right action strip on idle landing hero.
+    // 3. Minimal touch & mouse friendly top-right floating glass action pill on landing canvas.
     GlassPanel {
         visible: !backend.playbackRequested && !win.miniMode && !win.drawerOpen && !win.bezzOpen
         anchors.top: parent.top
         anchors.right: win.rightToLeft ? undefined : parent.right
         anchors.left: win.rightToLeft ? parent.left : undefined
-        anchors.margins: 18
-        implicitWidth: idleActions.implicitWidth + 12
-        implicitHeight: 42
-        cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 21) : 10
+        anchors.margins: 16
+        implicitWidth: idleActions.implicitWidth + 14
+        implicitHeight: 46
+        cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 23) : 23
 
         RowLayout {
             id: idleActions
             anchors.centerIn: parent
-            spacing: 2
+            spacing: 4
 
             IconButton {
+                iconName: "search"
+                iconSize: 16
+                buttonSize: 38
+                circular: true
+                tooltip: qsTr("Search channels & commands (Ctrl+K)")
+                onClicked: commandPalette.open()
+            }
+            IconButton {
                 iconName: "bot"
-                iconSize: 15
-                buttonSize: 32
+                iconSize: 16
+                buttonSize: 38
                 circular: true
                 active: win.bezzOpen
                 tooltip: qsTr("Ask Bezz curator (J)")
@@ -577,45 +589,20 @@ Basic.ApplicationWindow {
             }
             IconButton {
                 iconName: "cast"
-                iconSize: 15
-                buttonSize: 32
+                iconSize: 16
+                buttonSize: 38
                 circular: true
                 active: castManager.casting
                 tooltip: qsTr("Cast to TV or screen (C)")
                 onClicked: castSheet.open()
             }
             IconButton {
-                iconName: "sparkles"
-                iconSize: 15
-                buttonSize: 32
-                circular: true
-                active: backend.ambientMode
-                tooltip: qsTr("Ambient glow (B)")
-                onClicked: backend.ambientMode = !backend.ambientMode
-            }
-            IconButton {
-                iconName: "plus"
-                iconSize: 15
-                buttonSize: 32
-                circular: true
-                tooltip: qsTr("Add M3U playlist (A)")
-                onClicked: addSheet.open()
-            }
-            IconButton {
                 iconName: "settings"
-                iconSize: 15
-                buttonSize: 32
+                iconSize: 16
+                buttonSize: 38
                 circular: true
                 tooltip: qsTr("Channel settings (S)")
                 onClicked: settingsSheet.open()
-            }
-            IconButton {
-                iconName: "keyboard"
-                iconSize: 15
-                buttonSize: 32
-                circular: true
-                tooltip: qsTr("Keyboard shortcuts (?)")
-                onClicked: helpSheet.open()
             }
         }
     }
@@ -789,7 +776,7 @@ Basic.ApplicationWindow {
 
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Supports .omarchytv.json, .m3u8, .m3u, and local video files")
+                    text: qsTr("Supports .aimvc.json, .m3u8, .m3u, and local video files")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     color: theme.mutedText
@@ -803,7 +790,7 @@ Basic.ApplicationWindow {
         id: addSheet
         objectName: "addDialog"
         title: qsTr("Add playlist or share link")
-        subtitle: qsTr("Paste an omarchytv:// share link, HTTP(S) M3U URL, or local .m3u8 / .json path")
+        subtitle: qsTr("Paste an aimvc:// share link, HTTP(S) M3U URL, or local .m3u8 / .json path")
         iconName: "plus"
         sheetWidth: 500
         rightToLeft: win.rightToLeft
@@ -828,7 +815,7 @@ Basic.ApplicationWindow {
             id: m3uInput
             Layout.fillWidth: true
             iconName: "radio"
-            placeholderText: qsTr("omarchytv://playlist?... or https://example.com/channels.m3u8")
+            placeholderText: qsTr("aimvc://playlist?... or https://example.com/channels.m3u8")
             onAccepted: addSheet.submitAddOrImport()
         }
 
@@ -934,7 +921,7 @@ Basic.ApplicationWindow {
             objectName: "mvcToggle"
             Layout.fillWidth: true
             title: qsTr("Enable The AI Music Video Channel")
-            description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
+            description: qsTr("24/7 live HLS channel via Sentinel-verified partner stream")
             checked: backend.musicVideoChannelEnabled
             onToggled: function(val) { backend.musicVideoChannelEnabled = val }
         }
@@ -1197,6 +1184,7 @@ Basic.ApplicationWindow {
                     { key: "Shift+N", desc: qsTr("Next smart track") },
                     { key: "/", desc: qsTr("Filter channels") },
                     { key: "F", desc: qsTr("Toggle fullscreen") },
+                    { key: "Z", desc: qsTr("Full-bleed fill / aspect fit") },
                     { key: "P", desc: qsTr("Toggle mini player") },
                     { key: "B", desc: qsTr("Toggle ambient glow") },
                     { key: "I", desc: qsTr("Toggle stream telemetry") },

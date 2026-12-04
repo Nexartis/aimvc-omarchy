@@ -47,4 +47,4 @@ cmake --install build --prefix ~/.local
 - [ ] `qmllint` reports 0 warnings
 - [ ] Visual changes verified with `omarchy agent look app` (quarter-tile + desktop + `catppuccin-latte` light + RTL)
 - [ ] New strings added to `src/i18n/en.json` and `src/i18n/da.json`
-- [ ] Security-sensitive changes include unit tests in `tests/omarchytv_tests.cpp`
+- [ ] Security-sensitive changes include unit tests in `tests/aimvc_tests.cpp`

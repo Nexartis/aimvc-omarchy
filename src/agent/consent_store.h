@@ -15,7 +15,7 @@ struct AgentConsentRecord {
     bool scopeExternalMcpRegister = false;
     bool scopeLiveTelemetrySpotlight = false;
     bool scopeSafeLocalWrites = false;
-    QString mcpServerName = QStringLiteral("omarchytv");
+    QString mcpServerName = QStringLiteral("aimvc");
     bool mcpRegistered = false;
     QString updatedAt;
 

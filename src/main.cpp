@@ -1,4 +1,4 @@
-// aimvc — The AI Music Video Channel (OmarchyTV Edition)
+// aimvc — AI Music Video Channel
 // 24/7 AI Music Video Channel broadcast + Bezz personal VoD & open-stream archive.
 
 #include <QCommandLineParser>
@@ -21,6 +21,7 @@
 #include "backend.h"
 #include "cast/cast_manager.h"
 #include "platform/app_identity.h"
+#include "platform/fractal_backdrop.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
@@ -68,7 +69,7 @@ Theme::Palette aimvcObsidianPalette() {
 } // namespace
 
 int main(int argc, char *argv[]) {
-    // Headless single-binary MCP stdio bridge (`agy mcp add omarchytv aimvc --mcp-bridge`).
+    // Headless single-binary MCP stdio bridge (`agy mcp add aimvc aimvc --mcp-bridge`).
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--mcp-bridge") == 0) {
             QCoreApplication bridgeApp(argc, argv);
@@ -100,7 +101,7 @@ int main(int argc, char *argv[]) {
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("AI Music Video Channel (OmarchyTV) — 24/7 live AI music videos & Bezz personal VoD archive"));
+        QStringLiteral("AI Music Video Channel (aimvc) — 24/7 live AI music videos & Bezz personal VoD archive"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption channelOpt({QStringLiteral("c"), QStringLiteral("channel")},
@@ -112,11 +113,12 @@ int main(int argc, char *argv[]) {
     parser.addOption(bridgeOpt);
     parser.addPositionalArgument(
         QStringLiteral("uri"),
-        QStringLiteral("Optional aimvc:// or omarchytv:// playlist link or local .m3u8 / .omarchytv.json file."));
+        QStringLiteral("Optional aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
     parser.process(app);
 
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
-    const bool allowMulti = lookMode || !qEnvironmentVariable("OMARCHYTV_ALLOW_MULTI").isEmpty();
+    const bool allowMulti = lookMode || !qEnvironmentVariable("AIMVC_ALLOW_MULTI").isEmpty()
+                            || !qEnvironmentVariable("OMARCHYTV_ALLOW_MULTI").isEmpty();
     const QString initialChannel = parser.value(channelOpt).trimmed();
     const QStringList posArgs = parser.positionalArguments();
     const QString initialImport = posArgs.isEmpty() ? QString() : posArgs.first().trimmed();
@@ -134,6 +136,7 @@ int main(int argc, char *argv[]) {
     }
 
     QQuickStyle::setStyle("Basic");
+    qmlRegisterType<FractalBackdrop>("OmarchyUI", 1, 0, "FractalBackdrop");
 
     Translator translator;
     app.installTranslator(&translator);

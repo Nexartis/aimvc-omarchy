@@ -5,7 +5,7 @@
 
 SingleInstance::SingleInstance(const QString &serverName, QObject *parent)
     : QObject(parent),
-      m_serverName(serverName.isEmpty() ? QStringLiteral("omarchytv-desktop-ipc") : serverName) {}
+      m_serverName(serverName.isEmpty() ? QStringLiteral("aimvc-ipc") : serverName) {}
 
 SingleInstance::~SingleInstance() {
     m_server.close();
