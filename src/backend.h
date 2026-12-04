@@ -270,6 +270,7 @@ public:
     Q_INVOKABLE void previousChannel();
     Q_INVOKABLE void reloadCurrent();
     Q_INVOKABLE void stopPlayback();
+    Q_INVOKABLE void returnHome();
     Q_INVOKABLE void reportPlaybackError(const QString &detail);
     Q_INVOKABLE void updateMediaTelemetry(const QString &resolution, const QString &videoCodec,
                                           const QString &audioCodec, double bufferProgress);

@@ -1397,8 +1397,10 @@ void Backend::tuneSmartChannelIndex(int targetIndex) {
             continue;
         if (sc.items.isEmpty()) {
             m_loading = false;
+            m_activeStreamUrl = QUrl();
             m_errorText = tr("Playlist has no playable items yet — double-click to edit or expand with Bezz");
             emit statusChanged();
+            emit streamChanged();
             return;
         }
         sc.cursor = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
@@ -1605,6 +1607,26 @@ void Backend::stopPlayback() {
     m_activeStreamUrl = QUrl();
     m_statusText.clear();
     m_errorText.clear();
+    emit playbackStateChanged();
+    emit timelineChanged();
+    emit statusChanged();
+    emit streamChanged();
+}
+
+void Backend::returnHome() {
+    ++m_requestGen;
+    m_sessionRefreshTimer.stop();
+    m_playbackRequested = false;
+    m_loading = false;
+    m_playing = false;
+    m_mediaPositionMs = 0;
+    m_mediaDurationMs = 0;
+    m_mediaSeekable = false;
+    m_activeStreamUrl = QUrl();
+    m_statusText.clear();
+    m_errorText.clear();
+    m_smartRetryCount = 0;
+    m_smartConsecutiveSkips = 0;
     emit playbackStateChanged();
     emit timelineChanged();
     emit statusChanged();

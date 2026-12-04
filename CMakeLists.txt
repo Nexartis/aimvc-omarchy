@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(aimvc VERSION 0.4.0 LANGUAGES CXX)
+project(aimvc-omarchy VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -104,6 +104,7 @@ set_tests_properties(aimvc_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscree
 
 include(GNUInstallDirs)
 install(TARGETS aimvc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink aimvc \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/aimvc-omarchy\")")
 install(FILES share/aimvc.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/aimvc.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)

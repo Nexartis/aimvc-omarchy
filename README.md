@@ -1,4 +1,4 @@
-# AI Music Video Channel (`aimvc`)
+# AI Music Video Channel (`aimvc-omarchy`)
 
 ![AI Music Video Channel](docs/screenshot.png)
 

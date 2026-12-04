@@ -21,7 +21,7 @@
     </ul>
   </description>
   <url type="homepage">https://www.musicvideochannel.ai</url>
-  <url type="vcs-browser">https://github.com/Nexartis/aimvc</url>
+  <url type="vcs-browser">https://github.com/Nexartis/aimvc-omarchy</url>
   <provides>
     <binary>aimvc</binary>
   </provides>

@@ -16,10 +16,13 @@ Item {
     property bool statsOpen: false
     property bool miniMode: false
     property bool fullscreen: false
+    property bool zenMode: false
     property bool rightToLeft: false
     property int subtitleCount: 0
     property int activeSubtitleIndex: -1
 
+    signal returnHomeRequested()
+    signal toggleZenModeRequested()
     signal toggleGuideRequested()
     signal toggleBezzRequested()
     signal togglePlayPauseRequested()
@@ -89,20 +92,37 @@ Item {
         LayoutMirroring.enabled: root.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        // Active channel floating glass pill
+        // Active channel floating glass pill with Home button (Apple TV+ / Netflix ergonomics)
         GlassPanel {
             visible: backend.playbackRequested && backend.currentTitle.length > 0
             backdropSource: root.backdropSource
-            implicitWidth: Math.min(channelPillRow.implicitWidth + 28, root.width * (root.veryCompact ? 0.58 : 0.54))
-            implicitHeight: root.miniMode ? 34 : 44
-            cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 22) : 10
+            implicitWidth: Math.min(channelPillRow.implicitWidth + 24, root.width * (root.veryCompact ? 0.62 : 0.56))
+            implicitHeight: root.miniMode ? 36 : 44
+            cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 22) : 22
 
             RowLayout {
                 id: channelPillRow
                 anchors.fill: parent
-                anchors.leftMargin: Tokens.spaceMd
+                anchors.leftMargin: 6
                 anchors.rightMargin: Tokens.spaceSm
                 spacing: Tokens.spaceSm
+
+                IconButton {
+                    objectName: "hudHomeButton"
+                    iconName: "home"
+                    iconSize: root.miniMode ? 14 : 15
+                    buttonSize: root.miniMode ? 28 : 34
+                    circular: true
+                    tooltip: qsTr("Back to Home (H)")
+                    onClicked: root.returnHomeRequested()
+                }
+
+                Rectangle {
+                    visible: !root.miniMode
+                    implicitWidth: 1
+                    implicitHeight: 18
+                    color: theme.hairline
+                }
 
                 PillBadge {
                     text: backend.currentLive ? "LIVE" : backend.currentBadge
@@ -189,23 +209,11 @@ Item {
                 IconButton {
                     iconName: "bot"
                     iconSize: 15
-                    buttonSize: 32
+                    buttonSize: 34
                     circular: true
                     active: root.bezzOpen
                     tooltip: qsTr("Ask Bezz curator (J)")
                     onClicked: root.toggleBezzRequested()
-                }
-
-                IconButton {
-                    iconName: "cast"
-                    iconSize: 15
-                    buttonSize: 32
-                    circular: true
-                    active: castManager.casting
-                    tooltip: castManager.casting
-                             ? qsTr("Casting to %1 (C)").arg(castManager.activeDeviceName)
-                             : qsTr("Cast to TV or screen (C)")
-                    onClicked: root.openCastRequested()
                 }
 
                 IconButton {
@@ -633,9 +641,34 @@ Item {
 
             IconButton {
                 visible: !root.miniMode
+                iconName: "cast"
+                iconSize: 15
+                buttonSize: 36
+                circular: true
+                active: castManager.casting
+                tooltip: castManager.casting
+                         ? qsTr("Casting to %1 (C)").arg(castManager.activeDeviceName)
+                         : qsTr("Cast to TV or screen (C)")
+                onClicked: root.openCastRequested()
+            }
+
+            IconButton {
+                objectName: "hudZenButton"
+                visible: !root.miniMode
+                iconName: "eye-off"
+                iconSize: 15
+                buttonSize: 36
+                circular: true
+                active: root.zenMode
+                tooltip: qsTr("Minimize UI / Zen mode (X)")
+                onClicked: root.toggleZenModeRequested()
+            }
+
+            IconButton {
+                visible: !root.miniMode && !root.veryCompact
                 iconName: "pip"
                 iconSize: 15
-                buttonSize: 34
+                buttonSize: 36
                 circular: true
                 active: root.miniMode
                 tooltip: qsTr("Mini player (P)")
@@ -646,7 +679,7 @@ Item {
                 visible: !root.miniMode
                 iconName: root.fullscreen ? "minimize" : "fullscreen"
                 iconSize: 15
-                buttonSize: 34
+                buttonSize: 36
                 circular: true
                 active: root.fullscreen
                 tooltip: qsTr("Toggle fullscreen (F)")

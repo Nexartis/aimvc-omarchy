@@ -1103,6 +1103,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             m_backend->reloadCurrent();
         else if (act == QStringLiteral("stop"))
             m_backend->stopPlayback();
+        else if (act == QStringLiteral("home"))
+            m_backend->returnHome();
         else if (act == QStringLiteral("mute"))
             m_backend->setMuted(true);
         else if (act == QStringLiteral("unmute"))

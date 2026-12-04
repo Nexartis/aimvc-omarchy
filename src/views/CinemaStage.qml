@@ -295,7 +295,9 @@ Item {
     Flickable {
         id: heroOverlay
         anchors.fill: parent
-        visible: !backend.playbackRequested && !root.miniMode
+        opacity: (!backend.playbackRequested && !root.miniMode) ? 1.0 : 0.0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutCubic } }
         readonly property bool portraitLike: height > width * 1.08 || width < 560
         readonly property bool tightTile: height < 460
         readonly property int safeMargin: width < 520 ? 18 : 28

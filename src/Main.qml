@@ -32,6 +32,7 @@ Basic.ApplicationWindow {
     property bool bezzOpen: false
     property bool statsOpen: false
     property bool miniMode: false
+    property bool zenMode: false
     property bool hudActive: true
     property bool zapOsdVisible: false
     property bool volOsdVisible: false
@@ -64,9 +65,36 @@ Basic.ApplicationWindow {
             return false
         if (!backend.playbackRequested)
             return false
+        if (zenMode)
+            return false
         if (drawerOpen || bezzOpen || !backend.autoHideHud)
             return true
         return hudActive
+    }
+
+    function returnHome() {
+        zenMode = false
+        drawerOpen = false
+        bezzOpen = false
+        statsOpen = false
+        if (miniMode)
+            toggleMiniMode()
+        backend.returnHome()
+    }
+
+    function toggleZenMode() {
+        if (!backend.playbackRequested)
+            return
+        zenMode = !zenMode
+        if (zenMode) {
+            drawerOpen = false
+            bezzOpen = false
+            statsOpen = false
+            hudActive = true
+            hudHideTimer.restart()
+        } else {
+            pokeHud()
+        }
     }
 
     function pokeHud() {
@@ -167,6 +195,10 @@ Basic.ApplicationWindow {
             toggleFullscreen()
         } else if (actionId === "fillScreen") {
             backend.fillScreen = !backend.fillScreen
+        } else if (actionId === "home") {
+            returnHome()
+        } else if (actionId === "zenMode") {
+            toggleZenMode()
         } else if (actionId === "reload") {
             backend.reloadCurrent()
         } else if (actionId === "addM3u") {
@@ -253,6 +285,8 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "I"; enabled: !win.typing; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
     Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
+    Shortcut { sequence: "H"; enabled: !win.typing && backend.playbackRequested; onActivated: win.returnHome() }
+    Shortcut { sequence: "X"; enabled: !win.typing && backend.playbackRequested; onActivated: win.toggleZenMode() }
     Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
     Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.pokeHud() } }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
@@ -312,6 +346,8 @@ Basic.ApplicationWindow {
                 win.bezzOpen = false
             else if (win.drawerOpen)
                 win.drawerOpen = false
+            else if (win.zenMode)
+                win.toggleZenMode()
             else if (win.miniMode)
                 win.toggleMiniMode()
             else if (win.visibility === Window.FullScreen)
@@ -350,7 +386,9 @@ Basic.ApplicationWindow {
             seekOsdTimer.restart()
         }
         onStageClicked: {
-            if (win.drawerOpen)
+            if (win.zenMode)
+                win.pokeHud()
+            else if (win.drawerOpen)
                 win.drawerOpen = false
             else
                 win.hudActive = !win.hudActive
@@ -372,9 +410,12 @@ Basic.ApplicationWindow {
         statsOpen: win.statsOpen
         miniMode: win.miniMode
         fullscreen: win.visibility === Window.FullScreen
+        zenMode: win.zenMode
         rightToLeft: win.rightToLeft
         subtitleCount: stage.subtitleCount
         activeSubtitleIndex: stage.activeSubtitleIndex
+        onReturnHomeRequested: win.returnHome()
+        onToggleZenModeRequested: win.toggleZenMode()
         onToggleGuideRequested: { win.drawerOpen = !win.drawerOpen; win.pokeHud() }
         onToggleBezzRequested: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() }
         onTogglePlayPauseRequested: win.togglePlayPause()
@@ -551,6 +592,63 @@ Basic.ApplicationWindow {
             font.pixelSize: 14
             font.weight: Font.Bold
             color: theme.foreground
+        }
+    }
+
+    // 2e. Ultra-minimal corner restore pill when Zen / Minimize-All-UI mode is active.
+    GlassPanel {
+        id: zenRestorePill
+        objectName: "zenRestorePill"
+        backdropSource: stage
+        anchors.bottom: parent.bottom
+        anchors.right: win.rightToLeft ? undefined : parent.right
+        anchors.left: win.rightToLeft ? parent.left : undefined
+        anchors.margins: 16
+        implicitWidth: zenRow.implicitWidth + 14
+        implicitHeight: 38
+        cornerRadius: 19
+        opacity: (win.zenMode && backend.playbackRequested && !win.modalOpen && (win.hudActive || zenPillHover.hovered))
+                 ? (zenPillHover.hovered ? 1.0 : 0.62) : 0.0
+        visible: opacity > 0.01
+        z: 22
+        Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
+
+        HoverHandler {
+            id: zenPillHover
+        }
+
+        RowLayout {
+            id: zenRow
+            anchors.centerIn: parent
+            spacing: 2
+
+            IconButton {
+                iconName: "eye"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                tooltip: qsTr("Show player controls (X)")
+                onClicked: win.toggleZenMode()
+            }
+
+            IconButton {
+                iconName: "cast"
+                iconSize: 14
+                buttonSize: 30
+                circular: true
+                active: castManager.casting
+                tooltip: qsTr("Cast to TV or screen (C)")
+                onClicked: castSheet.open()
+            }
+
+            IconButton {
+                iconName: win.visibility === Window.FullScreen ? "minimize" : "fullscreen"
+                iconSize: 14
+                buttonSize: 30
+                circular: true
+                tooltip: qsTr("Toggle fullscreen (F)")
+                onClicked: win.toggleFullscreen()
+            }
         }
     }
 
@@ -1184,6 +1282,8 @@ Basic.ApplicationWindow {
                     { key: "Shift+N", desc: qsTr("Next smart track") },
                     { key: "/", desc: qsTr("Filter channels") },
                     { key: "F", desc: qsTr("Toggle fullscreen") },
+                    { key: "H", desc: qsTr("Back to Home") },
+                    { key: "X", desc: qsTr("Minimize UI / Zen mode") },
                     { key: "Z", desc: qsTr("Full-bleed fill / aspect fit") },
                     { key: "P", desc: qsTr("Toggle mini player") },
                     { key: "B", desc: qsTr("Toggle ambient glow") },

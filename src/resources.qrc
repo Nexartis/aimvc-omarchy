@@ -74,6 +74,9 @@
     <file alias="heart-pulse.svg">../assets/icons/heart-pulse.svg</file>
     <file alias="external-link.svg">../assets/icons/external-link.svg</file>
     <file alias="cast.svg">../assets/icons/cast.svg</file>
+    <file alias="home.svg">../assets/icons/home.svg</file>
+    <file alias="eye-off.svg">../assets/icons/eye-off.svg</file>
+    <file alias="eye.svg">../assets/icons/eye.svg</file>
   </qresource>
   <qresource prefix="/brand">
     <file alias="aimvc-moon-hero.jpg">../assets/brand/aimvc-moon-hero.jpg</file>

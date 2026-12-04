@@ -21,7 +21,7 @@
 
 namespace {
 
-constexpr const char *kUa = "AIMVC/0.4.0 (+https://github.com/Nexartis/aimvc)";
+constexpr const char *kUa = "AIMVC-Omarchy/0.4.0 (+https://github.com/Nexartis/aimvc-omarchy)";
 
 int parseRuntimeSeconds(const QString &runtimeStr) {
     const QString s = runtimeStr.trimmed();

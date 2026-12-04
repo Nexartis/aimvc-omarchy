@@ -1466,7 +1466,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!castSheet->property("visible").toBool());
 
-        // Tall vertical split / mobile portrait check (460x900) + Fill/Fit toggle (Z).
+        // Tall vertical split / mobile portrait check (460x900) + Fill/Fit (Z) + Zen Mode (X) + Return Home (H).
         window->resize(460, 900);
         QTRY_COMPARE(window->width(), 460);
         QTRY_COMPARE(window->height(), 900);
@@ -1475,6 +1475,18 @@ private slots:
         QTRY_VERIFY(!backend.fillScreen());
         QTest::keyClick(window, Qt::Key_Z);
         QTRY_VERIFY(backend.fillScreen());
+
+        // Tune a smart channel, enter Zen / Minimize-All-UI mode (X), exit with Esc, then return Home (H).
+        QVERIFY(backend.tuneChannelById(plId));
+        QTRY_VERIFY(backend.playbackRequested());
+        QVERIFY(!window->property("zenMode").toBool());
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(window->property("zenMode").toBool());
+        QVERIFY(!window->property("shouldShowHud").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("zenMode").toBool());
+        QTest::keyClick(window, Qt::Key_H);
+        QTRY_VERIFY(!backend.playbackRequested());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

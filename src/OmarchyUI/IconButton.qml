@@ -18,7 +18,7 @@ Basic.AbstractButton {
     implicitHeight: buttonSize
     hoverEnabled: true
 
-    scale: control.down ? 0.92 : 1.0
+    scale: control.down ? 0.92 : (control.hovered ? 1.05 : 1.0)
     Behavior on scale {
         NumberAnimation { duration: Tokens.durationMicro; easing.type: Easing.OutCubic }
     }

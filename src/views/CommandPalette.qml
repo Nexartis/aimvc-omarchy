@@ -75,6 +75,8 @@ Basic.Popup {
             { title: qsTr("Toggle stream telemetry"), subtitle: qsTr("Diagnostics"), icon: "activity", shortcut: "I", actionId: "stats" },
             { title: qsTr("Toggle mini player"), subtitle: qsTr("Window"), icon: "pip", shortcut: "P", actionId: "mini" },
             { title: qsTr("Toggle fullscreen"), subtitle: qsTr("Window"), icon: "fullscreen", shortcut: "F", actionId: "fullscreen" },
+            { title: qsTr("Back to Home"), subtitle: qsTr("Navigation"), icon: "home", shortcut: "H", actionId: "home" },
+            { title: qsTr("Minimize UI / Zen mode"), subtitle: qsTr("Display"), icon: "eye-off", shortcut: "X", actionId: "zenMode" },
             { title: qsTr("Toggle full-bleed fill / aspect fit"), subtitle: qsTr("Display"), icon: "tv", shortcut: "Z", actionId: "fillScreen" },
             { title: qsTr("Reload stream"), subtitle: qsTr("Playback"), icon: "refresh", shortcut: "R", actionId: "reload" },
             { title: qsTr("Add M3U playlist"), subtitle: qsTr("Channels"), icon: "plus", shortcut: "A", actionId: "addM3u" },
