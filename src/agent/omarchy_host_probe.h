@@ -49,6 +49,9 @@ public:
     static QPair<bool, QString> registerMcpServer(const QString &selfExecutablePath,
                                                   const AppIdentity &identity = {}, bool mockMode = false);
     static QPair<bool, QString> unregisterMcpServer(const AppIdentity &identity = {}, bool mockMode = false);
+    static QPair<bool, QString> unregisterStaleMcpServer(const QString &serverName, bool mockMode = false);
+    static bool parseAgyMcpListEntry(const QString &listOutput, const QString &serverName,
+                                     bool *enabledOut = nullptr, QString *commandOut = nullptr);
 };
 
 // Watches ~/.config/omarchy/defaults/agent (and local-model) live with ancestor

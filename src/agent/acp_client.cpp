@@ -44,11 +44,19 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
     if (effectiveName.isEmpty() || kDeniedTools.contains(effectiveName))
         return false;
 
-    // 1. Direct MCP tool matching this app's prefix or `mcp__<server>__*`.
+    // 1. Direct MCP tool matching this app's prefix or server-namespaced MCP prefixes
+    //    (Claude/OpenCode use `mcp__<server>__*`; Antigravity ACP inline servers use `mcp_<server>_<tool>`).
     if (!prefix.isEmpty() && effectiveName.startsWith(prefix))
         return true;
     if (!server.isEmpty() && effectiveName.startsWith(QStringLiteral("mcp__") + server + QStringLiteral("__")))
         return true;
+    if (!server.isEmpty() && !prefix.isEmpty()) {
+        if (effectiveName.startsWith(QStringLiteral("mcp_") + server + QLatin1Char('_') + prefix)
+            || effectiveName.startsWith(server + QStringLiteral("__") + prefix)
+            || effectiveName.startsWith(server + QLatin1Char('_') + prefix)) {
+            return true;
+        }
+    }
 
     const QJsonObject args = extractToolArgs(toolCall);
 
@@ -429,6 +437,10 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
         const QString name = update.value(QStringLiteral("name")).toString();
         const QJsonObject args = extractToolArgs(update);
         QString label = update.value(QStringLiteral("title")).toString();
+        if (label.contains(QStringLiteral(".system_generated/"), Qt::CaseInsensitive))
+            label = QStringLiteral("Reading search results...");
+        else if (label.contains(QStringLiteral("/mcp/"), Qt::CaseInsensitive))
+            label = QStringLiteral("Inspecting AIMVC tool schema...");
         if (label.isEmpty() && name == QStringLiteral("call_mcp_tool")) {
             const QString toolName = args.value(QStringLiteral("ToolName"))
                                          .toString(args.value(QStringLiteral("toolName")).toString());
@@ -437,8 +449,18 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
         }
         if (label.isEmpty() && name == QStringLiteral("read_file"))
             label = QStringLiteral("Inspecting AIMVC tool schema...");
+        if (label.isEmpty() && !name.isEmpty()) {
+            QString clean = name;
+            const QString singlePrefix = QStringLiteral("mcp_") + m_identity.mcpServerName + QLatin1Char('_');
+            const QString doublePrefix = QStringLiteral("mcp__") + m_identity.mcpServerName + QStringLiteral("__");
+            if (clean.startsWith(singlePrefix, Qt::CaseInsensitive))
+                clean = clean.mid(singlePrefix.size());
+            else if (clean.startsWith(doublePrefix, Qt::CaseInsensitive))
+                clean = clean.mid(doublePrefix.size());
+            label = QStringLiteral("Running ") + clean + QStringLiteral("...");
+        }
         if (label.isEmpty())
-            label = !name.isEmpty() ? name : QStringLiteral("Running tool...");
+            label = QStringLiteral("Running tool...");
         emit toolCallStarted(label);
     }
 }

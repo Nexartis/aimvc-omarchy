@@ -134,14 +134,14 @@ Item {
                     if (playingNow)
                         stallWatchdog.stop()
                 }
-                onPositionChanged: {
-                    backend.updateMediaTimeline(position, duration, seekable, false)
+                onPositionChanged: function(pos) {
+                    backend.updateMediaTimeline(pos, duration, seekable, false)
                 }
-                onDurationChanged: {
-                    backend.updateMediaTimeline(position, duration, seekable, false)
+                onDurationChanged: function(dur) {
+                    backend.updateMediaTimeline(position, dur, seekable, false)
                 }
-                onSeekableChanged: {
-                    backend.updateMediaTimeline(position, duration, seekable, false)
+                onSeekableChanged: function(isSeekable) {
+                    backend.updateMediaTimeline(position, duration, isSeekable, false)
                 }
                 onTracksChanged: {
                     root.subtitleCount = subtitleTracks ? subtitleTracks.length : 0

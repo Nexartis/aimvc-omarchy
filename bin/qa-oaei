@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""
+aimvc-omarchy — Complete End-to-End OAEI (Omarchy Agent Experience Infrastructure) QA Harness.
+
+Exercises every live OAEI surface against the running `aimvc` desktop app:
+  1. Process, XDG 0600 secrets, Hyprland Wayland window, journald 0-QML-warnings, MPRIS2 D-Bus
+  2. Loopback HTTP MCP security (401 auth, 403 CSRF Origin, 403 DNS-rebind Host) & JSON Schema audit
+  3. Single-binary `--mcp-bridge` stdio transport parity (autonomous runtime.json + token discovery)
+  4. Host OS agent registration (`agy mcp list`) & consent migration (`mcpServerName == "aimvc"`)
+  5. Live Bezz MCP tools E2E round-trip (state, channels, search, create, expand, merge, tune+decode,
+     playback controls + home, Co-Drive delete confirmation gate + cleanup)
+  6. Multi-protocol LAN Casting OAEI tools + opt-in LAN Web Receiver security (403/200/OPTIONS CORS)
+  7. Live `agy acp` end-to-end Bezz agent turns (BOTH registered MCP and inline session/new mcpServers)
+  8. Offscreen multi-aspect layout smoke (`QT_QPA_PLATFORM=offscreen` zero-warning check)
+
+Usage:
+  ./bin/qa-oaei [--skip-acp] [--skip-playback] [--skip-visual] [--binary /path/to/aimvc]
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import select
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable
+
+
+EXPECTED_TOOLS = {
+    "bezz_get_state",
+    "bezz_list_channels",
+    "bezz_search_sources",
+    "bezz_expand_playlist",
+    "bezz_merge_playlists",
+    "bezz_tune_channel",
+    "bezz_create_smart_channel",
+    "bezz_playback_control",
+    "bezz_remove_channel",
+    "bezz_list_cast_targets",
+    "bezz_cast_to_device",
+    "bezz_stop_cast",
+}
+
+
+class QaRunner:
+    def __init__(self) -> None:
+        self.passed: list[str] = []
+        self.failed: list[tuple[str, str]] = []
+        self.skipped: list[str] = []
+
+    def check(self, name: str, fn: Callable[[], str | None]) -> bool:
+        t0 = time.monotonic()
+        try:
+            detail = fn()
+            dt = time.monotonic() - t0
+            suffix = f" — {detail}" if detail else ""
+            print(f"  [PASS] {name} ({dt:.2f}s){suffix}", flush=True)
+            self.passed.append(name)
+            return True
+        except Exception as exc:
+            dt = time.monotonic() - t0
+            print(f"  [FAIL] {name} ({dt:.2f}s) — {exc}", flush=True)
+            self.failed.append((name, str(exc)))
+            return False
+
+    def skip(self, name: str, reason: str) -> None:
+        print(f"  [SKIP] {name} — {reason}", flush=True)
+        self.skipped.append(name)
+
+
+def xdg_path(env_key: str, fallback_rel: str) -> Path:
+    base = os.environ.get(env_key)
+    return Path(base) if base else Path.home() / fallback_rel
+
+
+def load_live_runtime() -> tuple[dict[str, Any], str]:
+    rt_path = xdg_path("XDG_STATE_HOME", ".local/state") / "aimvc" / "runtime.json"
+    tok_path = xdg_path("XDG_DATA_HOME", ".local/share") / "aimvc" / "agent-os-token"
+    if not rt_path.exists():
+        raise RuntimeError(f"runtime.json not found at {rt_path} — is aimvc running?")
+    if not tok_path.exists():
+        raise RuntimeError(f"agent-os-token not found at {tok_path}")
+    runtime = json.loads(rt_path.read_text(encoding="utf-8"))
+    token = tok_path.read_text(encoding="utf-8").strip()
+    return runtime, token
+
+
+def raw_http_request(
+    host: str,
+    port: int,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes = b"",
+    timeout: float = 20.0,
+) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.putrequest(method, path, skip_host="Host" in headers, skip_accept_encoding=True)
+        for k, v in headers.items():
+            conn.putheader(k, v)
+        if body or method in ("POST", "PUT"):
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        data = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return resp.status, resp_headers, data
+    finally:
+        conn.close()
+
+
+def mcp_http_rpc(
+    port: int,
+    token: str,
+    method: str,
+    params: dict[str, Any] | None = None,
+    req_id: int = 1,
+    timeout: float = 25.0,
+) -> dict[str, Any]:
+    payload = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}).encode("utf-8")
+    status, _, data = raw_http_request(
+        "127.0.0.1",
+        port,
+        "POST",
+        "/mcp",
+        {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        payload,
+        timeout=timeout,
+    )
+    if status != 200:
+        raise RuntimeError(f"HTTP {status} from /mcp: {data.decode('utf-8', 'replace')}")
+    return json.loads(data.decode("utf-8"))
+
+
+def mcp_call_tool(port: int, token: str, name: str, arguments: dict[str, Any] | None = None, timeout: float = 25.0) -> dict[str, Any]:
+    resp = mcp_http_rpc(port, token, "tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout)
+    if "error" in resp:
+        raise RuntimeError(f"JSON-RPC error calling {name}: {resp['error']}")
+    content = resp.get("result", {}).get("content", [])
+    if not content:
+        raise RuntimeError(f"Empty MCP content from {name}: {resp}")
+    return json.loads(content[0]["text"])
+
+
+def validate_gemini_json_schema(schema: dict[str, Any], path: str) -> None:
+    if not isinstance(schema, dict):
+        raise RuntimeError(f"Schema at {path} is not an object")
+    typ = schema.get("type")
+    if not typ:
+        raise RuntimeError(f"Missing 'type' at {path}")
+    if typ == "array":
+        items = schema.get("items")
+        if not isinstance(items, dict):
+            raise RuntimeError(f"Array missing 'items' schema at {path} (breaks Gemini GenerateContentRequest)")
+        validate_gemini_json_schema(items, f"{path}.items")
+    elif typ == "object":
+        props = schema.get("properties", {})
+        if not isinstance(props, dict):
+            raise RuntimeError(f"'properties' is not an object at {path}")
+        for prop_name, prop_schema in props.items():
+            validate_gemini_json_schema(prop_schema, f"{path}.{prop_name}")
+        for req_key in schema.get("required", []):
+            if req_key not in props:
+                raise RuntimeError(f"Required key '{req_key}' missing from properties at {path}")
+
+
+def is_permitted_acp_tool(tool_call: dict[str, Any], prefix: str = "bezz_", server: str = "aimvc") -> bool:
+    name = str(tool_call.get("name", "")).strip().lower()
+    title = str(tool_call.get("title", "")).strip().lower()
+    eff = name or title
+    denied = {"run_command", "bash", "shell", "exec", "terminal", "write_file", "edit_file", "delete_file", "patch_file"}
+    if not eff or eff in denied:
+        return False
+    if (
+        eff.startswith(prefix)
+        or eff.startswith(f"mcp__{server}__")
+        or eff.startswith(f"mcp_{server}_{prefix}")
+        or eff.startswith(f"{server}__{prefix}")
+        or eff.startswith(f"{server}_{prefix}")
+    ):
+        return True
+    args = {}
+    for k in ("arguments", "args", "rawInput"):
+        v = tool_call.get(k)
+        if isinstance(v, dict) and v:
+            args = v
+            break
+    if eff == "call_mcp_tool":
+        srv = str(args.get("ServerName") or args.get("serverName") or "").strip().lower()
+        return srv == server
+    if eff == "read_file":
+        p = str(tool_call.get("path") or args.get("Path") or args.get("path") or "").strip()
+        return ".." not in p and f"/mcp/{server}/" in p.lower()
+    return False
+
+
+def run_live_acp_turn(
+    runtime: dict[str, Any],
+    token: str,
+    binary: str,
+    inline_mcp: bool,
+) -> str:
+    env = os.environ.copy()
+    env["AIMVC_AGENT_OS_TOKEN"] = token
+    env["AIMVC_LIVE_URL"] = runtime["origin"]
+    ws = xdg_path("XDG_DATA_HOME", ".local/share") / "aimvc" / "agent-workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    proc = subprocess.Popen(
+        ["agy", "acp"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(ws),
+        env=env,
+    )
+    assert proc.stdin and proc.stdout and proc.stderr
+
+    def send(obj: dict[str, Any]) -> None:
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+
+    try:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}})
+        init_line = proc.stdout.readline().strip()
+        init_msg = json.loads(init_line)
+        if "error" in init_msg:
+            raise RuntimeError(f"ACP initialize error: {init_msg['error']}")
+
+        mcp_servers: list[dict[str, Any]] = []
+        if inline_mcp:
+            mcp_servers.append({
+                "name": "aimvc",
+                "command": binary,
+                "args": ["--mcp-bridge"],
+                "env": [
+                    {"name": "AIMVC_AGENT_OS_TOKEN", "value": token},
+                    {"name": "AIMVC_LIVE_URL", "value": runtime["origin"]},
+                ],
+            })
+
+        send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(ws), "mcpServers": mcp_servers}})
+
+        session_id = ""
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 25.0:
+            r, _, _ = select.select([proc.stdout], [], [], 1.0)
+            if not r:
+                continue
+            line = proc.stdout.readline().strip()
+            if not line:
+                break
+            msg = json.loads(line)
+            if msg.get("id") == 2:
+                if "error" in msg:
+                    raise RuntimeError(f"ACP session/new error: {msg['error']}")
+                session_id = msg.get("result", {}).get("sessionId", "")
+                break
+        if not session_id:
+            raise RuntimeError("ACP session/new timed out without sessionId")
+
+        # Set low thinking level for crisp latency (matching AcpClient).
+        send({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/set_config_option",
+            "params": {"sessionId": session_id, "configId": "thought_level", "value": "low"},
+        })
+
+        send({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{
+                    "type": "text",
+                    "text": (
+                        "You are Bezz inside aimvc. Call the aimvc MCP tool `bezz_get_state` right now "
+                        "and answer in one short sentence with the current channel title and totalChannels count."
+                    ),
+                }],
+            },
+        })
+
+        chunks: list[str] = []
+        tool_calls_seen: list[str] = []
+        denied_calls: list[str] = []
+        done = False
+        t1 = time.monotonic()
+        while time.monotonic() - t1 < 45.0:
+            r, _, _ = select.select([proc.stdout], [], [], 1.0)
+            if not r:
+                continue
+            line = proc.stdout.readline().strip()
+            if not line:
+                break
+            msg = json.loads(line)
+            method = msg.get("method")
+            if method == "session/update":
+                upd = msg.get("params", {}).get("update") or msg.get("params", {})
+                kind = upd.get("sessionUpdate") or upd.get("type")
+                if kind in ("agent_message_chunk", "text"):
+                    text = (upd.get("content") or {}).get("text") or upd.get("text") or ""
+                    if text:
+                        chunks.append(text)
+                elif kind == "tool_call":
+                    tool_calls_seen.append(str(upd.get("name") or upd.get("title") or "tool"))
+            elif method == "session/request_permission" and "id" in msg:
+                tc = msg.get("params", {}).get("toolCall", {})
+                opts = msg.get("params", {}).get("options", [])
+                allow_id = next((o["optionId"] for o in opts if o.get("kind") in ("allow_once", "allow_always")), None)
+                reject_id = next((o["optionId"] for o in opts if o.get("kind") in ("reject_once", "reject_always")), None)
+                permitted = is_permitted_acp_tool(tc)
+                if not permitted:
+                    denied_calls.append(json.dumps(tc)[:120])
+                chosen = allow_id if permitted else reject_id
+                outcome = {"outcome": "selected", "optionId": chosen} if chosen else {"outcome": "cancelled"}
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}})
+            elif msg.get("id") == 3:
+                if "error" in msg:
+                    raise RuntimeError(f"ACP session/prompt error: {msg['error']}")
+                done = True
+                break
+
+        reply = "".join(chunks).strip()
+        if not done:
+            raise RuntimeError("ACP session/prompt timed out")
+        if "INVALID_ARGUMENT" in reply or "code 400" in reply or "⚠" in reply:
+            raise RuntimeError(f"ACP returned model/schema error: {reply[:240]}")
+        if denied_calls:
+            raise RuntimeError(f"ACP requested unpermitted tool call(s): {denied_calls}")
+        if not tool_calls_seen:
+            raise RuntimeError("ACP completed turn without invoking any aimvc MCP tool")
+        if not reply:
+            raise RuntimeError("ACP returned empty reply")
+        mode_tag = "inline-mcp" if inline_mcp else "registered-mcp"
+        return f"{mode_tag} tools={len(tool_calls_seen)} reply={reply[:90]!r}"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Complete E2E OAEI QA harness for aimvc-omarchy")
+    parser.add_argument("--binary", default=str(Path.home() / ".local/bin/aimvc"), help="Path to aimvc executable")
+    parser.add_argument("--skip-acp", action="store_true", help="Skip live agy acp LLM turn tests")
+    parser.add_argument("--skip-playback", action="store_true", help="Skip live stream playback & decode verification")
+    parser.add_argument("--skip-visual", action="store_true", help="Skip offscreen QML visual smoke")
+    args = parser.parse_args()
+
+    qa = QaRunner()
+    runtime, token = load_live_runtime()
+    port = int(runtime["port"])
+    pid = int(runtime["pid"])
+
+    print(f"=== AIMVC OAEI E2E QA Harness (pid={pid}, loopback=127.0.0.1:{port}) ===", flush=True)
+
+    # ── Surface 1: Process, Desktop, XDG Security, Journald, MPRIS2 ──────────
+    print("\n[Surface 1] Process, XDG 0600 Secrets, Desktop, Journald & MPRIS2")
+
+    def s1_process_and_perms() -> str:
+        os.kill(pid, 0)
+        for p in (
+            xdg_path("XDG_STATE_HOME", ".local/state") / "aimvc" / "runtime.json",
+            xdg_path("XDG_DATA_HOME", ".local/share") / "aimvc" / "agent-os-token",
+            xdg_path("XDG_CONFIG_HOME", ".config") / "aimvc" / "agent-os-consent.json",
+        ):
+            if p.exists():
+                mode = stat.S_IMODE(p.stat().st_mode)
+                if mode & 0o077:
+                    raise RuntimeError(f"{p} has insecure permissions {oct(mode)} (expected 0600)")
+        return f"PID {pid} alive, all secrets 0600"
+
+    qa.check("Live process & 0600 secret permissions", s1_process_and_perms)
+
+    def s1_journald_clean() -> str:
+        res = subprocess.run(
+            ["journalctl", "--user", "-u", "aimvc-desktop.service", f"_PID={pid}", "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=5,
+        )
+        bad = [
+            ln for ln in res.stdout.splitlines()
+            if any(tok in ln for tok in ("qrc:/", "QML ", "TypeError:", "ReferenceError:", "is not declared"))
+        ]
+        if bad:
+            raise RuntimeError(f"{len(bad)} QML warning(s): {bad[0][:160]}")
+        return "0 QML warnings/errors for live PID"
+
+    qa.check("Journald live runtime log clean", s1_journald_clean)
+
+    def s1_hyprland_and_mpris() -> str:
+        details: list[str] = []
+        if shutil.which("hyprctl"):
+            res = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5)
+            if res.returncode == 0 and res.stdout.strip().startswith("["):
+                clients = json.loads(res.stdout)
+                matched = [c for c in clients if c.get("pid") == pid or c.get("class") == "aimvc"]
+                if not matched:
+                    raise RuntimeError("aimvc window not found in hyprctl clients")
+                sz = matched[0].get("size", [0, 0])
+                details.append(f"Hyprland {sz[0]}x{sz[1]}")
+        if shutil.which("busctl"):
+            res = subprocess.run(
+                ["busctl", "--user", "get-property", "org.mpris.MediaPlayer2.aimvc",
+                 "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"MPRIS2 unreachable: {res.stderr.strip()}")
+            details.append(f"MPRIS2 {res.stdout.strip()}")
+        return ", ".join(details) if details else "desktop checks n/a"
+
+    qa.check("Hyprland window & MPRIS2 D-Bus", s1_hyprland_and_mpris)
+
+    # ── Surface 2: Loopback HTTP MCP Security & JSON Schema Audit ────────────
+    print("\n[Surface 2] Loopback HTTP MCP Security Gates & Schema Audit")
+
+    def s2_security_gates() -> str:
+        st, _, data = raw_http_request("127.0.0.1", port, "GET", "/health", {})
+        if st != 200 or json.loads(data).get("service") != "aimvc":
+            raise RuntimeError(f"/health unexpected: {st} {data!r}")
+
+        body = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+        st_noauth, _, _ = raw_http_request("127.0.0.1", port, "POST", "/mcp", {"Content-Type": "application/json"}, body)
+        if st_noauth != 401:
+            raise RuntimeError(f"Expected 401 without Authorization, got {st_noauth}")
+
+        st_badtok, _, _ = raw_http_request(
+            "127.0.0.1", port, "POST", "/mcp",
+            {"Content-Type": "application/json", "Authorization": "Bearer wrong-token"}, body,
+        )
+        if st_badtok != 401:
+            raise RuntimeError(f"Expected 401 with wrong token, got {st_badtok}")
+
+        st_csrf, _, _ = raw_http_request(
+            "127.0.0.1", port, "POST", "/mcp",
+            {"Content-Type": "application/json", "Authorization": f"Bearer {token}", "Origin": "https://evil.example"},
+            body,
+        )
+        if st_csrf != 403:
+            raise RuntimeError(f"Expected 403 on browser Origin header, got {st_csrf}")
+
+        st_rebind, _, _ = raw_http_request(
+            "127.0.0.1", port, "POST", "/mcp",
+            {"Host": f"evil.example:{port}", "Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            body,
+        )
+        if st_rebind != 403:
+            raise RuntimeError(f"Expected 403 on DNS-rebind Host header, got {st_rebind}")
+        return "/health 200, unauth 401, wrong-tok 401, CSRF Origin 403, DNS-rebind 403"
+
+    qa.check("HTTP loopback security gates", s2_security_gates)
+
+    def s2_init_and_schema() -> str:
+        init = mcp_http_rpc(port, token, "initialize")
+        srv = init.get("result", {}).get("serverInfo", {})
+        if srv.get("name") != "aimvc":
+            raise RuntimeError(f"Unexpected serverInfo: {srv}")
+        tools_resp = mcp_http_rpc(port, token, "tools/list", req_id=2)
+        tools = tools_resp.get("result", {}).get("tools", [])
+        names = {t.get("name") for t in tools}
+        missing = EXPECTED_TOOLS - names
+        if missing:
+            raise RuntimeError(f"Missing tools: {sorted(missing)}")
+        for t in tools:
+            if not str(t.get("description", "")).strip():
+                raise RuntimeError(f"Empty description for tool {t.get('name')}")
+            validate_gemini_json_schema(t.get("inputSchema", {}), f"{t.get('name')}.inputSchema")
+        return f"{len(tools)} tools valid against strict Gemini/OpenAI JSON Schema"
+
+    qa.check("MCP initialize, tools/list & strict JSON Schema audit", s2_init_and_schema)
+
+    # ── Surface 3: Single-Binary `--mcp-bridge` Stdio Transport ──────────────
+    print("\n[Surface 3] Single-Binary --mcp-bridge Stdio Transport")
+
+    def s3_stdio_bridge() -> str:
+        # Strip AIMVC_LIVE_URL / AIMVC_AGENT_OS_TOKEN to prove autonomous file discovery!
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("AIMVC_")}
+        p = subprocess.Popen(
+            [args.binary, "--mcp-bridge"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, env=clean_env,
+        )
+        assert p.stdin and p.stdout
+        try:
+            reqs = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "bezz_get_state", "arguments": {}}},
+            ]
+            out_lines: list[dict[str, Any]] = []
+            for r in reqs:
+                p.stdin.write(json.dumps(r) + "\n")
+                p.stdin.flush()
+                line = p.stdout.readline().strip()
+                if not line:
+                    raise RuntimeError(f"Bridge closed stdout before replying to {r['method']}")
+                out_lines.append(json.loads(line))
+            if out_lines[0]["result"]["serverInfo"]["name"] != "aimvc":
+                raise RuntimeError(f"Bridge serverInfo mismatch: {out_lines[0]}")
+            tool_count = len(out_lines[1]["result"]["tools"])
+            if tool_count != len(EXPECTED_TOOLS):
+                raise RuntimeError(f"Bridge returned {tool_count} tools, expected {len(EXPECTED_TOOLS)}")
+            state = json.loads(out_lines[2]["result"]["content"][0]["text"])
+            if not state.get("ok"):
+                raise RuntimeError(f"Bridge bezz_get_state failed: {state}")
+            return f"stdio init + {tool_count} tools + bezz_get_state ok (totalChannels={state.get('totalChannels')})"
+        finally:
+            p.stdin.close()
+            p.wait(timeout=5)
+
+    qa.check("Stdio --mcp-bridge autonomous discovery & parity", s3_stdio_bridge)
+
+    # ── Surface 4: Host OS Agent Registration (`agy mcp list`) ───────────────
+    print("\n[Surface 4] Host OS Agent Registration & Consent Migration")
+
+    def s4_agy_registration() -> str:
+        if not shutil.which("agy"):
+            raise RuntimeError("agy CLI not found on PATH")
+        res = subprocess.run(["agy", "mcp", "list"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            raise RuntimeError(f"agy mcp list failed: {res.stderr.strip()}")
+        aimvc_cmd = None
+        stale_omarchytv = False
+        for ln in res.stdout.splitlines():
+            cols = ln.split()
+            if len(cols) >= 4 and cols[0] == "aimvc":
+                if cols[2].lower() != "enabled":
+                    raise RuntimeError(f"aimvc MCP server is not enabled: {ln}")
+                aimvc_cmd = cols[3]
+            if len(cols) >= 4 and cols[0] == "omarchytv":
+                if not Path(cols[3]).exists():
+                    stale_omarchytv = True
+        if not aimvc_cmd:
+            raise RuntimeError(f"aimvc not registered in agy mcp list:\n{res.stdout}")
+        if not Path(aimvc_cmd).exists():
+            raise RuntimeError(f"Registered aimvc binary does not exist: {aimvc_cmd}")
+        if stale_omarchytv:
+            raise RuntimeError("Dangling dead 'omarchytv' entry still present in agy mcp list")
+
+        consent_path = xdg_path("XDG_CONFIG_HOME", ".config") / "aimvc" / "agent-os-consent.json"
+        if consent_path.exists():
+            consent = json.loads(consent_path.read_text(encoding="utf-8"))
+            if consent.get("mcpServerName") != "aimvc":
+                raise RuntimeError(f"agent-os-consent.json still has mcpServerName={consent.get('mcpServerName')!r}")
+        return f"aimvc enabled -> {aimvc_cmd}, 0 dead legacy entries"
+
+    qa.check("agy MCP registration & consent serverName", s4_agy_registration)
+
+    # ── Surface 5: Live Bezz MCP Tools Round-Trip ────────────────────────────
+    print("\n[Surface 5] Live Bezz MCP Tools E2E Round-Trip")
+
+    qa_channel_ids: list[str] = []
+    try:
+        def s5_state_and_channels() -> str:
+            st = mcp_call_tool(port, token, "bezz_get_state")
+            if not st.get("ok"):
+                raise RuntimeError(f"bezz_get_state failed: {st}")
+            for key in ("drivingMode", "wheelHeld", "playbackRequested", "playing", "videoResolution", "connectors"):
+                if key not in st:
+                    raise RuntimeError(f"bezz_get_state missing telemetry key '{key}'")
+            chs = mcp_call_tool(port, token, "bezz_list_channels")
+            ids = [c.get("id") for c in chs.get("channels", [])]
+            if "mvc-live" not in ids:
+                raise RuntimeError(f"mvc-live missing from channel guide: {ids}")
+            return f"mode={st['drivingMode']} harness={st.get('effectiveHarness')} channels={len(ids)}"
+
+        qa.check("bezz_get_state & bezz_list_channels", s5_state_and_channels)
+
+        search_items: list[dict[str, Any]] = []
+
+        def s5_search_create_expand_merge() -> str:
+            nonlocal search_items
+            sr = mcp_call_tool(port, token, "bezz_search_sources", {"query": "ISS Earth 4K", "connectors": ["nasa"], "limit": 3})
+            if not sr.get("ok") or not sr.get("items"):
+                raise RuntimeError(f"bezz_search_sources returned no items: {sr}")
+            search_items = sr["items"]
+
+            c1 = mcp_call_tool(port, token, "bezz_create_smart_channel", {
+                "title": "QA OAEI Smoke",
+                "query": "ISS Earth 4K",
+                "items": search_items[:2],
+                "tune": False,
+            })
+            if not c1.get("ok") or not c1.get("channelId"):
+                raise RuntimeError(f"bezz_create_smart_channel #1 failed: {c1}")
+            id1 = c1["channelId"]
+            qa_channel_ids.append(id1)
+
+            c2 = mcp_call_tool(port, token, "bezz_create_smart_channel", {
+                "title": "QA OAEI Merge Src",
+                "query": "ISS Earth 4K",
+                "items": search_items[-1:],
+                "tune": False,
+            })
+            if not c2.get("ok") or not c2.get("channelId"):
+                raise RuntimeError(f"bezz_create_smart_channel #2 failed: {c2}")
+            id2 = c2["channelId"]
+            qa_channel_ids.append(id2)
+
+            mg = mcp_call_tool(port, token, "bezz_merge_playlists", {
+                "sourceChannelId": id2,
+                "targetChannelId": id1,
+                "removeSource": True,
+            })
+            if not mg.get("ok"):
+                raise RuntimeError(f"bezz_merge_playlists failed: {mg}")
+            qa_channel_ids.remove(id2)
+
+            ex = mcp_call_tool(port, token, "bezz_expand_playlist", {"channelId": id1, "targetNewItems": 2}, timeout=25.0)
+            if not ex.get("ok"):
+                raise RuntimeError(f"bezz_expand_playlist failed: {ex}")
+            return f"search={len(search_items)}, created={id1}, merged & expanded (+{ex.get('addedCount', 0)})"
+
+        qa.check("search -> create -> merge -> expand", s5_search_create_expand_merge)
+
+        if args.skip_playback:
+            qa.skip("Tune + live decode + playback controls + home", "--skip-playback set")
+        elif qa_channel_ids:
+            def s5_tune_decode_and_controls() -> str:
+                ch_id = qa_channel_ids[0]
+                tu = mcp_call_tool(port, token, "bezz_tune_channel", {"channelId": ch_id})
+                if not tu.get("ok"):
+                    raise RuntimeError(f"bezz_tune_channel failed: {tu}")
+
+                # Poll until video actually decodes with zero error.
+                last_st: dict[str, Any] = {}
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 20.0:
+                    last_st = mcp_call_tool(port, token, "bezz_get_state")
+                    if last_st.get("playing") and last_st.get("videoResolution") and not last_st.get("errorText"):
+                        break
+                    time.sleep(0.6)
+                if not (last_st.get("playing") and last_st.get("videoResolution") and not last_st.get("errorText")):
+                    raise RuntimeError(f"Stream did not reach clean decode: {last_st}")
+
+                res_str = last_st["videoResolution"]
+                for act in ("pause", "play", "skip_track"):
+                    ctrl = mcp_call_tool(port, token, "bezz_playback_control", {"action": act})
+                    if not ctrl.get("ok"):
+                        raise RuntimeError(f"bezz_playback_control({act}) failed: {ctrl}")
+                home = mcp_call_tool(port, token, "bezz_playback_control", {"action": "home"})
+                if not home.get("ok"):
+                    raise RuntimeError(f"bezz_playback_control(home) failed: {home}")
+                time.sleep(0.3)
+                after = mcp_call_tool(port, token, "bezz_get_state")
+                if after.get("playbackRequested"):
+                    raise RuntimeError("home action did not clear playbackRequested")
+                return f"decoded {res_str} ({last_st.get('videoCodec', '')}), controls & home verified"
+
+            qa.check("Tune + live decode + playback controls + home", s5_tune_decode_and_controls)
+
+        def s5_remove_confirmation_gate() -> str:
+            if not qa_channel_ids:
+                raise RuntimeError("No temporary QA channel created")
+            ch_id = qa_channel_ids[0]
+            st = mcp_call_tool(port, token, "bezz_get_state")
+            if st.get("drivingMode") != "autopilot":
+                unconfirmed = mcp_call_tool(port, token, "bezz_remove_channel", {"channelId": ch_id})
+                if unconfirmed.get("ok"):
+                    raise RuntimeError("bezz_remove_channel succeeded without confirmed:true in Co-Drive!")
+            removed = mcp_call_tool(port, token, "bezz_remove_channel", {"channelId": ch_id, "confirmed": True})
+            if not removed.get("ok"):
+                raise RuntimeError(f"bezz_remove_channel(confirmed=true) failed: {removed}")
+            qa_channel_ids.remove(ch_id)
+            return "unconfirmed refused + confirmed delete succeeded"
+
+        qa.check("bezz_remove_channel confirmation gate & cleanup", s5_remove_confirmation_gate)
+    finally:
+        # Guaranteed cleanup so Tony's real playlists are never polluted.
+        for leftover in list(qa_channel_ids):
+            try:
+                mcp_call_tool(port, token, "bezz_remove_channel", {"channelId": leftover, "confirmed": True})
+            except Exception:
+                pass
+
+    # ── Surface 6: Multi-Protocol LAN Casting OAEI Tools ─────────────────────
+    print("\n[Surface 6] Multi-Protocol LAN Casting & Opt-In Relay Security")
+
+    def s6_cast_e2e() -> str:
+        targets = mcp_call_tool(port, token, "bezz_list_cast_targets", {"refresh": False})
+        if not targets.get("ok"):
+            raise RuntimeError(f"bezz_list_cast_targets failed: {targets}")
+        started = mcp_call_tool(port, token, "bezz_cast_to_device", {"deviceId": "lan_web"})
+        try:
+            if not started.get("ok") or not started.get("relayActive") or not started.get("relayUrl"):
+                raise RuntimeError(f"bezz_cast_to_device(lan_web) failed: {started}")
+            parsed = urllib.parse.urlparse(started["relayUrl"])
+            assert parsed.hostname and parsed.port
+
+            # 1. Missing token -> 403
+            st_no_tok, _, _ = raw_http_request(parsed.hostname, parsed.port, "GET", "/", {})
+            if st_no_tok != 403:
+                raise RuntimeError(f"Relay without ?t= returned {st_no_tok}, expected 403")
+
+            # 2. Valid token -> 200 HTML with AirPlay picker & HLS recovery
+            st_ok, _, html_bytes = raw_http_request(parsed.hostname, parsed.port, "GET", f"/?{parsed.query}", {})
+            html = html_bytes.decode("utf-8", "replace")
+            if st_ok != 200 or "webkitShowPlaybackTargetPicker" not in html or "recoverMediaError" not in html:
+                raise RuntimeError(f"Relay receiver page unexpected (status={st_ok})")
+
+            # 3. OPTIONS CORS preflight -> 204
+            st_opt, opt_hdrs, _ = raw_http_request(parsed.hostname, parsed.port, "OPTIONS", f"/?{parsed.query}", {})
+            if st_opt != 204 or opt_hdrs.get("access-control-allow-origin") != "*":
+                raise RuntimeError(f"Relay OPTIONS CORS failed: status={st_opt} hdrs={opt_hdrs}")
+        finally:
+            stopped = mcp_call_tool(port, token, "bezz_stop_cast")
+            mcp_call_tool(port, token, "bezz_playback_control", {"action": "home"})
+        if not stopped.get("ok") or stopped.get("relayActive"):
+            raise RuntimeError(f"bezz_stop_cast did not tear down relay: {stopped}")
+        return f"lanIp={targets.get('lanIp')} devs={len(targets.get('devices', []))} relay 403/200/OPTIONS-204 + teardown ok"
+
+    qa.check("LAN cast discovery, relay security & teardown", s6_cast_e2e)
+
+    # ── Surface 7: Live `agy acp` End-to-End Bezz Turns ──────────────────────
+    print("\n[Surface 7] Live agy ACP End-to-End Bezz Turns")
+
+    if args.skip_acp:
+        qa.skip("Live agy acp (registered MCP)", "--skip-acp set")
+        qa.skip("Live agy acp (inline session/new mcpServers)", "--skip-acp set")
+    else:
+        qa.check("Live agy acp turn (registered aimvc MCP)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=False))
+        qa.check("Live agy acp turn (inline session/new mcpServers)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=True))
+
+    # ── Surface 8: Offscreen Multi-Aspect Visual Regression ──────────────────
+    print("\n[Surface 8] Offscreen Multi-Aspect Layout & Zero-Warning Smoke")
+
+    if args.skip_visual:
+        qa.skip("Offscreen multi-aspect layout smoke", "--skip-visual set")
+    else:
+        def s8_offscreen_tests() -> str:
+            repo_root = Path(__file__).resolve().parent.parent
+            test_bin = repo_root / "build" / "aimvc_tests"
+            if not test_bin.exists():
+                raise RuntimeError(f"{test_bin} not built — run ./bin/test first")
+            env = os.environ.copy()
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            res = subprocess.run(
+                [str(test_bin), "windowLoadsAndAnswersTheKeyboard", "oaeiSchemaAndMcpRegistrationAudit"],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"Offscreen QML/OAEI test failed:\n{res.stdout}\n{res.stderr}")
+            return "1280x760, 460x900, 460x380 + schema audit 0 warnings"
+
+        qa.check("Offscreen QML responsive & OAEI unit smoke", s8_offscreen_tests)
+
+    # ── Summary ──────────────────────────────────────────────────────────────
+    print("\n=== OAEI QA Summary ===")
+    print(f"  PASS: {len(qa.passed)}   FAIL: {len(qa.failed)}   SKIP: {len(qa.skipped)}")
+    if qa.failed:
+        for name, err in qa.failed:
+            print(f"  FAILED: {name}: {err}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

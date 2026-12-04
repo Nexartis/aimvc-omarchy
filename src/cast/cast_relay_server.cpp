@@ -166,7 +166,7 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
   <div id="idle">
     <div class="brand-pill"><span class="dot live"></span>AI Music Video Channel</div>
     <h1 id="idleTitle">Connected to AIMVC</h1>
-    <p id="idleMsg">Waiting for stream from OmarchyTV desktop...</p>
+    <p id="idleMsg">Waiting for stream from AIMVC desktop...</p>
   </div>
 </div>
 <button id="unmuteBanner" type="button">Tap to Enable Sound</button>

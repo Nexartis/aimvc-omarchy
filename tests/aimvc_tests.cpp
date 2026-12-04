@@ -1428,6 +1428,13 @@ private slots:
         QTest::keyClick(window, Qt::Key_J);
         QTRY_VERIFY(window->property("bezzOpen").toBool());
         QVERIFY(bezzRail->width() <= window->width());
+        auto *bezzCloseBtn = window->findChild<QQuickItem *>("bezzCloseBtn");
+        auto *bezzSendBtn = window->findChild<QQuickItem *>("bezzSendBtn");
+        QVERIFY(bezzCloseBtn && bezzSendBtn);
+        QVERIFY2(bezzCloseBtn->mapToItem(bezzRail, QPointF(bezzCloseBtn->width(), 0)).x() <= bezzRail->width() + 1.0,
+                 "Bezz close button overflows right edge of BezzRail");
+        QVERIFY2(bezzSendBtn->mapToItem(bezzRail, QPointF(bezzSendBtn->width(), 0)).x() <= bezzRail->width() + 1.0,
+                 "Bezz send button overflows right edge of BezzRail");
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("bezzOpen").toBool());
 
@@ -1490,6 +1497,95 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void oaeiSchemaAndMcpRegistrationAudit() {
+        // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
+        //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
+        const QJsonArray specs = BezzController::mcpToolSpecs();
+        QCOMPARE(specs.size(), 12);
+
+        std::function<void(const QJsonObject &, const QString &)> validateSchema;
+        validateSchema = [&](const QJsonObject &schema, const QString &path) {
+            const QString type = schema.value("type").toString();
+            QVERIFY2(!type.isEmpty(), qPrintable("Missing type at " + path));
+            if (type == "array") {
+                QVERIFY2(schema.contains("items") && schema.value("items").isObject(),
+                         qPrintable("Array missing items schema at " + path));
+                validateSchema(schema.value("items").toObject(), path + ".items");
+            } else if (type == "object") {
+                const QJsonObject props = schema.value("properties").toObject();
+                for (auto it = props.begin(); it != props.end(); ++it) {
+                    QVERIFY2(it.value().isObject(), qPrintable("Property not object at " + path + "." + it.key()));
+                    validateSchema(it.value().toObject(), path + "." + it.key());
+                }
+                for (const QJsonValue &reqVal : schema.value("required").toArray()) {
+                    const QString reqKey = reqVal.toString();
+                    QVERIFY2(props.contains(reqKey),
+                             qPrintable("Required property '" + reqKey + "' missing from properties at " + path));
+                }
+            }
+        };
+
+        QSet<QString> seenNames;
+        for (const QJsonValue &v : specs) {
+            const QJsonObject tool = v.toObject();
+            const QString name = tool.value("name").toString();
+            QVERIFY(name.startsWith("bezz_"));
+            QVERIFY(!tool.value("description").toString().trimmed().isEmpty());
+            QVERIFY(!seenNames.contains(name));
+            seenNames.insert(name);
+            validateSchema(tool.value("inputSchema").toObject(), name + ".inputSchema");
+        }
+        QVERIFY(seenNames.contains("bezz_get_state"));
+        QVERIFY(seenNames.contains("bezz_search_sources"));
+        QVERIFY(seenNames.contains("bezz_create_smart_channel"));
+        QVERIFY(seenNames.contains("bezz_list_cast_targets"));
+        QVERIFY(seenNames.contains("bezz_cast_to_device"));
+        QVERIFY(seenNames.contains("bezz_stop_cast"));
+
+        // 2. Exact `agy mcp list` parser rejects substring collisions and distinguishes enabled vs disabled.
+        const QString sampleList =
+            "NAME                TYPE   STATUS    COMMAND/URL\n"
+            "dj-squircle-studio  stdio  enabled   /home/tony/.local/share/dj-squircle-studio/node bridge.mjs\n"
+            "aimvc-staging       stdio  enabled   /tmp/aimvc-staging --mcp-bridge\n"
+            "aimvc               stdio  enabled   /home/tony/.local/bin/aimvc --mcp-bridge\n"
+            "old-server          stdio  disabled  /usr/bin/old-server\n";
+        bool enabled = false;
+        QString cmd;
+        QVERIFY(OmarchyHostProbe::parseAgyMcpListEntry(sampleList, "aimvc", &enabled, &cmd));
+        QVERIFY(enabled);
+        QCOMPARE(cmd, QString("/home/tony/.local/bin/aimvc"));
+
+        QVERIFY(OmarchyHostProbe::parseAgyMcpListEntry(sampleList, "old-server", &enabled, &cmd));
+        QVERIFY(!enabled);
+        QCOMPARE(cmd, QString("/usr/bin/old-server"));
+
+        // Must NOT falsely match "aimvc" if only "aimvc-staging" is present.
+        const QString onlyStaging =
+            "NAME           TYPE   STATUS   COMMAND/URL\n"
+            "aimvc-staging  stdio  enabled  /tmp/aimvc-staging --mcp-bridge\n";
+        QVERIFY(!OmarchyHostProbe::parseAgyMcpListEntry(onlyStaging, "aimvc", &enabled, &cmd));
+
+        // 3. ConsentStore::grant updates legacy mcpServerName ("omarchytv") -> "aimvc".
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("agent-os-consent.json"),
+                      "{\"version\":1,\"decision\":\"granted\",\"defaultMode\":\"codrive\","
+                      "\"mcpServerName\":\"omarchytv\",\"mcpRegistered\":true}"));
+        ConsentStore store(dir.path());
+        QCOMPARE(store.read().mcpServerName, QString("omarchytv"));
+        const auto updated = store.grant("codrive", true, true, true, true, "agy", true, "", "aimvc");
+        QCOMPARE(updated.mcpServerName, QString("aimvc"));
+        QCOMPARE(store.read().mcpServerName, QString("aimvc"));
+
+        // 4. ACP tool permission allows both `mcp_<server>_<prefix>*` (Antigravity inline) and `<server>__<prefix>*`
+        //    while still blocking cross-server, non-prefix, and shell/file tools.
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_aimvc_bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "aimvc__bezz_get_state"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_aimvc_run_command"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_other_bezz_get_state"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "other__bezz_get_state"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"title", "aimvc__bezz_get_state"}}));
     }
 };
 

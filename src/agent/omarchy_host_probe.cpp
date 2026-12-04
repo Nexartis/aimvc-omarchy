@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 namespace {
@@ -188,8 +189,15 @@ OmarchyHostInfo OmarchyHostProbe::probe(const AppIdentity &identity, bool mockMo
     info.mcpCliAvailable = !agyBin.isEmpty();
     if (info.mcpCliAvailable) {
         const auto listRes = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("list")}, 2000);
-        if (listRes.ok && listRes.stdoutText.contains(identity.mcpServerName))
-            info.mcpRegistered = true;
+        if (listRes.ok) {
+            bool enabled = false;
+            QString cmd;
+            if (parseAgyMcpListEntry(listRes.stdoutText, identity.mcpServerName, &enabled, &cmd) && enabled) {
+                // Verify an absolute stdio executable still exists on disk so renamed/moved binaries self-heal.
+                const bool cmdValid = cmd.isEmpty() || !cmd.startsWith(QLatin1Char('/')) || QFileInfo::exists(cmd);
+                info.mcpRegistered = cmdValid;
+            }
+        }
     }
 
     info.ytDlpPath = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
@@ -209,14 +217,68 @@ QPair<bool, QString> OmarchyHostProbe::registerMcpServer(const QString &selfExec
 
     const QString exe = selfExecutablePath.isEmpty() ? identity.appId : selfExecutablePath;
     const auto addRes = runQuick(agyBin,
-                                 {QStringLiteral("mcp"), QStringLiteral("add"), identity.mcpServerName, exe,
-                                  QStringLiteral("--mcp-bridge")},
+                                 {QStringLiteral("mcp"), QStringLiteral("add"), identity.mcpServerName,
+                                  QStringLiteral("--"), exe, QStringLiteral("--mcp-bridge")},
                                  4000);
     if (!addRes.ok)
         return {false, addRes.stderrText.isEmpty() ? QStringLiteral("agy mcp add failed") : addRes.stderrText};
 
     runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("enable"), identity.mcpServerName}, 3000);
     return {true, QStringLiteral("Registered & enabled %1 (%2 --mcp-bridge)").arg(identity.mcpServerName, exe)};
+}
+
+bool OmarchyHostProbe::parseAgyMcpListEntry(const QString &listOutput, const QString &serverName,
+                                            bool *enabledOut, QString *commandOut) {
+    if (enabledOut)
+        *enabledOut = false;
+    if (commandOut)
+        commandOut->clear();
+    const QString target = serverName.trimmed();
+    if (target.isEmpty())
+        return false;
+
+    static const QRegularExpression wsRe(QStringLiteral("\\s+"));
+    for (const QString &rawLine : listOutput.split(QLatin1Char('\n'))) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith(QStringLiteral("NAME")))
+            continue;
+        const QStringList cols = line.split(wsRe, Qt::SkipEmptyParts);
+        if (cols.size() < 4)
+            continue;
+        if (cols.at(0) != target)
+            continue;
+        if (enabledOut)
+            *enabledOut = (cols.at(2).compare(QStringLiteral("enabled"), Qt::CaseInsensitive) == 0);
+        if (commandOut)
+            *commandOut = cols.at(3);
+        return true;
+    }
+    return false;
+}
+
+QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &serverName, bool mockMode) {
+    const QString name = serverName.trimmed();
+    if (name.isEmpty())
+        return {false, QStringLiteral("empty_server_name")};
+    if (mockMode)
+        return {true, QStringLiteral("Removed stale mock MCP server %1").arg(name)};
+
+    const QString agyBin = QStandardPaths::findExecutable(QStringLiteral("agy"));
+    if (agyBin.isEmpty())
+        return {false, QStringLiteral("agy CLI not installed")};
+
+    const auto listRes = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("list")}, 2000);
+    if (!listRes.ok)
+        return {false, QStringLiteral("agy mcp list failed")};
+
+    QString cmd;
+    if (!parseAgyMcpListEntry(listRes.stdoutText, name, nullptr, &cmd))
+        return {false, QStringLiteral("not_registered")};
+    if (cmd.startsWith(QLatin1Char('/')) && QFileInfo::exists(cmd))
+        return {false, QStringLiteral("binary_still_exists")};
+
+    const auto res = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("remove"), name}, 4000);
+    return {res.ok, res.ok ? QStringLiteral("Removed stale MCP server %1").arg(name) : res.stderrText};
 }
 
 QPair<bool, QString> OmarchyHostProbe::unregisterMcpServer(const AppIdentity &identity, bool mockMode) {

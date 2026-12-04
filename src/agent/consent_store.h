@@ -33,7 +33,8 @@ public:
     AgentConsentRecord write(AgentConsentRecord record) const;
     AgentConsentRecord grant(const QString &defaultMode, bool scopeAcp, bool scopeMcp, bool scopeTelemetry,
                              bool scopeSafeWrites, const QString &preferredHarness = {},
-                             bool mcpRegistered = false, const QString &preferredModel = {}) const;
+                             bool mcpRegistered = false, const QString &preferredModel = {},
+                             const QString &mcpServerName = QStringLiteral("aimvc")) const;
     AgentConsentRecord setLocalOnly() const;
     AgentConsentRecord revoke() const;
 

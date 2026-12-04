@@ -54,6 +54,7 @@ Item {
 
     GlassPanel {
         anchors.fill: parent
+        clip: true
         backdropSource: root.backdropSource
         fillColor: theme.glassFillStrong
         borderColor: theme.glassBorder
@@ -69,6 +70,7 @@ Item {
             // Top Header Bar with animated 3-bar VJ Equalizer Avatar
             RowLayout {
                 Layout.fillWidth: true
+                Layout.maximumWidth: parent.width
                 spacing: 6
 
                 // Animated VJ EQ Avatar badge
@@ -142,28 +144,30 @@ Item {
 
                 PillBadge {
                     visible: root.width >= 310
-                    maxWidth: root.width < 365 ? 112 : 162
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: root.width < 430 ? 112 : 146
+                    maxWidth: root.width < 430 ? 112 : 146
                     text: bezz.effectiveHarnessBadge
                     variant: bezz.osAgentActive ? "accent" : "mono"
                 }
 
                 PillBadge {
-                    visible: bezz.mcpRunning && root.width >= 375
+                    visible: bezz.mcpRunning && root.width >= 440
                     text: "MCP"
                     variant: "mono"
                 }
 
-                Item { Layout.fillWidth: true }
+                Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
                 ActionButton {
                     objectName: "bezzOsGrantBtn"
                     variant: bezz.consentGranted ? "ghost" : "subtle"
                     iconName: "shield"
                     iconSize: 13
-                    text: root.width >= 355 ? qsTr("OS Grant") : ""
+                    text: root.width >= 435 ? qsTr("OS Grant") : ""
                     implicitHeight: 28
-                    leftPadding: root.width >= 355 ? 10 : 8
-                    rightPadding: root.width >= 355 ? 10 : 8
+                    leftPadding: root.width >= 435 ? 10 : 8
+                    rightPadding: root.width >= 435 ? 10 : 8
                     onClicked: root.openConsentRequested()
                 }
 
@@ -178,6 +182,7 @@ Item {
                 }
 
                 IconButton {
+                    objectName: "bezzCloseBtn"
                     iconName: "close"
                     iconSize: 15
                     buttonSize: 28
@@ -788,6 +793,7 @@ Item {
                     }
 
                     IconButton {
+                        objectName: "bezzSendBtn"
                         iconName: "send"
                         iconSize: 15
                         buttonSize: 38

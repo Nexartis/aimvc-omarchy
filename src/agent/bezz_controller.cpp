@@ -171,6 +171,22 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     appendChat(QStringLiteral("bezz"),
                tr("Yo! I'm **Bezz** — your AIMVC booth VJ & personal VoD crate-digger. Spin the 24/7 **AI Music Video Channel** anytime, hit **Surprise Me**, or tell me a vibe and I'll dig up a playable playlist across YouTube, PeerTube, Internet Archive, NASA 4K, CCC, and live TV."));
 
+    if (!m_mockHost && m_consent.isGranted() && m_consent.scopeExternalMcpRegister && m_hostInfo.mcpCliAvailable) {
+        const bool serverRenamed = !m_consent.mcpServerName.isEmpty()
+                                   && m_consent.mcpServerName != m_identity.mcpServerName;
+        if (!m_hostInfo.mcpRegistered || serverRenamed) {
+            const auto reg = OmarchyHostProbe::registerMcpServer(QCoreApplication::applicationFilePath(), m_identity, false);
+            if (reg.first) {
+                if (serverRenamed)
+                    OmarchyHostProbe::unregisterStaleMcpServer(m_consent.mcpServerName, false);
+                m_hostInfo.mcpRegistered = true;
+                m_consent.mcpServerName = m_identity.mcpServerName;
+                m_consent.mcpRegistered = true;
+                m_consent = m_consentStore.write(m_consent);
+            }
+        }
+    }
+
     if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost)
         connectSelectedTransport();
 }
@@ -516,7 +532,7 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
 
     const QString chosenHarness = harnessChoice.trimmed().isEmpty() ? preferredHarness() : harnessChoice.trimmed().toLower();
     m_consent = m_consentStore.grant(defaultMode, scopeAcp, scopeMcp, scopeTelemetry, scopeSafeWrites,
-                                     chosenHarness, mcpReg, modelChoice.trimmed());
+                                     chosenHarness, mcpReg, modelChoice.trimmed(), m_identity.mcpServerName);
     m_drivingMode = m_consent.defaultMode;
     m_hostInfo.mcpRegistered = mcpReg;
 
@@ -615,10 +631,17 @@ void BezzController::sendMessage(const QString &text) {
     emit modeChanged();
     appendChat(QStringLiteral("operator"), prompt);
 
-    if (osAgentActive())
+    if (osAgentActive()) {
         dispatchOsAgentTurn(prompt);
-    else
+    } else {
+        // If ACP was granted but disconnected transiently, reconnect in background for the next turn.
+        if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost
+            && OmarchyHostProbe::harnessTransport(effectiveHarness()) == QStringLiteral("acp")
+            && !m_acp.isConnected()) {
+            connectSelectedTransport();
+        }
         runLocalCurator(prompt);
+    }
 }
 
 void BezzController::dispatchOsAgentTurn(const QString &prompt) {
@@ -861,6 +884,24 @@ QJsonArray BezzController::mcpToolSpecs() {
         };
     };
 
+    const QJsonObject mediaItemSchema{
+        {QStringLiteral("type"), QStringLiteral("object")},
+        {QStringLiteral("description"), QStringLiteral("Playable media item returned by bezz_search_sources.")},
+        {QStringLiteral("properties"),
+         QJsonObject{
+             {QStringLiteral("id"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Unique item identifier")}}},
+             {QStringLiteral("connector"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Source connector id (youtube, peertube, archive, nasa, ccc, iptv_org, local)")}}},
+             {QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Video or stream title")}}},
+             {QStringLiteral("creator"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Creator, channel, or archive uploader")}}},
+             {QStringLiteral("durationSec"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Duration in seconds (0 for live)")}}},
+             {QStringLiteral("thumbnailUrl"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Poster or thumbnail HTTPS URL")}}},
+             {QStringLiteral("sourceUri"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Canonical source watch URL or file URI")}}},
+             {QStringLiteral("playableUrl"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Direct stream URL if already resolved")}}},
+             {QStringLiteral("live"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Whether the item is a live broadcast")}}},
+         }},
+        {QStringLiteral("required"), QJsonArray{QStringLiteral("title"), QStringLiteral("sourceUri")}},
+    };
+
     return QJsonArray{
         spec(QStringLiteral("bezz_get_state"),
              QStringLiteral("Get active AIMVC channel, playback status, connectors, driving mode, and watch history."),
@@ -870,47 +911,51 @@ QJsonArray BezzController::mcpToolSpecs() {
              {}),
         spec(QStringLiteral("bezz_search_sources"),
              QStringLiteral("Search enabled open connectors (youtube, peertube, archive, nasa, ccc, iptv_org, local) for playable media."),
-             {{QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("connectors"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")}}},
-              {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}},
+             {{QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Search query or topic")}}},
+              {QStringLiteral("connectors"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional list of connector ids to search")},
+                                                         {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+              {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Maximum items per connector (1-10)")}}}},
              {QStringLiteral("query")}),
         spec(QStringLiteral("bezz_expand_playlist"),
              QStringLiteral("Recursively discover related tracks from an existing Smart Channel's creators/collections and append deduplicated items."),
-             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("targetNewItems"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}},
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Target Smart Channel ID")}}},
+              {QStringLiteral("targetNewItems"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Target count of new items to append (1-15)")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_merge_playlists"),
              QStringLiteral("Merge all deduplicated items from sourceChannelId into targetChannelId."),
-             {{QStringLiteral("sourceChannelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("targetChannelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("removeSource"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
+             {{QStringLiteral("sourceChannelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Source Smart Channel ID")}}},
+              {QStringLiteral("targetChannelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Destination Smart Channel ID")}}},
+              {QStringLiteral("removeSource"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Delete source channel after merging")}}}},
              {QStringLiteral("sourceChannelId"), QStringLiteral("targetChannelId")}),
         spec(QStringLiteral("bezz_tune_channel"),
              QStringLiteral("Tune the local AIMVC player to a channel ID (e.g. mvc-live or smart-*)."),
-             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Channel ID to tune")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_create_smart_channel"),
              QStringLiteral("Create or update a persistent local Smart Channel from curated MediaItems."),
-             {{QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")}}},
-              {QStringLiteral("tune"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
+             {{QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Playlist display title")}}},
+              {QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Originating search query or vibe")}}},
+              {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                    {QStringLiteral("description"), QStringLiteral("Curated playable media items")},
+                                                    {QStringLiteral("items"), mediaItemSchema}}},
+              {QStringLiteral("tune"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Start playing the new channel immediately")}}}},
              {QStringLiteral("title"), QStringLiteral("items")}),
         spec(QStringLiteral("bezz_playback_control"),
-             QStringLiteral("Control local playback: play, pause, play_pause, next_channel, prev_channel, skip_track, prev_track, reload, stop, mute, unmute."),
-             {{QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+             QStringLiteral("Control local playback: play, pause, play_pause, next_channel, prev_channel, skip_track, prev_track, reload, stop, home, mute, unmute."),
+             {{QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Playback control action")}}}},
              {QStringLiteral("action")}),
         spec(QStringLiteral("bezz_remove_channel"),
              QStringLiteral("Remove a saved Smart Channel by ID (requires autopilot or explicit confirm flag)."),
-             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
-              {QStringLiteral("confirmed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Saved Smart Channel ID to delete")}}},
+              {QStringLiteral("confirmed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Explicit confirmation required outside Autopilot")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_list_cast_targets"),
              QStringLiteral("Discover and list LAN screens & cast receivers (Chromecast, DLNA/UPnP TVs, AirPlay, Kodi, HDMI) plus active cast / QR relay status."),
-             {{QStringLiteral("refresh"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}}),
+             {{QStringLiteral("refresh"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Trigger a fresh LAN discovery scan")}}}}),
         spec(QStringLiteral("bezz_cast_to_device"),
              QStringLiteral("Cast the active stream to a LAN deviceId (or pass 'lan_web' to start the opt-in LAN Web Receiver + QR link)."),
-             {{QStringLiteral("deviceId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+             {{QStringLiteral("deviceId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Target cast device ID or 'lan_web'")}}}},
              {QStringLiteral("deviceId")}),
         spec(QStringLiteral("bezz_stop_cast"),
              QStringLiteral("Stop active casting and tear down the opt-in LAN Web Receiver relay."),
