@@ -23,6 +23,10 @@ Basic.Button {
         NumberAnimation { duration: Tokens.durationMicro; easing.type: Easing.OutCubic }
     }
 
+    HoverHandler {
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
+
     readonly property color resolvedTextColor: {
         if (!control.enabled)
             return theme.mutedText

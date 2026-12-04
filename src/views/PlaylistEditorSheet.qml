@@ -393,8 +393,8 @@ ModalSheet {
                             implicitWidth: 8
                             implicitHeight: 8
                             radius: 4
-                            color: trackRow.healthStatus === "ok" ? theme.success
-                                 : (trackRow.healthStatus === "dead" ? theme.danger : theme.warning)
+                            color: trackRow.healthStatus === "ok" ? theme.successColor
+                                 : (trackRow.healthStatus === "dead" ? theme.liveColor : theme.warningColor)
                         }
 
                         // Title & Creator

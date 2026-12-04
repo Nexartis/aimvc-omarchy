@@ -23,7 +23,7 @@ Basic.Popup {
     focus: true
     closePolicy: Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside
     anchors.centerIn: parent
-    width: Math.min(sheetWidth, parent ? Math.max(300, parent.width - 28) : sheetWidth)
+    width: Math.min(Tokens.px(sheetWidth), parent ? Math.max(300, parent.width - 28) : sheetWidth)
     height: Math.min(naturalHeight, maxSheetHeight)
     padding: 0
 
@@ -123,28 +123,45 @@ Basic.Popup {
             color: theme.hairline
         }
 
-        // Responsive scrollable body container
-        Flickable {
-            id: bodyFlick
+        // Responsive scrollable body container with subtle bottom overflow fade
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentWidth: bodyFlick.width
-            contentHeight: bodyColumn.implicitHeight + Tokens.spaceLg * 2
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            interactive: contentHeight > height + 2
 
-            Basic.ScrollBar.vertical: Basic.ScrollBar {
-                policy: bodyFlick.contentHeight > bodyFlick.height + 2
-                        ? Basic.ScrollBar.AsNeeded : Basic.ScrollBar.AlwaysOff
+            Flickable {
+                id: bodyFlick
+                anchors.fill: parent
+                contentWidth: bodyFlick.width
+                contentHeight: bodyColumn.implicitHeight + Tokens.spaceLg * 2
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: contentHeight > height + 2
+
+                Basic.ScrollBar.vertical: Basic.ScrollBar {
+                    policy: bodyFlick.contentHeight > bodyFlick.height + 2
+                            ? Basic.ScrollBar.AsNeeded : Basic.ScrollBar.AlwaysOff
+                }
+
+                ColumnLayout {
+                    id: bodyColumn
+                    x: Tokens.spaceLg
+                    y: Tokens.spaceLg
+                    width: Math.max(0, bodyFlick.width - Tokens.spaceLg * 2)
+                    spacing: Tokens.spaceMd
+                }
             }
 
-            ColumnLayout {
-                id: bodyColumn
-                x: Tokens.spaceLg
-                y: Tokens.spaceLg
-                width: Math.max(0, bodyFlick.width - Tokens.spaceLg * 2)
-                spacing: Tokens.spaceMd
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 24
+                visible: bodyFlick.contentHeight > bodyFlick.height + 4 && !bodyFlick.atYEnd
+                radius: theme.cardRadius > 0 ? theme.cardRadius : 14
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "transparent" }
+                    GradientStop { position: 1.0; color: theme.glassFillStrong }
+                }
             }
         }
     }

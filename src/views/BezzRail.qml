@@ -142,6 +142,7 @@ Item {
 
                 PillBadge {
                     visible: root.width >= 310
+                    maxWidth: root.width < 365 ? 112 : 162
                     text: bezz.effectiveHarnessBadge
                     variant: bezz.osAgentActive ? "accent" : "mono"
                 }

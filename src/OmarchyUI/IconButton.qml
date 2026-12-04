@@ -23,6 +23,10 @@ Basic.AbstractButton {
         NumberAnimation { duration: Tokens.durationMicro; easing.type: Easing.OutCubic }
     }
 
+    HoverHandler {
+        cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
+
     background: Rectangle {
         radius: control.circular ? control.width / 2 : (theme.controlRadius > 0 ? theme.controlRadius : 8)
         color: {

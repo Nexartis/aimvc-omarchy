@@ -994,10 +994,16 @@ Basic.ApplicationWindow {
             }
         }
 
-        RowLayout {
+        Flow {
             Layout.fillWidth: true
             Layout.topMargin: Tokens.spaceXs
             spacing: Tokens.spaceSm
+
+            ActionButton {
+                variant: "primary"
+                text: qsTr("Done")
+                onClicked: settingsSheet.close()
+            }
 
             ActionButton {
                 visible: backend.customPlaylistCount > 0
@@ -1005,14 +1011,6 @@ Basic.ApplicationWindow {
                 iconName: "trash"
                 text: qsTr("Clear custom M3U playlists")
                 onClicked: backend.clearCustomPlaylists()
-            }
-
-            Item { Layout.fillWidth: true }
-
-            ActionButton {
-                variant: "primary"
-                text: qsTr("Done")
-                onClicked: settingsSheet.close()
             }
         }
     }
@@ -1040,6 +1038,7 @@ Basic.ApplicationWindow {
                     { key: "↑ / ↓", desc: qsTr("Previous / next channel") },
                     { key: "G", desc: qsTr("Toggle channel guide") },
                     { key: "J", desc: qsTr("Ask Bezz AI curator") },
+                    { key: "Shift+J", desc: qsTr("Bezz OS Agent permissions") },
                     { key: "Ctrl+K", desc: qsTr("Command palette") },
                     { key: "E", desc: qsTr("Edit smart playlist") },
                     { key: "Ctrl+Z", desc: qsTr("Undo playlist edit") },

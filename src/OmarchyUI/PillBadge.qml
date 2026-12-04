@@ -8,8 +8,9 @@ Rectangle {
     property string text: ""
     property string variant: "subtle" // "live", "accent", "subtle", "mono"
     property bool pulsing: variant === "live"
+    property int maxWidth: 0
 
-    implicitWidth: pillRow.implicitWidth + 16
+    implicitWidth: maxWidth > 0 ? Math.min(maxWidth, pillRow.implicitWidth + 16) : (pillRow.implicitWidth + 16)
     implicitHeight: 22
     radius: theme.radius > 0 ? Math.min(theme.radius, 11) : 4
     color: {
@@ -47,7 +48,9 @@ Rectangle {
         }
 
         Text {
+            Layout.maximumWidth: root.maxWidth > 0 ? Math.max(24, root.maxWidth - (root.variant === "live" ? 28 : 16)) : 10000
             text: root.text
+            elide: Text.ElideRight
             font.family: root.variant === "mono" ? Tokens.monoFamily : Tokens.sansFamily
             font.pixelSize: Tokens.fontCaption
             font.weight: root.variant === "mono" ? Font.Medium : Font.DemiBold
