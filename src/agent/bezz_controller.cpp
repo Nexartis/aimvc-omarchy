@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 
 #include "backend.h"
+#include "cast/cast_manager.h"
 #include "platform/fs_util.h"
 
 namespace {
@@ -904,6 +905,16 @@ QJsonArray BezzController::mcpToolSpecs() {
              {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
               {QStringLiteral("confirmed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
              {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_list_cast_targets"),
+             QStringLiteral("Discover and list LAN screens & cast receivers (Chromecast, DLNA/UPnP TVs, AirPlay, Kodi, HDMI) plus active cast / QR relay status."),
+             {{QStringLiteral("refresh"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}}),
+        spec(QStringLiteral("bezz_cast_to_device"),
+             QStringLiteral("Cast the active stream to a LAN deviceId (or pass 'lan_web' to start the opt-in LAN Web Receiver + QR link)."),
+             {{QStringLiteral("deviceId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
+             {QStringLiteral("deviceId")}),
+        spec(QStringLiteral("bezz_stop_cast"),
+             QStringLiteral("Stop active casting and tear down the opt-in LAN Web Receiver relay."),
+             {}),
     };
 }
 
@@ -968,6 +979,25 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
                          {QStringLiteral("addedCount"), added},
                          {QStringLiteral("note"), note}});
             });
+        return;
+    }
+
+    if (toolName == QStringLiteral("bezz_list_cast_targets")) {
+        if (!m_cast) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}});
+            return;
+        }
+        const bool wantRefresh = args.contains(QStringLiteral("refresh"))
+                                     ? args.value(QStringLiteral("refresh")).toBool(false)
+                                     : (m_cast->deviceCount() == 0);
+        if (wantRefresh) {
+            m_cast->discoverDevices();
+            QTimer::singleShot(2500, this, [this, respond = std::move(respond)] {
+                respond(invokeMcpTool(QStringLiteral("bezz_list_cast_targets"), {}));
+            });
+            return;
+        }
+        respond(invokeMcpTool(toolName, args));
         return;
     }
 
@@ -1083,6 +1113,59 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         const QString id = args.value(QStringLiteral("channelId")).toString();
         const bool removed = m_backend->removeSmartChannel(id);
         return {{QStringLiteral("ok"), removed}, {QStringLiteral("channelId"), id}};
+    }
+
+    if (toolName == QStringLiteral("bezz_list_cast_targets")) {
+        if (!m_cast)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}};
+        QJsonArray arr;
+        for (const QVariant &v : m_cast->devices())
+            arr.append(QJsonObject::fromVariantMap(v.toMap()));
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("lanIp"), m_cast->lanIp()},
+            {QStringLiteral("discovering"), m_cast->discovering()},
+            {QStringLiteral("casting"), m_cast->casting()},
+            {QStringLiteral("activeDeviceId"), m_cast->activeDeviceId()},
+            {QStringLiteral("activeDeviceName"), m_cast->activeDeviceName()},
+            {QStringLiteral("activeProtocol"), m_cast->activeProtocol()},
+            {QStringLiteral("activeState"), m_cast->activeState()},
+            {QStringLiteral("relayActive"), m_cast->relayActive()},
+            {QStringLiteral("relayUrl"), m_cast->relayUrl()},
+            {QStringLiteral("devices"), arr},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_cast_to_device")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        if (!m_cast)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}};
+        const QString deviceId = args.value(QStringLiteral("deviceId")).toString().trimmed();
+        if (deviceId.isEmpty())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_device_id")}};
+        m_agentActedRecently = true;
+        const bool ok = m_cast->castToDevice(deviceId);
+        return {
+            {QStringLiteral("ok"), ok},
+            {QStringLiteral("casting"), m_cast->casting()},
+            {QStringLiteral("activeDeviceId"), m_cast->activeDeviceId()},
+            {QStringLiteral("activeDeviceName"), m_cast->activeDeviceName()},
+            {QStringLiteral("activeProtocol"), m_cast->activeProtocol()},
+            {QStringLiteral("relayActive"), m_cast->relayActive()},
+            {QStringLiteral("relayUrl"), m_cast->relayUrl()},
+            {QStringLiteral("statusMessage"), m_cast->statusMessage()},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_stop_cast")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        if (!m_cast)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}};
+        m_agentActedRecently = true;
+        m_cast->stopCasting();
+        return {{QStringLiteral("ok"), true}, {QStringLiteral("casting"), false}, {QStringLiteral("relayActive"), false}};
     }
 
     return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unknown_tool: ") + toolName}};

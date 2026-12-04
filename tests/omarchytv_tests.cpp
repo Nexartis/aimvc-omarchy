@@ -26,6 +26,10 @@
 #include "agent/mcp_loopback.h"
 #include "agent/omarchy_host_probe.h"
 #include "backend.h"
+#include "cast/cast_manager.h"
+#include "cast/cast_protocols.h"
+#include "cast/cast_relay_server.h"
+#include "cast/qr_matrix.h"
 #include "connectors/content_connector.h"
 #include "playlist_codec.h"
 #include "playlist_items_model.h"
@@ -759,6 +763,8 @@ private slots:
         QTemporaryDir cfgDir, stateDir, dataDir;
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
+        CastManager castManager(&backend, false);
+        bezz.setCastManager(&castManager);
         bezz.sendMessage("What's live right now on AIMVC?");
         QVERIFY(bezz.chatEntries().size() >= 3);
         const QVariantMap reply = bezz.chatEntries().last().toMap();
@@ -840,6 +846,157 @@ private slots:
             "{\"mode\":\"hls\",\"streamUrl\":\"https://www.musicvideochannel.ai/api/hls/partner/omarchytv/playlist.m3u8?sid=abc\",\"refreshAfter\":3600,\"channel\":{\"name\":\"AIMVC\"}}");
         QVERIFY(sess.ok);
         QCOMPARE(sess.refreshAfterSec, 3600);
+    }
+
+    void castProtocolsQrAndRelaySecurity() {
+        // 1. ISO/IEC 18004 QR Matrix encoder produces valid square finder matrix for LAN URLs.
+        const QrMatrix qr = QrMatrix::encode("http://192.168.1.42:49152/?t=0123456789abcdef0123456789abcdef0123456789abcdef");
+        QVERIFY(qr.isValid());
+        QVERIFY(qr.size >= 29 && qr.size <= 57);
+        QVERIFY(qr.at(0, 0));
+        QVERIFY(qr.at(6, 0));
+        QVERIFY(qr.at(0, 6));
+        QVERIFY(qr.at(3, 3));
+        QVERIFY(!qr.at(1, 1));
+        QCOMPARE(qr.toVariantList().size(), qr.size * qr.size);
+        QVERIFY(!QrMatrix::encode(QString()).isValid());
+
+        // 2. Avahi mDNS parser handles Chromecast, AirPlay (with UTF-8 octal unescaping & AirPlay 2 pk), and Kodi.
+        const QByteArray avahiOut =
+            "=;wlan0;IPv4;Living\\032Room\\032TV;_googlecast._tcp;local;chromecast.local;192.168.1.50;8009;\"fn=Living Room TV\" \"md=Chromecast Ultra\" \"id=abc123\"\n"
+            "=;wlan0;IPv4;AIMVC\\226\\128\\153s\\032Mac\\032mini;AirPlay Remote Video;local;macmini.local;192.168.1.51;7000;\"model=Mac14,3\" \"pk=deadbeef\" \"pi=1111\"\n"
+            "=;wlan0;IPv4;MediaBox;_xbmc-jsonrpc._tcp;local;kodi.local;192.168.1.52;8080;\"txtvers=1\"\n";
+        const auto mdnsDevs = CastProtocols::parseAvahiBrowseOutput(avahiOut);
+        QCOMPARE(mdnsDevs.size(), 3);
+        QCOMPARE(mdnsDevs[0].protocol, QString("chromecast"));
+        QCOMPARE(mdnsDevs[0].name, QString("Living Room TV"));
+        QCOMPARE(mdnsDevs[0].model, QString("Chromecast Ultra"));
+        QCOMPARE(mdnsDevs[0].port, 8009);
+        QCOMPARE(mdnsDevs[1].protocol, QString("airplay"));
+        QVERIFY(mdnsDevs[1].name.contains("Mac mini"));
+        QVERIFY(mdnsDevs[1].requiresAirPlay2Pairing);
+        QCOMPARE(mdnsDevs[2].protocol, QString("kodi"));
+        QCOMPARE(mdnsDevs[2].port, 8080);
+
+        // 3. SSDP + UPnP Device Description XML + DLNA SOAP AVTransport builder.
+        QString loc, usn, srv;
+        const QByteArray ssdpReply =
+            "HTTP/1.1 200 OK\r\n"
+            "LOCATION: http://192.168.1.60:8060/dial/dd.xml\r\n"
+            "USN: uuid:1234::urn:schemas-upnp-org:device:MediaRenderer:1\r\n"
+            "SERVER: Roku/12.5 UPnP/1.0\r\n\r\n";
+        QVERIFY(CastProtocols::parseSsdpResponse(ssdpReply, &loc, &usn, &srv));
+        QCOMPARE(loc, QString("http://192.168.1.60:8060/dial/dd.xml"));
+
+        const QByteArray upnpXml =
+            "<?xml version=\"1.0\"?><root><device>"
+            "<friendlyName>Studio OLED TV</friendlyName><modelName>LG C3</modelName>"
+            "<serviceList><service>"
+            "<serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>"
+            "<controlURL>/AVTransport/control</controlURL>"
+            "</service></serviceList></device></root>";
+        CastDevice dlnaDev;
+        QVERIFY(CastProtocols::parseUpnpDeviceDescription(upnpXml, QUrl(loc), &dlnaDev));
+        QCOMPARE(dlnaDev.name, QString("Studio OLED TV"));
+        QCOMPARE(dlnaDev.model, QString("LG C3"));
+        QCOMPARE(dlnaDev.controlUrl, QString("http://192.168.1.60:8060/AVTransport/control"));
+
+        const QByteArray soap = CastProtocols::buildDlnaSetUriSoap(
+            "https://www.musicvideochannel.ai/live.m3u8?a=1&b=2", "AIMVC <Live>", true);
+        QVERIFY(soap.contains("SetAVTransportURI"));
+        QVERIFY(soap.contains("&amp;b=2"));
+        QVERIFY(soap.contains("application/vnd.apple.mpegurl"));
+
+        // 4. CastV2 protobuf wire encode/decode round-trip.
+        CastV2Message outMsg;
+        outMsg.sourceId = "sender-0";
+        outMsg.destinationId = "receiver-0";
+        outMsg.ns = "urn:x-cast:com.google.cast.receiver";
+        outMsg.payloadUtf8 = "{\"type\":\"LAUNCH\",\"appId\":\"CC1AD845\"}";
+        const QByteArray frame = CastProtocols::encodeCastV2Frame(outMsg);
+        QVERIFY(frame.size() > 4);
+        CastV2Message inMsg;
+        QVERIFY(CastProtocols::decodeCastV2Message(frame.mid(4), &inMsg));
+        QCOMPARE(inMsg.sourceId, outMsg.sourceId);
+        QCOMPARE(inMsg.destinationId, outMsg.destinationId);
+        QCOMPARE(inMsg.ns, outMsg.ns);
+        QCOMPARE(inMsg.payloadUtf8, outMsg.payloadUtf8);
+
+        // 5. Hyprland multi-monitor JSON parser (returns monitor targets when >= 2 monitors).
+        const QByteArray hyprJson =
+            "[{\"name\":\"eDP-1\",\"description\":\"Laptop\",\"width\":1920,\"height\":1080,\"focused\":true},"
+            "{\"name\":\"HDMI-A-1\",\"description\":\"Living Room OLED\",\"width\":3840,\"height\":2160,\"focused\":false}]";
+        const auto mons = CastProtocols::parseHyprlandMonitorsJson(hyprJson);
+        QCOMPARE(mons.size(), 2);
+        QCOMPARE(mons[1].host, QString("HDMI-A-1"));
+        QCOMPARE(mons[1].badge, QString("HDMI"));
+
+        // 6. CastRelayServer opt-in security: 403 without token, 200 clean-feed with token, 206 byte-range local media.
+        QTemporaryDir mediaDir;
+        const QString mp4Path = mediaDir.filePath("clip.mp4");
+        QVERIFY(write(mp4Path, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+
+        CastRelayServer relay;
+        QVERIFY(relay.start(0));
+        QVERIFY(relay.isRunning());
+        QVERIFY(relay.port() > 0);
+        relay.updateMedia("Test Video", "Local", "LOCAL", QString(), false, true, mp4Path);
+
+        QNetworkAccessManager nam;
+        auto httpGet = [&](const QUrl &url, const QByteArray &range = {}) -> QPair<int, QByteArray> {
+            QNetworkRequest req(url);
+            if (!range.isEmpty())
+                req.setRawHeader("Range", range);
+            QNetworkReply *reply = nam.get(req);
+            QEventLoop loop;
+            connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray body = reply->readAll();
+            reply->deleteLater();
+            return {status, body};
+        };
+
+        const auto unauth = httpGet(QUrl(QString("http://127.0.0.1:%1/").arg(relay.port())));
+        QCOMPARE(unauth.first, 403);
+
+        const auto wrongTok = httpGet(QUrl(QString("http://127.0.0.1:%1/?t=badtoken").arg(relay.port())));
+        QCOMPARE(wrongTok.first, 403);
+
+        const auto okHtml = httpGet(QUrl(relay.receiverUrl("127.0.0.1")));
+        QCOMPARE(okHtml.first, 200);
+        QVERIFY(okHtml.second.contains("AI Music Video Channel"));
+
+        const auto partial = httpGet(QUrl(relay.mediaUrl("127.0.0.1")), "bytes=4-13");
+        QCOMPARE(partial.first, 206);
+        QCOMPARE(partial.second, QByteArray("456789ABCD"));
+
+        relay.stop();
+        QVERIFY(!relay.isRunning());
+
+        // 7. CastManager + Bezz MCP cast tools (start LAN Web Receiver & stop cleanly).
+        QTemporaryDir cfgDir, stDir, dDir;
+        Backend be(cfgDir.path());
+        CastManager cm(&be, false);
+        BezzController bezz(&be, stDir.path(), dDir.path(), true, false);
+        bezz.setCastManager(&cm);
+
+        const QJsonObject castResp = bezz.invokeMcpTool("bezz_cast_to_device", {{"deviceId", "lan_web"}});
+        QVERIFY(castResp.value("ok").toBool());
+        QVERIFY(cm.casting());
+        QVERIFY(cm.relayActive());
+        QVERIFY(cm.qrSize() >= 21);
+        QVERIFY(cm.relayUrl().contains("/?t="));
+
+        const QJsonObject listResp = bezz.invokeMcpTool("bezz_list_cast_targets", {});
+        QVERIFY(listResp.value("ok").toBool());
+        QVERIFY(listResp.value("casting").toBool());
+        QVERIFY(listResp.value("relayActive").toBool());
+
+        const QJsonObject stopResp = bezz.invokeMcpTool("bezz_stop_cast", {});
+        QVERIFY(stopResp.value("ok").toBool());
+        QVERIFY(!cm.casting());
+        QVERIFY(!cm.relayActive());
     }
 
     void themeFallsBack() {
@@ -1039,6 +1196,8 @@ private slots:
         Theme theme(dir.path());
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
+        CastManager castManager(&backend, false);
+        bezz.setCastManager(&castManager);
 
         QQmlApplicationEngine engine;
         engine.addImportPath(QStringLiteral("qrc:/"));
@@ -1051,6 +1210,7 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("bezz", &bezz);
+        engine.rootContext()->setContextProperty("castManager", &castManager);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1189,6 +1349,16 @@ private slots:
         QVERIFY(enrollSheet->property("height").toDouble() <= window->height());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!enrollSheet->property("visible").toBool());
+
+        // Multi-protocol Cast & QR sheet opens cleanly via C shortcut at extreme 460x380 tile.
+        auto *castSheet = window->findChild<QObject *>("castSheet");
+        QVERIFY(castSheet);
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(castSheet->property("opened").toBool());
+        QVERIFY(castSheet->property("width").toDouble() <= window->width());
+        QVERIFY(castSheet->property("height").toDouble() <= window->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!castSheet->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

@@ -25,6 +25,7 @@ Item {
     signal toggleMiniModeRequested()
     signal toggleFullscreenRequested()
     signal openCommandPaletteRequested()
+    signal openCastRequested()
     signal openSettingsRequested()
     signal openShortcutsRequested()
     signal editActivePlaylistRequested()
@@ -176,6 +177,18 @@ Item {
                     active: root.bezzOpen
                     tooltip: qsTr("Ask Bezz curator (J)")
                     onClicked: root.toggleBezzRequested()
+                }
+
+                IconButton {
+                    iconName: "cast"
+                    iconSize: 15
+                    buttonSize: 32
+                    circular: true
+                    active: castManager.casting
+                    tooltip: castManager.casting
+                             ? qsTr("Casting to %1 (C)").arg(castManager.activeDeviceName)
+                             : qsTr("Cast to TV or screen (C)")
+                    onClicked: root.openCastRequested()
                 }
 
                 IconButton {

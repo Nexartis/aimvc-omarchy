@@ -65,6 +65,7 @@ Basic.Popup {
         // Built-in commands
         const cmds = [
             { title: qsTr("Ask Bezz AI curator"), subtitle: qsTr("Co-Drive"), icon: "bot", shortcut: "J", actionId: "bezz" },
+            { title: qsTr("Cast to TV or screen"), subtitle: qsTr("Multi-screen"), icon: "cast", shortcut: "C", actionId: "cast" },
             { title: qsTr("Surprise Me (Bezz crate-dig)"), subtitle: qsTr("Bezz VJ"), icon: "sparkles", shortcut: "", actionId: "bezzSurprise" },
             { title: backend.enrolled ? qsTr("Sentinel device enrolled") : qsTr("Enroll device"), subtitle: "Sentinel", icon: "shield", shortcut: "", actionId: "enroll" },
             { title: qsTr("New playlist"), subtitle: qsTr("Playlist Studio"), icon: "folder", shortcut: "", actionId: "newPlaylist" },

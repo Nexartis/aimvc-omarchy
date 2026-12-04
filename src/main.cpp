@@ -19,6 +19,7 @@
 #include "agent/bezz_controller.h"
 #include "agent/mcp_loopback.h"
 #include "backend.h"
+#include "cast/cast_manager.h"
 #include "platform/app_identity.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
@@ -145,6 +146,8 @@ int main(int argc, char *argv[]) {
     });
 
     BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
+    CastManager castManager(&backend, !lookMode);
+    bezz.setCastManager(&castManager);
     AppIdentity identity;
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
     MprisService mpris(identity);
@@ -187,6 +190,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("bezz", &bezz);
+    engine.rootContext()->setContextProperty("castManager", &castManager);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

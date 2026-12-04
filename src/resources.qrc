@@ -28,6 +28,7 @@
     <file>views/SharePlaylistSheet.qml</file>
     <file>views/ImportPlaylistSheet.qml</file>
     <file>views/EnrollSheet.qml</file>
+    <file>views/CastSheet.qml</file>
   </qresource>
   <qresource prefix="/icons">
     <file alias="play.svg">../assets/icons/play.svg</file>
@@ -73,6 +74,7 @@
     <file alias="edit-3.svg">../assets/icons/edit-3.svg</file>
     <file alias="heart-pulse.svg">../assets/icons/heart-pulse.svg</file>
     <file alias="external-link.svg">../assets/icons/external-link.svg</file>
+    <file alias="cast.svg">../assets/icons/cast.svg</file>
   </qresource>
   <qresource prefix="/brand">
     <file alias="aimvc-moon-hero.jpg">../assets/brand/aimvc-moon-hero.jpg</file>

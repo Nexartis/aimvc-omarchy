@@ -55,6 +55,7 @@ Basic.ApplicationWindow {
                                       || commandPalette.opened || bezzConsentSheet.opened
                                       || playlistEditorSheet.opened || sharePlaylistSheet.opened
                                       || importPlaylistSheet.opened || enrollSheet.opened
+                                      || castSheet.opened
     readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused
     readonly property bool shouldShowHud: {
         if (modalOpen)
@@ -136,6 +137,8 @@ Basic.ApplicationWindow {
             bezzConsentSheet.open()
         } else if (actionId === "enroll") {
             enrollSheet.open()
+        } else if (actionId === "cast") {
+            castSheet.open()
         } else if (actionId === "askBezz") {
             bezzOpen = true
             bezzRail.focusPrompt()
@@ -243,6 +246,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.pokeHud() } }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addSheet.open() }
+    Shortcut { sequence: "C"; enabled: !win.typing; onActivated: castSheet.opened ? castSheet.close() : castSheet.open() }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: settingsSheet.open() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpSheet.opened ? helpSheet.close() : helpSheet.open() }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: win.togglePlayPause() }
@@ -268,6 +272,10 @@ Basic.ApplicationWindow {
         onActivated: {
             if (importPlaylistSheet.opened)
                 importPlaylistSheet.close()
+            else if (castSheet.opened)
+                castSheet.close()
+            else if (enrollSheet.opened)
+                enrollSheet.close()
             else if (sharePlaylistSheet.opened)
                 sharePlaylistSheet.close()
             else if (playlistEditorSheet.opened)
@@ -348,6 +356,7 @@ Basic.ApplicationWindow {
         onToggleMiniModeRequested: win.toggleMiniMode()
         onToggleFullscreenRequested: win.toggleFullscreen()
         onOpenCommandPaletteRequested: commandPalette.open()
+        onOpenCastRequested: castSheet.open()
         onOpenSettingsRequested: settingsSheet.open()
         onOpenShortcutsRequested: helpSheet.open()
         onEditActivePlaylistRequested: {
@@ -518,6 +527,15 @@ Basic.ApplicationWindow {
                 onClicked: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt() }
             }
             IconButton {
+                iconName: "cast"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                active: castManager.casting
+                tooltip: qsTr("Cast to TV or screen (C)")
+                onClicked: castSheet.open()
+            }
+            IconButton {
                 iconName: "sparkles"
                 iconSize: 15
                 buttonSize: 32
@@ -657,6 +675,12 @@ Basic.ApplicationWindow {
     // 7f. Sentinel One-Time Email & Ed25519 Machine Enrollment Sheet.
     EnrollSheet {
         id: enrollSheet
+        rightToLeft: win.rightToLeft
+    }
+
+    // 7g. Multi-Protocol LAN Cast & QR Second-Screen Sheet (C).
+    CastSheet {
+        id: castSheet
         rightToLeft: win.rightToLeft
     }
 
@@ -1126,6 +1150,7 @@ Basic.ApplicationWindow {
                     { key: "I", desc: qsTr("Toggle stream telemetry") },
                     { key: "M", desc: qsTr("Mute or unmute") },
                     { key: "R", desc: qsTr("Reload stream") },
+                    { key: "C", desc: qsTr("Cast to TV or screen") },
                     { key: "A / S", desc: qsTr("Add M3U / Settings") },
                     { key: "? / Q", desc: qsTr("Shortcuts / Quit") }
                 ]

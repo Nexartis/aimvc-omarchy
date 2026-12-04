@@ -69,6 +69,14 @@ add_library(omarchytv_core STATIC
   src/backend.cpp
   src/connectors/content_connector.h
   src/connectors/content_connector.cpp
+  src/cast/qr_matrix.h
+  src/cast/qr_matrix.cpp
+  src/cast/cast_protocols.h
+  src/cast/cast_protocols.cpp
+  src/cast/cast_relay_server.h
+  src/cast/cast_relay_server.cpp
+  src/cast/cast_manager.h
+  src/cast/cast_manager.cpp
   src/agent/bezz_controller.h
   src/agent/bezz_controller.cpp
 )

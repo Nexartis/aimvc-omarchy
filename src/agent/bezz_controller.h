@@ -15,6 +15,7 @@
 #include "connectors/content_connector.h"
 
 class Backend;
+class CastManager;
 
 // Bezz — Native OmarchyTV AI Curator & Co-Drive Agent Controller.
 // Supports "Follow Omarchy OS Default" (watching ~/.config/omarchy/defaults/agent
@@ -54,6 +55,8 @@ public:
     explicit BezzController(Backend *backend, const QString &stateDir = {}, const QString &dataDir = {},
                             bool mockHost = false, bool startServer = true, const QString &omarchyDefaultsDir = {},
                             QObject *parent = nullptr);
+
+    void setCastManager(CastManager *castManager) { m_cast = castManager; }
 
     QVariantMap hostInfo() const { return m_hostInfo.toVariantMap(); }
     QVariantMap consent() const { return m_consent.toVariantMap(); }
@@ -142,6 +145,7 @@ private:
 
     AppIdentity m_identity;
     Backend *m_backend = nullptr;
+    CastManager *m_cast = nullptr;
     QString m_dataDir;
     bool m_mockHost = false;
     OmarchyHostInfo m_hostInfo;
