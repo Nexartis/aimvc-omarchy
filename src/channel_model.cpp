@@ -84,9 +84,14 @@ void ChannelFilterModel::setSearchQuery(const QString &query) {
     const QString cleaned = query.trimmed();
     if (m_searchQuery == cleaned)
         return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     beginFilterChange();
     m_searchQuery = cleaned;
     endFilterChange();
+#else
+    m_searchQuery = cleaned;
+    invalidateFilter();
+#endif
     emit filterChanged();
     emit countChanged();
 }
@@ -95,9 +100,14 @@ void ChannelFilterModel::setCategoryFilter(const QString &category) {
     const QString cleaned = category.trimmed().isEmpty() ? QStringLiteral("all") : category.trimmed().toLower();
     if (m_categoryFilter == cleaned)
         return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     beginFilterChange();
     m_categoryFilter = cleaned;
     endFilterChange();
+#else
+    m_categoryFilter = cleaned;
+    invalidateFilter();
+#endif
     emit filterChanged();
     emit countChanged();
 }
