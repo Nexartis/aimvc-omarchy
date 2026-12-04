@@ -15,7 +15,9 @@ Item {
     Image {
         id: glyph
         anchors.fill: parent
-        source: root.name.length > 0 ? ("qrc:/icons/" + root.name + ".svg") : ""
+        source: root.name.length > 0
+                ? (skin.iconRevision >= 0 ? skin.resolveIconUrl(root.name) : "")
+                : ""
         sourceSize.width: root.size * 2
         sourceSize.height: root.size * 2
         fillMode: Image.PreserveAspectFit

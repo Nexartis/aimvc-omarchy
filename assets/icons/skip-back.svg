@@ -1,1 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20" fill="#ffffff"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#ffffff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+<path d="M18.2 5.6 9.4 12l8.8 6.4V5.6Z" fill="#ffffff"/>
+  <line x1="5.8" y1="5.6" x2="5.8" y2="18.4" stroke-width="2.1"/>
+</svg>

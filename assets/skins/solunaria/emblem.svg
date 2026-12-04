@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <defs>
+    <linearGradient id="solGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7df9d"/>
+      <stop offset="50%" stop-color="#d4a84b"/>
+      <stop offset="100%" stop-color="#9e7425"/>
+    </linearGradient>
+  </defs>
+  <circle cx="24" cy="24" r="20" fill="none" stroke="url(#solGold)" stroke-width="1.8"/>
+  <circle cx="24" cy="24" r="16.2" fill="none" stroke="#d4a84b" stroke-opacity="0.45" stroke-width="1"/>
+  <polygon points="24.00,9.50 25.76,19.75 34.25,13.75 28.25,22.24 38.50,24.00 28.25,25.76 34.25,34.25 25.76,28.25 24.00,38.50 22.24,28.25 13.75,34.25 19.75,25.76 9.50,24.00 19.75,22.24 13.75,13.75 22.24,19.75" fill="url(#solGold)" stroke="#f7df9d" stroke-width="0.6" stroke-linejoin="round"/>
+  <circle cx="24" cy="24" r="2.6" fill="#080a0e" stroke="#f7df9d" stroke-width="1"/>
+  <circle cx="24" cy="4" r="1.6" fill="#2fa89c"/>
+  <circle cx="44" cy="24" r="1.4" fill="#c84b8a"/>
+</svg>

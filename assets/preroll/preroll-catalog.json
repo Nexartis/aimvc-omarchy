@@ -1,6 +1,7 @@
 {
   "version": 1,
-  "description": "AIMVC local Bezz broadcast bumpers & pre-roll loops. Drop extra .mp4/.webm clips into ~/.local/share/aimvc/preroll/ to expand the rotation automatically.",
+  "skin": "aimvc-lunar",
+  "description": "AIMVC (aimvc-lunar) local Bezz broadcast bumpers & pre-roll loops.",
   "clips": [
     {
       "id": "bezz-clock-check",

@@ -41,6 +41,7 @@
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
+#include "platform/skin_manager.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 
@@ -1319,10 +1320,12 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
+        SkinManager skin(dir.path() + "/user-skins");
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         bezz.setCastManager(&castManager);
+        bezz.setSkinManager(&skin);
         DesktopWindowController desktopWin;
 
         // Verify pure desktop-anchored shell expansion geometry math (center, dragged, resized, edge-clamped).
@@ -1350,6 +1353,7 @@ private slots:
         });
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("skin", &skin);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("bezz", &bezz);
         engine.rootContext()->setContextProperty("castManager", &castManager);
@@ -1556,7 +1560,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 12);
+        QCOMPARE(specs.size(), 13);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -1596,6 +1600,7 @@ private slots:
         QVERIFY(seenNames.contains("bezz_list_cast_targets"));
         QVERIFY(seenNames.contains("bezz_cast_to_device"));
         QVERIFY(seenNames.contains("bezz_stop_cast"));
+        QVERIFY(seenNames.contains("bezz_set_skin"));
 
         // 2. Exact `agy mcp list` parser rejects substring collisions and distinguishes enabled vs disabled.
         const QString sampleList =
@@ -1677,6 +1682,56 @@ private slots:
             QVERIFY(bundled.count() >= 3);
             QVERIFY(bundled.current().fileUrl.isLocalFile());
         }
+    }
+
+    void skinManagerDiscoveryAndSwitching() {
+        QTemporaryDir userSkinsDir;
+        const QString repoSkins = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../assets/skins");
+        QVERIFY2(QFileInfo::exists(repoSkins), qPrintable("Missing bundled skins dir: " + repoSkins));
+
+        // 1. Discovers both bundled skins (`aimvc-lunar` first, then `solunaria`).
+        SkinManager sm(userSkinsDir.path(), repoSkins);
+        QVERIFY(sm.availableSkins().size() >= 2);
+        QCOMPARE(sm.activeSkinId(), QString("aimvc-lunar"));
+        QVERIFY(sm.backdropUrl().isLocalFile());
+        QVERIFY(sm.brandMarkUrl().isLocalFile());
+        QCOMPARE(sm.backdropWidth(), 1376);
+        QCOMPARE(sm.backdropHeight(), 768);
+        QCOMPARE(sm.resolveIconUrl("sparkles").toString(), QString("qrc:/icons/sparkles.svg"));
+
+        // 2. Switching to `solunaria` loads custom hammered-gold palette, sacred-geometry icon overrides, and preroll dir.
+        const int revBefore = sm.iconRevision();
+        QVERIFY(sm.setActiveSkinId("solunaria"));
+        QCOMPARE(sm.activeSkinId(), QString("solunaria"));
+        QVERIFY(sm.iconRevision() > revBefore);
+        QCOMPARE(sm.activePalette().colors.value("accent").name().toLower(), QString("#d4a84b"));
+        QVERIFY(sm.resolveIconUrl("sparkles").isLocalFile());
+        QVERIFY(sm.resolveIconUrl("sparkles").toLocalFile().endsWith("/solunaria/icons/sparkles.svg"));
+        // Non-overridden icon cleanly falls back to base Teenage Engineering qrc:/icons/
+        QCOMPARE(sm.resolveIconUrl("play").toString(), QString("qrc:/icons/play.svg"));
+        QVERIFY(!sm.activePrerollDir().isEmpty());
+        QVERIFY(QFileInfo::exists(sm.activePrerollDir() + "/solunaria-astrolabe-clock.mp4"));
+        {
+            QTemporaryDir emptyPrerollUser;
+            PrerollCatalog skinPreroll(emptyPrerollUser.path());
+            skinPreroll.setSkinPrerollDir(sm.activePrerollDir());
+            QVERIFY(skinPreroll.count() >= 3);
+            QVERIFY(skinPreroll.current().id.startsWith("solunaria-"));
+        }
+
+        // 3. Unknown skin returns false without breaking active skin.
+        QVERIFY(!sm.setActiveSkinId("does-not-exist"));
+        QCOMPARE(sm.activeSkinId(), QString("solunaria"));
+
+        // 4. Custom user drop-in skin is discovered automatically.
+        QDir(userSkinsDir.path()).mkpath("custom-neon");
+        QVERIFY(write(userSkinsDir.filePath("custom-neon/skin.json"),
+                      "{\"id\":\"custom-neon\",\"name\":\"Custom Neon\",\"subtitle\":\"User skin\","
+                      "\"palette\":{\"accent\":\"#ff00aa\",\"secondary\":\"#00ffcc\"}}"));
+        sm.reload();
+        QVERIFY(sm.setActiveSkinId("custom-neon"));
+        QCOMPARE(sm.activeSkinName(), QString("Custom Neon"));
+        QCOMPARE(sm.activePalette().colors.value("accent").name().toLower(), QString("#ff00aa"));
     }
 };
 

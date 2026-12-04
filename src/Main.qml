@@ -223,6 +223,9 @@ Basic.ApplicationWindow {
             settingsSheet.open()
         } else if (actionId === "shortcuts") {
             helpSheet.open()
+        } else if (actionId === "switchSkin") {
+            if (skin.setActiveSkinId(payload))
+                backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
         }
         pokeHud()
     }
@@ -1064,10 +1067,155 @@ Basic.ApplicationWindow {
             onToggled: function(val) { backend.musicVideoChannelEnabled = val }
         }
 
+        // Visual Skin Picker (AIMVC Lunar, Solunaria, + user drop-in skins)
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Tokens.spaceSm
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spaceSm
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        text: qsTr("Visual skin")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBody
+                        font.weight: Font.Medium
+                        color: theme.foreground
+                    }
+
+                    Text {
+                        text: qsTr("Switches backdrop, brand crest, icons, fractal geometry, and Bezz bumpers")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontCaption
+                        color: theme.mutedText
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                ActionButton {
+                    variant: "ghost"
+                    iconName: "refresh"
+                    text: qsTr("Reload skins")
+                    implicitHeight: 28
+                    onClicked: {
+                        skin.reload()
+                        backend.showToast(qsTr("Reloaded skins"))
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: skin.availableSkins
+
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isCurrent: modelData.id === skin.activeSkinId
+
+                        Layout.fillWidth: true
+                        implicitHeight: skinRow.implicitHeight + 16
+                        radius: theme.controlRadius
+                        color: isCurrent
+                               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                               : (skinCardMouse.containsMouse ? theme.surfaceRaised : theme.surface1)
+                        border.width: isCurrent ? 1.5 : 1
+                        border.color: isCurrent ? theme.accent : theme.hairline
+
+                        RowLayout {
+                            id: skinRow
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: Tokens.spaceSm
+
+                            // 3-dot palette preview swatch
+                            Rectangle {
+                                implicitWidth: 44
+                                implicitHeight: 28
+                                radius: 7
+                                color: modelData.background || "#090a10"
+                                border.width: 1
+                                border.color: Qt.rgba(1, 1, 1, 0.16)
+
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 4
+
+                                    Rectangle {
+                                        width: 10
+                                        height: 10
+                                        radius: 5
+                                        color: modelData.accent || "#818cf8"
+                                    }
+
+                                    Rectangle {
+                                        width: 10
+                                        height: 10
+                                        radius: 5
+                                        color: modelData.secondary || "#38bdf8"
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+
+                                Text {
+                                    text: modelData.name || modelData.id
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: Tokens.fontBody
+                                    font.weight: isCurrent ? Font.DemiBold : Font.Medium
+                                    color: theme.foreground
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+
+                                Text {
+                                    visible: (modelData.subtitle || "").length > 0
+                                    text: modelData.subtitle || ""
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: Tokens.fontCaption
+                                    color: theme.mutedText
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            PillBadge {
+                                visible: isCurrent
+                                text: qsTr("ACTIVE")
+                                variant: "accent"
+                            }
+                        }
+
+                        MouseArea {
+                            id: skinCardMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (skin.setActiveSkinId(modelData.id))
+                                    backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         ToggleRow {
             Layout.fillWidth: true
-            title: qsTr("AIMVC Studio Obsidian theme")
-            description: qsTr("Use official AIMVC broadcast colors (turn off to follow your Omarchy theme)")
+            title: qsTr("Use active skin palette")
+            description: qsTr("Use the selected skin's colors (turn off to follow your Omarchy desktop theme)")
             checked: backend.aimvcBrandTheme
             onToggled: function(val) { backend.aimvcBrandTheme = val }
         }

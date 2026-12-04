@@ -50,6 +50,7 @@ EXPECTED_TOOLS = {
     "bezz_list_cast_targets",
     "bezz_cast_to_device",
     "bezz_stop_cast",
+    "bezz_set_skin",
 }
 
 
@@ -690,6 +691,27 @@ def main() -> int:
             return "unconfirmed refused + confirmed delete succeeded"
 
         qa.check("bezz_remove_channel confirmation gate & cleanup", s5_remove_confirmation_gate)
+
+        def s5_skin_switching() -> str:
+            orig = mcp_call_tool(port, token, "bezz_get_state").get("activeSkinId", "aimvc-lunar")
+            try:
+                sw = mcp_call_tool(port, token, "bezz_set_skin", {"skinId": "solunaria"})
+                if not sw.get("ok") or sw.get("activeSkinId") != "solunaria":
+                    raise RuntimeError(f"bezz_set_skin(solunaria) failed: {sw}")
+                st = mcp_call_tool(port, token, "bezz_get_state")
+                if st.get("activeSkinId") != "solunaria":
+                    raise RuntimeError(f"State did not reflect solunaria: {st}")
+                preroll_title = st.get("currentPrerollTitle", "")
+                if "Astrolabe" not in preroll_title and "Ziggurat" not in preroll_title and "Lyre" not in preroll_title:
+                    raise RuntimeError(f"Solunaria skin did not activate Solunaria bumper pack: {preroll_title!r}")
+                bad = mcp_call_tool(port, token, "bezz_set_skin", {"skinId": "nonexistent-skin-xyz"})
+                if bad.get("ok"):
+                    raise RuntimeError(f"Unknown skin unexpectedly succeeded: {bad}")
+                return f"solunaria active (bumper={preroll_title!r}), unknown rejected, restored {orig}"
+            finally:
+                mcp_call_tool(port, token, "bezz_set_skin", {"skinId": orig or "aimvc-lunar"})
+
+        qa.check("bezz_set_skin live hot-swap & skin bumper sync", s5_skin_switching)
     finally:
         # Guaranteed cleanup so Tony's real playlists are never polluted.
         for leftover in list(qa_channel_ids):
@@ -760,7 +782,7 @@ def main() -> int:
             env = os.environ.copy()
             env["QT_QPA_PLATFORM"] = "offscreen"
             res = subprocess.run(
-                [str(test_bin), "windowLoadsAndAnswersTheKeyboard", "oaeiSchemaAndMcpRegistrationAudit"],
+                [str(test_bin), "windowLoadsAndAnswersTheKeyboard", "oaeiSchemaAndMcpRegistrationAudit", "skinManagerDiscoveryAndSwitching"],
                 capture_output=True, text=True, env=env, timeout=30,
             )
             if res.returncode != 0:

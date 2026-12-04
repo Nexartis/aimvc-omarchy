@@ -11,8 +11,10 @@ buffering a stream. Operators can drop additional custom MP4/WebM Bezz clips int
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import shutil
 import subprocess
 from pathlib import Path
 import cairo
@@ -23,17 +25,60 @@ SECONDS = 4
 FRAMES = FPS * SECONDS
 TAU = math.pi * 2.0
 
-OUT_DIR = Path(__file__).resolve().parent.parent / "assets" / "preroll"
+ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = ROOT / "assets" / "preroll"
 
-# AIMVC Obsidian Broadcast Palette
-BG_DARK = (0.045, 0.042, 0.075)
-BG_DEEP = (0.025, 0.024, 0.045)
-ACCENT = (0.58, 0.42, 0.98)       # AIMVC Violet
-ACCENT_BRIGHT = (0.74, 0.62, 1.0)
-CYAN = (0.20, 0.86, 0.96)         # Neon Cyan
-MAGENTA = (0.94, 0.34, 0.72)      # Synth Pink
-WHITE = (0.96, 0.96, 0.99)
-MUTED = (0.55, 0.56, 0.68)
+THEMES = {
+    "aimvc-lunar": {
+        "bg_dark": (0.043, 0.051, 0.082),
+        "bg_deep": (0.024, 0.028, 0.047),
+        "accent": (0.506, 0.549, 0.973),         # Lunar Indigo #818cf8
+        "accent_bright": (0.690, 0.725, 1.0),
+        "cyan": (0.220, 0.741, 0.973),           # Electric Cyan #38bdf8
+        "magenta": (0.753, 0.518, 0.988),        # Orbit Violet #c084fc
+        "white": (0.957, 0.965, 0.984),
+        "muted": (0.560, 0.610, 0.720),
+        "out_dir": ROOT / "assets" / "skins" / "aimvc-lunar" / "preroll",
+        "sync_default_preroll": True,
+        "labels": {
+            "clock": ("bezz-clock-check", "Bezz Checking His Watch", "Bezz is checking the broadcast clock...", "BEZZ · CHECKING THE CLOCK"),
+            "walk": ("bezz-walk-loop", "Bezz Walking the Lunar Beat", "Bezz is digging through the crates...", "BEZZ · DIGGING THE CRATES"),
+            "decks": ("bezz-booth-decks", "Bezz Cueing the Booth Decks", "Bezz is cueing up the next track...", "BEZZ · CUEING THE DECKS"),
+        },
+    },
+    "solunaria": {
+        "bg_dark": (0.047, 0.055, 0.075),        # Basalt Obsidian
+        "bg_deep": (0.027, 0.032, 0.045),
+        "accent": (0.831, 0.659, 0.294),         # Hammered Old Gold #d4a84b
+        "accent_bright": (0.969, 0.875, 0.616),  # Burnished Gold #f7df9d
+        "cyan": (0.184, 0.659, 0.612),           # Eridu Teal #2fa89c
+        "magenta": (0.784, 0.294, 0.541),        # Anbar Magenta #c84b8a
+        "white": (0.949, 0.918, 0.851),          # Limestone Parchment #f2ead9
+        "muted": (0.620, 0.588, 0.518),
+        "out_dir": ROOT / "assets" / "skins" / "solunaria" / "preroll",
+        "sync_default_preroll": False,
+        "labels": {
+            "clock": ("solunaria-astrolabe-clock", "Bezz Reading the Astrolabe", "Bezz is aligning the celestial astrolabe...", "BEZZ · ASTROLABE CLOCK"),
+            "walk": ("solunaria-ziggurat-walk", "Bezz Walking the Ziggurat", "Bezz is carrying golden tablets along the terrace...", "BEZZ · ZIGGURAT TERRACE"),
+            "decks": ("solunaria-lyre-console", "Bezz Cueing the Great Lyre", "Bezz is tuning the Great Lyre console...", "BEZZ · GREAT LYRE CONSOLE"),
+        },
+    },
+}
+
+# Active palette globals (switched per skin before rendering)
+BG_DARK = THEMES["aimvc-lunar"]["bg_dark"]
+BG_DEEP = THEMES["aimvc-lunar"]["bg_deep"]
+ACCENT = THEMES["aimvc-lunar"]["accent"]
+ACCENT_BRIGHT = THEMES["aimvc-lunar"]["accent_bright"]
+CYAN = THEMES["aimvc-lunar"]["cyan"]
+MAGENTA = THEMES["aimvc-lunar"]["magenta"]
+WHITE = THEMES["aimvc-lunar"]["white"]
+MUTED = THEMES["aimvc-lunar"]["muted"]
+ACTIVE_HUD = {
+    "clock": "BEZZ · CHECKING THE CLOCK",
+    "walk": "BEZZ · DIGGING THE CRATES",
+    "decks": "BEZZ · CUEING THE DECKS",
+}
 
 
 def rounded_rect(ctx: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
@@ -350,7 +395,7 @@ def render_clock_check(ctx: cairo.Context, phase: float) -> None:
     blink = (0.48 < phase < 0.52) or (0.93 < phase < 0.96)
     draw_bezz_head(ctx, bx, by - 88 + bob, 1.05, look_x, look_y, blink, phase, tilt=0.09 * watch_lift)
 
-    draw_broadcast_frame_hud(ctx, phase, "BEZZ · CHECKING THE CLOCK")
+    draw_broadcast_frame_hud(ctx, phase, ACTIVE_HUD["clock"])
 
 
 # ── Bumper 2: Bezz Walking the Lunar Beat (Seamless Stride Loop) ────────────
@@ -521,7 +566,7 @@ def render_walk_loop(ctx: cairo.Context, phase: float) -> None:
         ctx.line_to(nx + 13, ny - 15)
         ctx.stroke()
 
-    draw_broadcast_frame_hud(ctx, phase, "BEZZ · DIGGING THE CRATES")
+    draw_broadcast_frame_hud(ctx, phase, ACTIVE_HUD["walk"])
 
 
 # ── Bumper 3: Bezz Spinning the Broadcast Booth Decks ───────────────────────
@@ -633,7 +678,7 @@ def render_booth_decks(ctx: cairo.Context, phase: float) -> None:
     ctx.set_line_width(2.6)
     ctx.stroke()
 
-    draw_broadcast_frame_hud(ctx, phase, "BEZZ · CUEING THE DECKS")
+    draw_broadcast_frame_hud(ctx, phase, ACTIVE_HUD["decks"])
 
 
 BUMPERS = [
@@ -690,31 +735,72 @@ def encode_bumper(out_path: Path, renderer) -> None:
         raise RuntimeError(f"ffmpeg exited with {rc} encoding {out_path}")
 
 
-def main() -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+def render_skin_bumpers(skin_id: str) -> None:
+    global BG_DARK, BG_DEEP, ACCENT, ACCENT_BRIGHT, CYAN, MAGENTA, WHITE, MUTED, ACTIVE_HUD
+    cfg = THEMES[skin_id]
+    BG_DARK = cfg["bg_dark"]
+    BG_DEEP = cfg["bg_deep"]
+    ACCENT = cfg["accent"]
+    ACCENT_BRIGHT = cfg["accent_bright"]
+    CYAN = cfg["cyan"]
+    MAGENTA = cfg["magenta"]
+    WHITE = cfg["white"]
+    MUTED = cfg["muted"]
+    labels = cfg["labels"]
+    ACTIVE_HUD = {
+        "clock": labels["clock"][3],
+        "walk": labels["walk"][3],
+        "decks": labels["decks"][3],
+    }
+
+    out_dir: Path = cfg["out_dir"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    specs = [
+        ("clock", ["loading", "buffering", "retry", "connecting"], render_clock_check),
+        ("walk", ["connecting", "loading", "switching", "idle"], render_walk_loop),
+        ("decks", ["switching", "buffering", "connecting", "loading"], render_booth_decks),
+    ]
     manifest_clips = []
-    for item in BUMPERS:
-        out_path = OUT_DIR / item["file"]
-        print(f"Rendering {out_path.name} ({FRAMES} frames @ {FPS}fps)...", flush=True)
-        encode_bumper(out_path, item["renderer"])
+    for key, moods, renderer in specs:
+        clip_id, title, caption, _ = labels[key]
+        filename = f"{clip_id}.mp4"
+        out_path = out_dir / filename
+        print(f"[{skin_id}] Rendering {filename} ({FRAMES} frames @ {FPS}fps)...", flush=True)
+        encode_bumper(out_path, renderer)
         size_kb = out_path.stat().st_size / 1024.0
-        print(f"  -> {out_path.name} ({size_kb:.1f} KB)", flush=True)
+        print(f"  -> {out_path} ({size_kb:.1f} KB)", flush=True)
         manifest_clips.append({
-            "id": item["id"],
-            "title": item["title"],
-            "caption": item["caption"],
-            "file": item["file"],
-            "moods": item["moods"],
+            "id": clip_id,
+            "title": title,
+            "caption": caption,
+            "file": filename,
+            "moods": moods,
         })
 
-    catalog_path = OUT_DIR / "preroll-catalog.json"
     catalog = {
         "version": 1,
-        "description": "AIMVC local Bezz broadcast bumpers & pre-roll loops. Drop extra .mp4/.webm clips into ~/.local/share/aimvc/preroll/ to expand the rotation automatically.",
+        "skin": skin_id,
+        "description": f"AIMVC ({skin_id}) local Bezz broadcast bumpers & pre-roll loops.",
         "clips": manifest_clips,
     }
+    catalog_path = out_dir / "preroll-catalog.json"
     catalog_path.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote catalog: {catalog_path}")
+    print(f"[{skin_id}] Wrote catalog: {catalog_path}")
+
+    if cfg.get("sync_default_preroll"):
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        for p in out_dir.iterdir():
+            shutil.copy2(p, OUT_DIR / p.name)
+        print(f"[{skin_id}] Synced default fallback bumpers into {OUT_DIR}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate AIMVC skin Bezz pre-roll bumpers.")
+    parser.add_argument("--skin", choices=["all", *THEMES.keys()], default="all")
+    args = parser.parse_args()
+    targets = list(THEMES.keys()) if args.skin == "all" else [args.skin]
+    for skin_id in targets:
+        render_skin_bumpers(skin_id)
 
 
 if __name__ == "__main__":

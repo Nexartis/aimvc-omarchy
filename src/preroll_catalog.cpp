@@ -74,23 +74,51 @@ PrerollCatalog::PrerollCatalog(const QString &userDir, const QString &bundledDir
     reload();
 }
 
+void PrerollCatalog::setSkinPrerollDir(const QString &dirPath) {
+    if (m_skinPrerollDir == dirPath)
+        return;
+    m_skinPrerollDir = dirPath;
+    reload();
+}
+
 void PrerollCatalog::reload() {
     const QString previousId = (m_currentIndex >= 0 && m_currentIndex < m_clips.size())
                                    ? m_clips.at(m_currentIndex).id
                                    : QString();
     m_clips.clear();
 
-    // 1. Ensure user custom drop-in directory exists and scan it FIRST so custom Bezz
-    //    clips take priority and can even override bundled clips by ID.
-    QDir().mkpath(m_userDir);
-    loadDirectory(m_userDir, /*markCustom=*/true);
+    // Detect `~/.local` local-prefix installs where `m_userDir` (`~/.local/share/aimvc/preroll`)
+    // also holds the CMake-installed default `preroll-catalog.json`. In that case, an active
+    // skin's own bumper pack (e.g. `skins/solunaria/preroll/`) MUST take precedence over the
+    // installed default fallback pack, while still respecting any custom clips the user dropped in!
+    const QStringList searchDirs = defaultSearchDirs(m_bundledDir);
+    const QString cleanUser = QDir::cleanPath(m_userDir);
+    bool userDirIsInstalledDefault = false;
+    for (const QString &d : searchDirs) {
+        if (QDir::cleanPath(d) == cleanUser) {
+            userDirIsInstalledDefault = true;
+            break;
+        }
+    }
 
-    // 2. Scan bundled/installed preroll directories for default Bezz loops.
-    for (const QString &dir : defaultSearchDirs(m_bundledDir)) {
-        if (QDir::cleanPath(dir) == QDir::cleanPath(m_userDir))
-            continue;
-        if (QFileInfo::exists(dir))
-            loadDirectory(dir, /*markCustom=*/false);
+    // 1. User custom drop-in directory takes top priority when distinct from installed defaults.
+    QDir().mkpath(m_userDir);
+    if (!userDirIsInstalledDefault)
+        loadDirectory(m_userDir, /*markCustom=*/true);
+
+    // 2. Active skin's bespoke bumper pack (e.g. skins/solunaria/preroll/).
+    const int beforeSkin = static_cast<int>(m_clips.size());
+    if (!m_skinPrerollDir.isEmpty() && QFileInfo::exists(m_skinPrerollDir))
+        loadDirectory(m_skinPrerollDir, /*markCustom=*/false);
+
+    // 3. Shared bundled fallback bumper pack (used when the active skin has no own preroll pack).
+    if (static_cast<int>(m_clips.size()) == beforeSkin) {
+        for (const QString &dir : searchDirs) {
+            if (!userDirIsInstalledDefault && QDir::cleanPath(dir) == cleanUser)
+                continue;
+            if (QFileInfo::exists(dir))
+                loadDirectory(dir, /*markCustom=*/false);
+        }
     }
 
     m_currentIndex = -1;

@@ -107,6 +107,25 @@ Basic.Popup {
             }
         }
 
+        // Visual Skins
+        const skins = skin.availableSkins
+        for (let s = 0; s < skins.length; ++s) {
+            const sk = skins[s]
+            const label = qsTr("Skin: %1").arg(sk.name)
+            const sub = sk.id === skin.activeSkinId ? qsTr("Active skin") : (sk.subtitle || qsTr("Visual skin"))
+            const hay = (label + " " + sk.id + " " + sub).toLowerCase()
+            if (q.length === 0 || hay.indexOf(q) >= 0) {
+                out.push({
+                    title: label,
+                    subtitle: sub,
+                    icon: "layers",
+                    shortcut: "",
+                    actionId: "switchSkin",
+                    payload: sk.id
+                })
+            }
+        }
+
         if (q.length >= 2) {
             out.push({
                 title: qsTr("Ask Bezz: \"%1\"").arg(query.trim()),

@@ -37,6 +37,8 @@ add_library(omarchy_platform STATIC
   src/platform/single_instance.cpp
   src/platform/desktop_window_controller.h
   src/platform/desktop_window_controller.cpp
+  src/platform/skin_manager.h
+  src/platform/skin_manager.cpp
 )
 target_include_directories(omarchy_platform PUBLIC src)
 target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Quick Qt6::Network Qt6::DBus OpenSSL::Crypto)
@@ -114,3 +116,4 @@ install(FILES share/aimvc.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/meta
 install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)
 install(DIRECTORY assets/preroll DESTINATION ${CMAKE_INSTALL_DATADIR}/aimvc)
+install(DIRECTORY assets/skins DESTINATION ${CMAKE_INSTALL_DATADIR}/aimvc)

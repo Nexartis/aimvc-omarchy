@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "id": "aimvc-lunar",
+  "name": "AIMVC Lunar",
+  "subtitle": "24/7 Orbital Broadcast · MusicVideoChannel Inspired",
+  "author": "AIMVC",
+  "palette": {
+    "light": false,
+    "background": "#090a10",
+    "foreground": "#f4f6fb",
+    "accent": "#818cf8",
+    "secondary": "#38bdf8",
+    "muted": "#8e96ad",
+    "red": "#f43f5e",
+    "green": "#10b981",
+    "yellow": "#f59e0b",
+    "blue": "#6366f1",
+    "magenta": "#c084fc",
+    "cyan": "#38bdf8"
+  },
+  "typography": {
+    "displayFamily": "Poppins",
+    "bodyFamily": "Poppins",
+    "monoFamily": "JetBrains Mono",
+    "heroHeadline": "AI Music Video Channel",
+    "heroTagline": "Live orbital broadcast · smart playlists · zero-friction LAN cast"
+  },
+  "stage": {
+    "backdrop": "backdrop.jpg",
+    "backdropWidth": 1376,
+    "backdropHeight": 768,
+    "backdropOpacity": 0.96,
+    "backdropBiasXLandscape": 0.60,
+    "backdropBiasXPortrait": 0.78,
+    "backdropBiasY": 0.50,
+    "brandMark": "brand-mark.svg",
+    "emblem": "emblem.svg",
+    "tvPlacement": {
+      "leftLandmark": 0.155,
+      "rightLandmark": 0.685,
+      "topLandmark": 0.365,
+      "perspectiveAngle": 7.5,
+      "bezelRadius": 12,
+      "ambientSpill": true
+    },
+    "fractal": {
+      "enabled": true,
+      "centerX": -0.7436438870371587,
+      "centerY": 0.1318259042053120,
+      "zoom": 1.0,
+      "intensity": 0.72
+    }
+  }
+}

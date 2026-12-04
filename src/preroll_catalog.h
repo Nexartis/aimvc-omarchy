@@ -30,6 +30,7 @@ public:
     explicit PrerollCatalog(const QString &userDir = {}, const QString &bundledDir = {});
 
     void reload();
+    void setSkinPrerollDir(const QString &dirPath);
 
     QString userDirectory() const { return m_userDir; }
     int count() const { return static_cast<int>(m_clips.size()); }
@@ -50,6 +51,7 @@ private:
 
     QString m_userDir;
     QString m_bundledDir;
+    QString m_skinPrerollDir;
     QList<PrerollClip> m_clips;
     int m_currentIndex = -1;
     int m_rotationCursor = 0;

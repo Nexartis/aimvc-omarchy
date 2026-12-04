@@ -565,7 +565,21 @@ void Backend::setAimvcBrandTheme(bool enabled) {
     m_aimvcBrandTheme = enabled;
     saveConfig();
     emit settingsChanged();
-    showToast(enabled ? tr("AIMVC Studio Obsidian theme") : tr("Following Omarchy desktop theme"));
+    showToast(enabled ? tr("Using active skin palette") : tr("Following Omarchy desktop theme"));
+}
+
+void Backend::setActiveSkinId(const QString &skinId) {
+    const QString clean = skinId.trimmed().toLower();
+    if (clean.isEmpty() || m_activeSkinId == clean)
+        return;
+    m_activeSkinId = clean;
+    saveConfig();
+    emit settingsChanged();
+}
+
+void Backend::setPrerollSkinDir(const QString &dirPath) {
+    m_preroll.setSkinPrerollDir(dirPath);
+    emit prerollChanged();
 }
 
 void Backend::setAutoTuneOnLaunch(bool enabled) {
@@ -2079,6 +2093,11 @@ void Backend::loadConfig() {
         m_mvcOrigin = obj.value("mvcOrigin").toString().trimmed();
     if (obj.contains("aimvcBrandTheme"))
         m_aimvcBrandTheme = obj.value("aimvcBrandTheme").toBool(true);
+    if (obj.contains("activeSkinId")) {
+        const QString s = obj.value("activeSkinId").toString().trimmed().toLower();
+        if (!s.isEmpty())
+            m_activeSkinId = s;
+    }
     if (obj.contains("autoTuneOnLaunch"))
         m_autoTuneOnLaunch = obj.value("autoTuneOnLaunch").toBool(false);
     if (obj.contains("uiZoom"))
@@ -2129,6 +2148,7 @@ void Backend::saveConfig() const {
     obj.insert("musicVideoChannelEnabled", m_mvcEnabled);
     obj.insert("mvcOrigin", m_mvcOrigin);
     obj.insert("aimvcBrandTheme", m_aimvcBrandTheme);
+    obj.insert("activeSkinId", m_activeSkinId);
     obj.insert("autoTuneOnLaunch", m_autoTuneOnLaunch);
     obj.insert("uiZoom", m_uiZoom);
     obj.insert("ambientMode", m_ambientMode);

@@ -18,7 +18,8 @@ inline float lerp(float a, float b, float t) {
     return a + (b - a) * t;
 }
 
-void computeFields(int w, int h, std::vector<float> &nuField, std::vector<float> &swirlField,
+void computeFields(int w, int h, double centerX, double centerY, double zoomFactor,
+                   std::vector<float> &nuField, std::vector<float> &swirlField,
                    std::vector<float> &angleField, std::vector<float> &vignette) {
     const int n = w * h;
     nuField.assign(static_cast<size_t>(n), -1.0f);
@@ -33,10 +34,9 @@ void computeFields(int w, int h, std::vector<float> &nuField, std::vector<float>
     const double halfW = 0.5 * static_cast<double>(w);
     const double halfH = 0.5 * static_cast<double>(h);
 
-    // Seahorse Valley spiral corridor — rich curling micro-detail filaments.
-    constexpr double kCenterX = -0.743643887037151;
-    constexpr double kCenterY = 0.131825904205330;
-    constexpr double kScale = 0.022;
+    const double kCenterX = centerX;
+    const double kCenterY = centerY;
+    const double kScale = 0.022 / std::max(0.2, zoomFactor);
     constexpr double kRot = -0.38; // Subtle diagonal sweep (~ -22 deg)
     const double cosR = std::cos(kRot);
     const double sinR = std::sin(kRot);
@@ -263,6 +263,37 @@ void FractalBackdrop::setIntensity(double val) {
     update();
 }
 
+void FractalBackdrop::setCenterX(double val) {
+    if (qFuzzyCompare(m_centerX + 10.0, val + 10.0))
+        return;
+    m_centerX = val;
+    m_nuField.clear();
+    m_dirtyFrame = true;
+    emit appearanceChanged();
+    update();
+}
+
+void FractalBackdrop::setCenterY(double val) {
+    if (qFuzzyCompare(m_centerY + 10.0, val + 10.0))
+        return;
+    m_centerY = val;
+    m_nuField.clear();
+    m_dirtyFrame = true;
+    emit appearanceChanged();
+    update();
+}
+
+void FractalBackdrop::setZoomFactor(double val) {
+    const double clamped = qBound(0.2, val, 20.0);
+    if (qFuzzyCompare(m_zoomFactor + 1.0, clamped + 1.0))
+        return;
+    m_zoomFactor = clamped;
+    m_nuField.clear();
+    m_dirtyFrame = true;
+    emit appearanceChanged();
+    update();
+}
+
 void FractalBackdrop::updateTimerState() {
     if (m_running && isVisible()) {
         if (!m_tickTimer.isActive())
@@ -285,7 +316,8 @@ void FractalBackdrop::ensureFieldUpToDate(int targetW, int targetH) {
         return;
     m_fieldW = targetW;
     m_fieldH = targetH;
-    computeFields(m_fieldW, m_fieldH, m_nuField, m_swirlField, m_angleField, m_vignette);
+    computeFields(m_fieldW, m_fieldH, m_centerX, m_centerY, m_zoomFactor,
+                  m_nuField, m_swirlField, m_angleField, m_vignette);
 }
 
 void FractalBackdrop::rebuildFrameImage() {
@@ -306,7 +338,7 @@ QImage FractalBackdrop::renderPreviewImage(int w, int h, double phase) const {
     const int cw = qBound(32, w, 1024);
     const int ch = qBound(32, h, 1024);
     std::vector<float> nu, sw, ang, vig;
-    computeFields(cw, ch, nu, sw, ang, vig);
+    computeFields(cw, ch, m_centerX, m_centerY, m_zoomFactor, nu, sw, ang, vig);
     QImage out;
     shadeFrame(out, cw, ch, nu, sw, ang, vig, m_baseColor, m_accentColor, m_secondaryColor,
                m_lightMode, phase, m_intensity);

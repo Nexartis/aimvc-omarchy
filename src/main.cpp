@@ -26,6 +26,7 @@
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
 #include "platform/single_instance.h"
+#include "platform/skin_manager.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
 
@@ -45,26 +46,6 @@ void registerBundledFonts() {
     };
     for (const char *path : kFonts)
         QFontDatabase::addApplicationFont(QString::fromLatin1(path));
-}
-
-Theme::Palette aimvcObsidianPalette() {
-    Theme::Palette p;
-    p.light = false;
-    p.colors = {
-        {QStringLiteral("background"), QColor(QStringLiteral("#09090B"))},
-        {QStringLiteral("foreground"), QColor(QStringLiteral("#EDE7DF"))},
-        {QStringLiteral("accent"), QColor(QStringLiteral("#7C5FB8"))},
-        {QStringLiteral("selection"), QColor(QStringLiteral("#2D1E4A"))},
-        {QStringLiteral("muted"), QColor(QStringLiteral("#8A858E"))},
-        {QStringLiteral("red"), QColor(QStringLiteral("#EF4444"))},
-        {QStringLiteral("green"), QColor(QStringLiteral("#10B981"))},
-        {QStringLiteral("yellow"), QColor(QStringLiteral("#F59E0B"))},
-        {QStringLiteral("orange"), QColor(QStringLiteral("#F97316"))},
-        {QStringLiteral("blue"), QColor(QStringLiteral("#6366F1"))},
-        {QStringLiteral("magenta"), QColor(QStringLiteral("#624B9B"))},
-        {QStringLiteral("cyan"), QColor(QStringLiteral("#06B6D4"))},
-    };
-    return p;
 }
 
 } // namespace
@@ -144,20 +125,37 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    SkinManager skin;
 
-    // Default to AIMVC Studio Obsidian brand palette unless operator switched to
+    // Activate persisted skin (falling back to default `aimvc-lunar` if removed).
+    if (!skin.setActiveSkinId(backend.activeSkinId()))
+        backend.setActiveSkinId(skin.activeSkinId());
+
+    // Default to the active skin palette unless operator switched to
     // "Follow Omarchy desktop theme" or look mode is auditing a light Omarchy theme.
     const bool forceOmarchyTheme = qEnvironmentVariable("AIMVC_FOLLOW_OMARCHY_THEME") == QStringLiteral("1")
                                    || (lookMode && theme.light());
-    theme.setBrandPalette(aimvcObsidianPalette(), backend.aimvcBrandTheme() && !forceOmarchyTheme);
-    QObject::connect(&backend, &Backend::settingsChanged, &theme, [&theme, &backend, forceOmarchyTheme] {
-        if (!forceOmarchyTheme)
-            theme.setBrandPaletteEnabled(backend.aimvcBrandTheme());
+    auto syncSkinToRuntime = [&theme, &backend, &skin, forceOmarchyTheme] {
+        theme.setBrandPalette(skin.activePalette(), backend.aimvcBrandTheme() && !forceOmarchyTheme);
+        backend.setPrerollSkinDir(skin.activePrerollDir());
+    };
+    syncSkinToRuntime();
+
+    QObject::connect(&backend, &Backend::settingsChanged, &skin, [&skin, &backend, syncSkinToRuntime] {
+        if (skin.activeSkinId() != backend.activeSkinId())
+            skin.setActiveSkinId(backend.activeSkinId());
+        syncSkinToRuntime();
+    });
+    QObject::connect(&skin, &SkinManager::activeSkinChanged, &backend, [&skin, &backend, syncSkinToRuntime] {
+        if (backend.activeSkinId() != skin.activeSkinId())
+            backend.setActiveSkinId(skin.activeSkinId());
+        syncSkinToRuntime();
     });
 
     BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
     CastManager castManager(&backend, !lookMode);
     bezz.setCastManager(&castManager);
+    bezz.setSkinManager(&skin);
     AppIdentity identity;
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
     MprisService mpris(identity);
@@ -217,6 +215,7 @@ int main(int argc, char *argv[]) {
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("skin", &skin);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("bezz", &bezz);
     engine.rootContext()->setContextProperty("castManager", &castManager);

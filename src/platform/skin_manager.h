@@ -1,0 +1,179 @@
+#pragma once
+
+#include <QColor>
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QUrl>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include "platform/theme.h"
+
+struct SkinDescriptor {
+    QString id;
+    QString name;
+    QString subtitle;
+    QString author;
+    QString rootDir;
+    bool custom = false;
+
+    Theme::Palette palette;
+    QColor secondaryColor{QStringLiteral("#26d9f2")};
+
+    QString displayFamily = QStringLiteral("Poppins");
+    QString bodyFamily = QStringLiteral("Poppins");
+    QString monoFamily = QStringLiteral("JetBrains Mono");
+    QString heroHeadline = QStringLiteral("AI MUSIC\nVIDEO CHANNEL");
+    QString heroTagline = QStringLiteral("24/7 independent AI music videos, curated live around the clock.");
+
+    QUrl backdropUrl;
+    int backdropWidth = 1920;
+    int backdropHeight = 1080;
+    double backdropOpacity = 0.76;
+    double backdropBiasXLandscape = 0.50;
+    double backdropBiasXPortrait = 0.62;
+    double backdropBiasY = 0.42;
+
+    QUrl brandMarkUrl;
+    QUrl emblemUrl;
+
+    double tvLeftLandmark = 0.16;
+    double tvRightLandmark = 0.59;
+    double tvTopLandmark = 0.37;
+    double tvPerspectiveAngle = 8.0;
+    int tvBezelRadius = 12;
+    bool tvAmbientSpill = true;
+
+    bool fractalEnabled = true;
+    double fractalCenterX = -0.743643887;
+    double fractalCenterY = 0.131825904;
+    double fractalZoom = 1.0;
+    double fractalIntensity = 0.90;
+
+    QString iconsDir;
+    QString prerollDir;
+
+    QVariantMap toVariantMap() const;
+};
+
+// Declarative, hot-swappable Skin Package Manager for AIMVC.
+// Discovers bundled skins (share/aimvc/skins/<id>/skin.json) plus operator/community
+// drop-in skins in ~/.local/share/aimvc/skins/<id>/skin.json.
+// Exposes reactive QML bindings for backdrop art, brand crest, TV sightline landmarks,
+// Mandelbrot fractal parameters, typography, palette, per-skin icon overrides, and
+// skin-scoped Bezz pre-roll bumper packs.
+class SkinManager : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString activeSkinId READ activeSkinId WRITE setActiveSkinId NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString activeSkinName READ activeSkinName NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString activeSkinSubtitle READ activeSkinSubtitle NOTIFY activeSkinChanged)
+    Q_PROPERTY(QVariantList availableSkins READ availableSkins NOTIFY catalogChanged)
+    Q_PROPERTY(int skinCount READ skinCount NOTIFY catalogChanged)
+    Q_PROPERTY(QString skinsDirectory READ skinsDirectory CONSTANT)
+
+    Q_PROPERTY(QUrl backdropUrl READ backdropUrl NOTIFY activeSkinChanged)
+    Q_PROPERTY(int backdropWidth READ backdropWidth NOTIFY activeSkinChanged)
+    Q_PROPERTY(int backdropHeight READ backdropHeight NOTIFY activeSkinChanged)
+    Q_PROPERTY(double backdropOpacity READ backdropOpacity NOTIFY activeSkinChanged)
+    Q_PROPERTY(double backdropBiasXLandscape READ backdropBiasXLandscape NOTIFY activeSkinChanged)
+    Q_PROPERTY(double backdropBiasXPortrait READ backdropBiasXPortrait NOTIFY activeSkinChanged)
+    Q_PROPERTY(double backdropBiasY READ backdropBiasY NOTIFY activeSkinChanged)
+
+    Q_PROPERTY(QUrl brandMarkUrl READ brandMarkUrl NOTIFY activeSkinChanged)
+    Q_PROPERTY(QUrl emblemUrl READ emblemUrl NOTIFY activeSkinChanged)
+    Q_PROPERTY(QColor secondaryColor READ secondaryColor NOTIFY activeSkinChanged)
+
+    Q_PROPERTY(QString displayFamily READ displayFamily NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString bodyFamily READ bodyFamily NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString monoFamily READ monoFamily NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString heroHeadline READ heroHeadline NOTIFY activeSkinChanged)
+    Q_PROPERTY(QString heroTagline READ heroTagline NOTIFY activeSkinChanged)
+
+    Q_PROPERTY(double tvLeftLandmark READ tvLeftLandmark NOTIFY activeSkinChanged)
+    Q_PROPERTY(double tvRightLandmark READ tvRightLandmark NOTIFY activeSkinChanged)
+    Q_PROPERTY(double tvTopLandmark READ tvTopLandmark NOTIFY activeSkinChanged)
+    Q_PROPERTY(double tvPerspectiveAngle READ tvPerspectiveAngle NOTIFY activeSkinChanged)
+    Q_PROPERTY(int tvBezelRadius READ tvBezelRadius NOTIFY activeSkinChanged)
+    Q_PROPERTY(bool tvAmbientSpill READ tvAmbientSpill NOTIFY activeSkinChanged)
+
+    Q_PROPERTY(bool fractalEnabled READ fractalEnabled NOTIFY activeSkinChanged)
+    Q_PROPERTY(double fractalCenterX READ fractalCenterX NOTIFY activeSkinChanged)
+    Q_PROPERTY(double fractalCenterY READ fractalCenterY NOTIFY activeSkinChanged)
+    Q_PROPERTY(double fractalZoom READ fractalZoom NOTIFY activeSkinChanged)
+    Q_PROPERTY(double fractalIntensity READ fractalIntensity NOTIFY activeSkinChanged)
+
+    // Monotonic counter incremented on skin change so QML icon bindings re-evaluate cleanly.
+    Q_PROPERTY(int iconRevision READ iconRevision NOTIFY activeSkinChanged)
+
+public:
+    explicit SkinManager(const QString &userSkinsDir = {}, const QString &bundledSkinsDir = {},
+                         QObject *parent = nullptr);
+
+    Q_INVOKABLE void reload();
+    Q_INVOKABLE bool setActiveSkinId(const QString &skinId);
+    Q_INVOKABLE QUrl resolveIconUrl(const QString &iconName) const;
+
+    QString activeSkinId() const { return m_active.id; }
+    QString activeSkinName() const { return m_active.name; }
+    QString activeSkinSubtitle() const { return m_active.subtitle; }
+    QVariantList availableSkins() const;
+    int skinCount() const { return static_cast<int>(m_skins.size()); }
+    QString skinsDirectory() const { return m_userDir; }
+
+    const SkinDescriptor &activeSkin() const { return m_active; }
+    Theme::Palette activePalette() const { return m_active.palette; }
+    QString activePrerollDir() const { return m_active.prerollDir; }
+
+    QUrl backdropUrl() const { return m_active.backdropUrl; }
+    int backdropWidth() const { return m_active.backdropWidth; }
+    int backdropHeight() const { return m_active.backdropHeight; }
+    double backdropOpacity() const { return m_active.backdropOpacity; }
+    double backdropBiasXLandscape() const { return m_active.backdropBiasXLandscape; }
+    double backdropBiasXPortrait() const { return m_active.backdropBiasXPortrait; }
+    double backdropBiasY() const { return m_active.backdropBiasY; }
+
+    QUrl brandMarkUrl() const { return m_active.brandMarkUrl; }
+    QUrl emblemUrl() const { return m_active.emblemUrl; }
+    QColor secondaryColor() const { return m_active.secondaryColor; }
+
+    QString displayFamily() const { return m_active.displayFamily; }
+    QString bodyFamily() const { return m_active.bodyFamily; }
+    QString monoFamily() const { return m_active.monoFamily; }
+    QString heroHeadline() const { return m_active.heroHeadline; }
+    QString heroTagline() const { return m_active.heroTagline; }
+
+    double tvLeftLandmark() const { return m_active.tvLeftLandmark; }
+    double tvRightLandmark() const { return m_active.tvRightLandmark; }
+    double tvTopLandmark() const { return m_active.tvTopLandmark; }
+    double tvPerspectiveAngle() const { return m_active.tvPerspectiveAngle; }
+    int tvBezelRadius() const { return m_active.tvBezelRadius; }
+    bool tvAmbientSpill() const { return m_active.tvAmbientSpill; }
+
+    bool fractalEnabled() const { return m_active.fractalEnabled; }
+    double fractalCenterX() const { return m_active.fractalCenterX; }
+    double fractalCenterY() const { return m_active.fractalCenterY; }
+    double fractalZoom() const { return m_active.fractalZoom; }
+    double fractalIntensity() const { return m_active.fractalIntensity; }
+    int iconRevision() const { return m_iconRevision; }
+
+    static QString defaultUserSkinsDir();
+    static QStringList defaultSearchDirs(const QString &bundledOverride = {});
+    static SkinDescriptor builtinFallbackSkin();
+
+signals:
+    void activeSkinChanged();
+    void catalogChanged();
+
+private:
+    void scanDirectory(const QString &baseDir, bool markCustom);
+    bool loadSkinManifest(const QString &skinDir, bool markCustom, SkinDescriptor *out) const;
+
+    QString m_userDir;
+    QString m_bundledDir;
+    QList<SkinDescriptor> m_skins;
+    SkinDescriptor m_active;
+    int m_iconRevision = 1;
+};

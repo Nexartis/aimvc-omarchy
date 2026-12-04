@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "id": "solunaria",
+  "name": "Solunaria · Anunnaki Archive",
+  "subtitle": "Sevenfold Citadel · Star of Inanna · Gaia-BH21 Observatory",
+  "author": "Solunaria / Anunnaki Universe",
+  "palette": {
+    "light": false,
+    "background": "#080a0e",
+    "foreground": "#f2ead9",
+    "accent": "#d4a84b",
+    "secondary": "#2fa89c",
+    "muted": "#9a9382",
+    "red": "#d95b5b",
+    "green": "#2fa89c",
+    "yellow": "#e8c068",
+    "blue": "#2c5ea8",
+    "magenta": "#c84b8a",
+    "cyan": "#2fa89c"
+  },
+  "typography": {
+    "displayFamily": "Poppins",
+    "bodyFamily": "Poppins",
+    "monoFamily": "JetBrains Mono",
+    "heroHeadline": "Solunaria Observatory",
+    "heroTagline": "Sharru Citadel · House Inanna · Eridu deep-archive broadcasts"
+  },
+  "stage": {
+    "backdrop": "backdrop.jpg",
+    "backdropWidth": 1376,
+    "backdropHeight": 768,
+    "backdropOpacity": 0.96,
+    "backdropBiasXLandscape": 0.62,
+    "backdropBiasXPortrait": 0.80,
+    "backdropBiasY": 0.50,
+    "brandMark": "brand-mark.svg",
+    "emblem": "emblem.svg",
+    "tvPlacement": {
+      "leftLandmark": 0.165,
+      "rightLandmark": 0.675,
+      "topLandmark": 0.395,
+      "perspectiveAngle": 7.5,
+      "bezelRadius": 12,
+      "ambientSpill": true
+    },
+    "fractal": {
+      "enabled": true,
+      "centerX": -0.7453,
+      "centerY": 0.1127,
+      "zoom": 1.35,
+      "intensity": 0.64
+    }
+  }
+}

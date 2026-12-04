@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "skin": "solunaria",
+  "description": "AIMVC (solunaria) local Bezz broadcast bumpers & pre-roll loops.",
+  "clips": [
+    {
+      "id": "solunaria-astrolabe-clock",
+      "title": "Bezz Reading the Astrolabe",
+      "caption": "Bezz is aligning the celestial astrolabe...",
+      "file": "solunaria-astrolabe-clock.mp4",
+      "moods": [
+        "loading",
+        "buffering",
+        "retry",
+        "connecting"
+      ]
+    },
+    {
+      "id": "solunaria-ziggurat-walk",
+      "title": "Bezz Walking the Ziggurat",
+      "caption": "Bezz is carrying golden tablets along the terrace...",
+      "file": "solunaria-ziggurat-walk.mp4",
+      "moods": [
+        "connecting",
+        "loading",
+        "switching",
+        "idle"
+      ]
+    },
+    {
+      "id": "solunaria-lyre-console",
+      "title": "Bezz Cueing the Great Lyre",
+      "caption": "Bezz is tuning the Great Lyre console...",
+      "file": "solunaria-lyre-console.mp4",
+      "moods": [
+        "switching",
+        "buffering",
+        "connecting",
+        "loading"
+      ]
+    }
+  ]
+}

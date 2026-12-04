@@ -58,25 +58,27 @@ Item {
         const tight = h < 460
         const portrait = h > w * 1.04 || w < 680
         const dockReserve = tight ? 92 : (portrait ? 216 : 196)
-        const coverScale = Math.max(w / 1200.0, h / 630.0)
-        const imgW = 1200.0 * coverScale
-        const imgH = 630.0 * coverScale
-        const imgBiasX = portrait ? 0.62 : 0.50
+        const srcW = Math.max(320, skin.backdropWidth)
+        const srcH = Math.max(180, skin.backdropHeight)
+        const coverScale = Math.max(w / srcW, h / srcH)
+        const imgW = srcW * coverScale
+        const imgH = srcH * coverScale
+        const imgBiasX = portrait ? skin.backdropBiasXPortrait : skin.backdropBiasXLandscape
         const imgX = (w - imgW) * imgBiasX
-        const imgY = (h - imgH) * 0.40
+        const imgY = (h - imgH) * skin.backdropBiasY
 
         if (!portrait && !tight && w >= 820) {
-            const flagPoleX = Math.max(24, imgX + imgW * 0.175)
-            const astroLeftX = Math.min(w - 28, imgX + imgW * 0.595)
-            const flagBottomY = Math.max(58, imgY + imgH * 0.40)
-            const availW = Math.max(240, astroLeftX - flagPoleX - 20)
-            const availH = Math.max(135, h - flagBottomY - dockReserve - 16)
-            const tvW = Math.min(availW, availH * (16.0 / 9.0), w * 0.52)
+            const leftEdgeX = Math.max(24, imgX + imgW * skin.tvLeftLandmark)
+            const rightEdgeX = Math.min(w - 28, imgX + imgW * skin.tvRightLandmark)
+            const topEdgeY = Math.max(58, imgY + imgH * skin.tvTopLandmark)
+            const availW = Math.max(240, rightEdgeX - leftEdgeX - 18)
+            const availH = Math.max(135, h - topEdgeY - dockReserve - 16)
+            const tvW = Math.min(availW, availH * (16.0 / 9.0), w * 0.54)
             const tvH = tvW * (9.0 / 16.0)
-            const tvX = Math.max(24, astroLeftX - tvW - 22)
-            const tvY = Math.max(flagBottomY + 8,
+            const tvX = Math.max(24, rightEdgeX - tvW - 18)
+            const tvY = Math.max(topEdgeY + 6,
                                  Math.min(h - dockReserve - tvH - 16,
-                                          flagBottomY + Math.max(8, (availH - tvH) * 0.30)))
+                                          topEdgeY + Math.max(6, (availH - tvH) * 0.28)))
             return { x: tvX, y: tvY, width: tvW, height: tvH, angled: true }
         }
 
@@ -94,14 +96,16 @@ Item {
     readonly property bool portraitLike: height > width * 1.04 || width < 680
     readonly property bool tightTile: height < 460
 
-    // Consistent full-bleed Moon Astronaut & AI Flag background AT ALL TIMES (never shrinks/letterboxes).
-    readonly property real bgScale: Math.max(width / 1200.0, height / 630.0)
-    readonly property real bgW: 1200.0 * bgScale
-    readonly property real bgH: 630.0 * bgScale
-    readonly property real bgX: (width - bgW) * (portraitLike ? 0.62 : 0.50)
-    readonly property real bgY: (height - bgH) * 0.40
+    // Consistent full-bleed skin backdrop AT ALL TIMES (never shrinks/letterboxes).
+    readonly property real bgScale: Math.max(width / Math.max(320, skin.backdropWidth),
+                                             height / Math.max(180, skin.backdropHeight))
+    readonly property real bgW: Math.max(320, skin.backdropWidth) * bgScale
+    readonly property real bgH: Math.max(180, skin.backdropHeight) * bgScale
+    readonly property real bgX: (width - bgW) * (portraitLike ? skin.backdropBiasXPortrait : skin.backdropBiasXLandscape)
+    readonly property real bgY: (height - bgH) * skin.backdropBiasY
 
-    readonly property var tvRect: computeTvRect(width, height)
+    // Include skin.iconRevision in binding so layout recalculates immediately on skin switch.
+    readonly property var tvRect: (skin.iconRevision >= 0) ? computeTvRect(width, height) : computeTvRect(width, height)
     readonly property real tvX: tvRect.x
     readonly property real tvY: tvRect.y
     readonly property real tvW: tvRect.width
@@ -127,17 +131,20 @@ Item {
     FractalBackdrop {
         id: fractalSwirl
         anchors.fill: parent
-        visible: root.showHomeScene
+        visible: root.showHomeScene && skin.fractalEnabled
         running: visible && backend.ambientMode
         baseColor: theme.canvas
         accentColor: theme.accent
-        secondaryColor: theme.colors.cyan || theme.colors.magenta || theme.accent
+        secondaryColor: skin.secondaryColor
+        centerX: skin.fractalCenterX
+        centerY: skin.fractalCenterY
+        zoomFactor: skin.fractalZoom
         lightMode: theme.light
-        intensity: backend.ambientMode ? 0.90 : 0.42
+        intensity: backend.ambientMode ? skin.fractalIntensity : 0.36
     }
     // qmllint enable import unresolved-type
 
-    // Layer 1: Consistent Full-Screen Moon Astronaut & AI Flag Backdrop (ALWAYS full-bleed!).
+    // Layer 1: Consistent Full-Screen Skin Hero Backdrop (ALWAYS full-bleed!).
     Item {
         id: lunarScene
         anchors.fill: parent
@@ -150,29 +157,29 @@ Item {
             y: root.bgY
             width: root.bgW
             height: root.bgH
-            source: "qrc:/brand/aimvc-moon-hero.jpg"
+            source: skin.backdropUrl
             fillMode: Image.Stretch
             asynchronous: true
             smooth: true
-            opacity: theme.light ? 0.24 : 0.72
+            opacity: theme.light ? 0.24 : skin.backdropOpacity
         }
 
-        // Subtle cosmic vignette blending the top lunar sky with the fractal swirl & keeping
-        // the bottom floating dock crystal clear without darkening the Astronaut or Flag.
+        // Subtle cosmic vignette blending the top sky with the fractal swirl & keeping
+        // the bottom floating dock crystal clear without darkening the hero subject or emblem.
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.34 : 0.32) }
-                GradientStop { position: 0.24; color: "transparent" }
-                GradientStop { position: 0.66; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.08) }
-                GradientStop { position: 0.86; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.76 : 0.78) }
+                GradientStop { position: 0.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.34 : 0.28) }
+                GradientStop { position: 0.22; color: "transparent" }
+                GradientStop { position: 0.68; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.08) }
+                GradientStop { position: 0.87; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.76 : 0.78) }
                 GradientStop { position: 1.0; color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, theme.light ? 0.94 : 0.95) }
             }
         }
 
-        // Soft diffused Gaussian light spill cast from the floating Lunar TV onto the Astronaut's visor.
+        // Soft diffused Gaussian light spill cast from the floating TV onto the right-side watcher.
         Item {
-            visible: root.videoInHome && root.tvAngled && backend.ambientMode
+            visible: root.videoInHome && root.tvAngled && backend.ambientMode && skin.tvAmbientSpill
             x: root.tvX + root.tvW * 0.55
             y: root.tvY - root.tvH * 0.32
             width: Math.max(160, (root.bgX + root.bgW * 0.86) - x)
@@ -201,7 +208,7 @@ Item {
     }
 
     // Layer 2: Unified Persistent Live Video Player.
-    // - On Home (when a channel is playing): floats cleanly above the full-screen Astronaut.
+    // - On Home (when a channel is playing): floats cleanly above the full-screen skin backdrop.
     // - In Compact Shell ("Minimize UI") or Fullscreen: fills 0,0,W,H cleanly with zero reload!
     Item {
         id: videoFrame
@@ -213,19 +220,19 @@ Item {
         height: root.videoInHome ? root.tvH : root.height
         z: root.videoInHome ? 6 : 2
 
-        // Subtle 3D Y-axis perspective tilt so the floating TV faces the Astronaut on wide screens!
+        // Subtle 3D Y-axis perspective tilt so the floating TV faces the watcher on wide screens!
         transform: Rotation {
             origin.x: videoFrame.width * 0.5
             origin.y: videoFrame.height * 0.5
             axis { x: 0; y: 1; z: 0 }
-            angle: (root.videoInHome && root.tvAngled) ? 8.0 : 0.0
+            angle: (root.videoInHome && root.tvAngled) ? skin.tvPerspectiveAngle : 0.0
             Behavior on angle { NumberAnimation { duration: 320; easing.type: Easing.OutQuint } }
         }
 
         // Obsidian OLED cinema backing so the floating player looks solid while switching tracks.
         Rectangle {
             anchors.fill: parent
-            radius: root.videoInHome ? 12 : 0
+            radius: root.videoInHome ? skin.tvBezelRadius : 0
             color: Qt.rgba(0.03, 0.03, 0.05, 0.94)
             visible: root.videoInHome
         }
@@ -852,22 +859,24 @@ Item {
                 spacing: Tokens.spaceSm
 
                 Item {
-                    implicitWidth: Tokens.px(root.videoInHome ? 76 : 96)
-                    implicitHeight: Tokens.px(root.videoInHome ? 20 : 25)
+                    implicitWidth: Tokens.px(root.videoInHome ? 132 : 168)
+                    implicitHeight: Tokens.px(root.videoInHome ? 23 : 29)
 
                     Image {
                         id: aimvcMarkImg
                         anchors.fill: parent
-                        source: "qrc:/brand/aimvc-horizontal.svg"
-                        sourceSize.width: 280
-                        sourceSize.height: 70
+                        source: skin.brandMarkUrl
+                        sourceSize.width: 544
+                        sourceSize.height: 88
                         fillMode: Image.PreserveAspectFit
-                        visible: false
+                        smooth: true
+                        visible: !theme.light
                     }
 
                     MultiEffect {
                         anchors.fill: parent
                         source: aimvcMarkImg
+                        visible: theme.light
                         colorization: 1.0
                         colorizationColor: theme.foreground
                     }
@@ -916,13 +925,14 @@ Item {
 
                 Text {
                     Layout.fillWidth: true
-                    text: "AI MUSIC\nVIDEO CHANNEL"
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Math.round(Math.max(28, Math.min(62, heroCol.width * (root.portraitLike ? 0.095 : 0.066))) * Math.min(1.22, Tokens.uiScale))
+                    text: skin.heroHeadline.toUpperCase()
+                    font.family: skin.displayFamily
+                    font.pixelSize: Math.round(Math.max(28, Math.min(58, heroCol.width * (root.portraitLike ? 0.090 : 0.062))) * Math.min(1.22, Tokens.uiScale))
                     font.weight: Font.ExtraBold
                     font.letterSpacing: -1.4
-                    lineHeight: 0.92
+                    lineHeight: 0.94
                     color: theme.foreground
+                    wrapMode: Text.WordWrap
                 }
 
                 Text {
@@ -930,7 +940,7 @@ Item {
                     Layout.maximumWidth: Tokens.px(640)
                     text: backend.liveShowTitle.length > 0
                               ? (qsTr("ON AIR · ") + backend.liveShowTitle)
-                              : qsTr("24/7 independent AI music videos, curated live around the clock.")
+                              : (skin.heroTagline.length > 0 ? skin.heroTagline : qsTr("24/7 independent AI music videos, curated live around the clock."))
                     font.family: Tokens.sansFamily
                     font.pixelSize: root.tightTile ? Tokens.fontBody : Tokens.fontSubtitle
                     font.weight: backend.liveShowTitle.length > 0 ? Font.Medium : Font.Light

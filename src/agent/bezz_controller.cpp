@@ -9,6 +9,7 @@
 #include "backend.h"
 #include "cast/cast_manager.h"
 #include "platform/fs_util.h"
+#include "platform/skin_manager.h"
 
 namespace {
 
@@ -960,6 +961,10 @@ QJsonArray BezzController::mcpToolSpecs() {
         spec(QStringLiteral("bezz_stop_cast"),
              QStringLiteral("Stop active casting and tear down the opt-in LAN Web Receiver relay."),
              {}),
+        spec(QStringLiteral("bezz_set_skin"),
+             QStringLiteral("Switch the active AIMVC visual skin (e.g. 'aimvc-lunar', 'solunaria', or any installed custom skin ID)."),
+             {{QStringLiteral("skinId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Skin identifier to activate (e.g. aimvc-lunar or solunaria)")}}}},
+             {QStringLiteral("skinId")}),
     };
 }
 
@@ -1054,12 +1059,19 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("backend_unavailable")}};
 
     if (toolName == QStringLiteral("bezz_get_state")) {
+        QJsonArray skinList;
+        if (m_skin) {
+            for (const QVariant &v : m_skin->availableSkins())
+                skinList.append(QJsonObject::fromVariantMap(v.toMap()));
+        }
         return {
             {QStringLiteral("ok"), true},
             {QStringLiteral("drivingMode"), m_drivingMode},
             {QStringLiteral("wheelHeld"), m_wheelHeld},
             {QStringLiteral("effectiveHarness"), effectiveHarness()},
             {QStringLiteral("activeModelId"), activeModelId()},
+            {QStringLiteral("activeSkinId"), m_skin ? m_skin->activeSkinId() : m_backend->activeSkinId()},
+            {QStringLiteral("availableSkins"), skinList},
             {QStringLiteral("currentChannelId"), m_backend->currentChannelId()},
             {QStringLiteral("currentTitle"), m_backend->currentTitle()},
             {QStringLiteral("currentIsSmart"), m_backend->currentIsSmart()},
@@ -1237,6 +1249,25 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         m_agentActedRecently = true;
         m_cast->stopCasting();
         return {{QStringLiteral("ok"), true}, {QStringLiteral("casting"), false}, {QStringLiteral("relayActive"), false}};
+    }
+
+    if (toolName == QStringLiteral("bezz_set_skin")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString target = args.value(QStringLiteral("skinId")).toString().trimmed().toLower();
+        if (target.isEmpty())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_skin_id")}};
+        if (!m_skin)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("skin_manager_unavailable")}};
+        if (!m_skin->setActiveSkinId(target))
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("skin_not_found: ") + target}};
+        m_agentActedRecently = true;
+        m_backend->setActiveSkinId(m_skin->activeSkinId());
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("activeSkinId"), m_skin->activeSkinId()},
+            {QStringLiteral("activeSkinName"), m_skin->activeSkinName()},
+        };
     }
 
     return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unknown_tool: ") + toolName}};

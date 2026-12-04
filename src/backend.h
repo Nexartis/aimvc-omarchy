@@ -94,6 +94,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool musicVideoChannelEnabled READ musicVideoChannelEnabled WRITE setMusicVideoChannelEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString mvcOrigin READ mvcOrigin WRITE setMvcOrigin NOTIFY settingsChanged)
     Q_PROPERTY(bool aimvcBrandTheme READ aimvcBrandTheme WRITE setAimvcBrandTheme NOTIFY settingsChanged)
+    Q_PROPERTY(QString activeSkinId READ activeSkinId WRITE setActiveSkinId NOTIFY settingsChanged)
     Q_PROPERTY(bool autoTuneOnLaunch READ autoTuneOnLaunch WRITE setAutoTuneOnLaunch NOTIFY settingsChanged)
     Q_PROPERTY(double uiZoom READ uiZoom WRITE setUiZoom NOTIFY settingsChanged)
     Q_PROPERTY(bool ambientMode READ ambientMode WRITE setAmbientMode NOTIFY settingsChanged)
@@ -197,6 +198,7 @@ public:
     bool musicVideoChannelEnabled() const { return m_mvcEnabled; }
     QString mvcOrigin() const { return m_mvcOrigin; }
     bool aimvcBrandTheme() const { return m_aimvcBrandTheme; }
+    QString activeSkinId() const { return m_activeSkinId; }
     bool autoTuneOnLaunch() const { return m_autoTuneOnLaunch; }
     double uiZoom() const { return m_uiZoom; }
     bool ambientMode() const { return m_ambientMode; }
@@ -231,6 +233,8 @@ public:
     void setMusicVideoChannelEnabled(bool enabled);
     void setMvcOrigin(const QString &origin);
     void setAimvcBrandTheme(bool enabled);
+    void setActiveSkinId(const QString &skinId);
+    void setPrerollSkinDir(const QString &dirPath);
     void setAutoTuneOnLaunch(bool enabled);
     void setUiZoom(double zoom);
     void setAmbientMode(bool enabled);
@@ -429,6 +433,7 @@ private:
     bool m_mvcEnabled = true;
     QString m_mvcOrigin;
     bool m_aimvcBrandTheme = true;
+    QString m_activeSkinId = QStringLiteral("aimvc-lunar");
     bool m_autoTuneOnLaunch = false;
     double m_uiZoom = 1.0;
     bool m_ambientMode = true;

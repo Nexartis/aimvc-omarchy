@@ -18,6 +18,9 @@ class FractalBackdrop : public QQuickItem {
     Q_PROPERTY(bool lightMode READ lightMode WRITE setLightMode NOTIFY appearanceChanged)
     Q_PROPERTY(bool running READ running WRITE setRunning NOTIFY runningChanged)
     Q_PROPERTY(double intensity READ intensity WRITE setIntensity NOTIFY appearanceChanged)
+    Q_PROPERTY(double centerX READ centerX WRITE setCenterX NOTIFY appearanceChanged)
+    Q_PROPERTY(double centerY READ centerY WRITE setCenterY NOTIFY appearanceChanged)
+    Q_PROPERTY(double zoomFactor READ zoomFactor WRITE setZoomFactor NOTIFY appearanceChanged)
 
 public:
     explicit FractalBackdrop(QQuickItem *parent = nullptr);
@@ -28,6 +31,9 @@ public:
     bool lightMode() const { return m_lightMode; }
     bool running() const { return m_running; }
     double intensity() const { return m_intensity; }
+    double centerX() const { return m_centerX; }
+    double centerY() const { return m_centerY; }
+    double zoomFactor() const { return m_zoomFactor; }
 
     void setBaseColor(const QColor &color);
     void setAccentColor(const QColor &color);
@@ -35,6 +41,9 @@ public:
     void setLightMode(bool light);
     void setRunning(bool on);
     void setIntensity(double val);
+    void setCenterX(double val);
+    void setCenterY(double val);
+    void setZoomFactor(double val);
 
     // Pure helper exposed for unit tests (renders a frame at given dimensions).
     QImage renderPreviewImage(int width, int height, double phase = 0.0) const;
@@ -58,6 +67,9 @@ private:
     bool m_lightMode = false;
     bool m_running = true;
     double m_intensity = 1.0;
+    double m_centerX = -0.743643887037151;
+    double m_centerY = 0.131825904205330;
+    double m_zoomFactor = 1.0;
     double m_phase = 0.0;
 
     int m_fieldW = 0;

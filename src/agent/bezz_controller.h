@@ -16,6 +16,7 @@
 
 class Backend;
 class CastManager;
+class SkinManager;
 
 // Bezz — Native OmarchyTV AI Curator & Co-Drive Agent Controller.
 // Supports "Follow Omarchy OS Default" (watching ~/.config/omarchy/defaults/agent
@@ -57,6 +58,7 @@ public:
                             QObject *parent = nullptr);
 
     void setCastManager(CastManager *castManager) { m_cast = castManager; }
+    void setSkinManager(SkinManager *skinManager) { m_skin = skinManager; }
 
     QVariantMap hostInfo() const { return m_hostInfo.toVariantMap(); }
     QVariantMap consent() const { return m_consent.toVariantMap(); }
@@ -146,6 +148,7 @@ private:
     AppIdentity m_identity;
     Backend *m_backend = nullptr;
     CastManager *m_cast = nullptr;
+    SkinManager *m_skin = nullptr;
     QString m_dataDir;
     bool m_mockHost = false;
     OmarchyHostInfo m_hostInfo;

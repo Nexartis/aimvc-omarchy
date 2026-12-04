@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "skin": "aimvc-lunar",
+  "description": "AIMVC (aimvc-lunar) local Bezz broadcast bumpers & pre-roll loops.",
+  "clips": [
+    {
+      "id": "bezz-clock-check",
+      "title": "Bezz Checking His Watch",
+      "caption": "Bezz is checking the broadcast clock...",
+      "file": "bezz-clock-check.mp4",
+      "moods": [
+        "loading",
+        "buffering",
+        "retry",
+        "connecting"
+      ]
+    },
+    {
+      "id": "bezz-walk-loop",
+      "title": "Bezz Walking the Lunar Beat",
+      "caption": "Bezz is digging through the crates...",
+      "file": "bezz-walk-loop.mp4",
+      "moods": [
+        "connecting",
+        "loading",
+        "switching",
+        "idle"
+      ]
+    },
+    {
+      "id": "bezz-booth-decks",
+      "title": "Bezz Cueing the Booth Decks",
+      "caption": "Bezz is cueing up the next track...",
+      "file": "bezz-booth-decks.mp4",
+      "moods": [
+        "switching",
+        "buffering",
+        "connecting",
+        "loading"
+      ]
+    }
+  ]
+}
