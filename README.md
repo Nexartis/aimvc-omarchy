@@ -1,27 +1,22 @@
-# OmarchyTV (Native Omarchy Desktop Showcase)
+# OmarchyTV (Native Omarchy Desktop + Bezz AI Curator Showcase)
 
-An independent open-source native C++ / Qt 6 Quick live TV & channel player built by Nexartis for Omarchy Linux — designed as a **reference architecture and UI/UX showcase** for future Omarchy desktop apps.
+An independent open-source native C++ / Qt 6 Quick live TV & AI-curated channel player built by Nexartis for Omarchy Linux — designed as a **reference architecture and UI/UX showcase** for future Omarchy desktop apps.
 
 ## Showcase Architecture (Borrowable by Future Omarchy Apps)
 
-Zero KDE/KF6 dependencies, zero Material chrome leaks — built strictly on pure Qt 6 (`QtQuick.Controls.Basic` + `QtQuick.Effects.MultiEffect` + `Qt6::DBus` + `Qt6::Multimedia`):
+Zero KDE/KF6 dependencies, zero Material chrome leaks, zero Node/Python runtime — built strictly on pure Qt 6 (`QtQuick.Controls.Basic` + `QtQuick.Effects.MultiEffect` + `Qt6::DBus` + `Qt6::Multimedia`):
 
-- **`src/OmarchyUI/` (`import OmarchyUI`):** Reusable QML design system mirroring Omarchy shell's grammar — tokenized spacing/typography/motion (`Tokens`), GPU-tinted Retina SVG iconography (`Icon` + 26 MIT Lucide-style SVGs), frosted glass surfaces (`GlassPanel`), `EdgeMist`-inspired gradient scrims (`EdgeScrim`), `ActionButton`, `IconButton`, `PillBadge`, `SearchField`, `ToggleRow`, `ModalSheet`, and `ToastOverlay`.
-- **Platform Bridges (`src/`):**
-  - `Theme` — watches `~/.local/state/omarchy/current/theme/colors.toml` + Hyprland `decoration:rounding` live and derives a balanced dark/light tonal surface ladder (`canvas`, `surface1`, `surface2`, `surfaceRaised`, `glassFill`, `glassBorder`, `hairline`, `accentSoft`, `accentGlow`).
-  - `MprisService` — native `org.mpris.MediaPlayer2` + `.Player` D-Bus service (hardware media keys + Omarchy bar media widget).
-  - `IdleInhibitor` — `org.freedesktop.ScreenSaver` D-Bus inhibit during active playback (releases immediately on pause/stop).
-  - `SingleInstance` — `QLocalServer` IPC so launching `omarchytv` or `omarchytv --channel mvc-live` focuses the existing window instead of duplicating.
-  - `Translator` — live Omarchy language switching with RTL mirroring and plural JSON catalogs (`en`, `da`).
-- **Typed C++ MVVM Core:** `ChannelModel` (`QAbstractListModel`) + `ChannelFilterModel` (`QSortFilterProxyModel`) with live search, category filters, favorites persistence, rich `#EXTINF` M3U parsing, and stateless OmarchyTV partner-door session bootstrap (`platform: "omarchy-linux"`).
-
-## Features
-
-- **Full-Bleed Cinema Stage & Ambient Glow:** Edge-to-edge hardware-accelerated video with toggleable `MultiEffect` ambient color bleed (`B`) and an editorial landing hero.
-- **Auto-Hiding Floating Glass HUD:** Centered frosted-glass transport dock, top channel badge (`● LIVE` + resolution pill), soft `EdgeScrim` bands, and blank cursor after inactivity.
-- **Slide-Over Glass Channel Guide (`G`):** Instant `/` search, category pills (`All`, `Live`, `Favorites`, `Open`, `Custom`), and one-click favorite stars.
-- **Command Palette (`Ctrl+K`):** Keyboard-first Raycast/Linear-style switcher for every channel and action.
-- **Stream Telemetry (`I`) & Mini / PiP Mode (`P`):** Monospace "Stats for Nerds" HUD and compact borderless 16:9 corner player.
+- **`src/OmarchyUI/` (`import OmarchyUI`):** Reusable QML design system mirroring Omarchy shell's grammar — tokenized spacing/typography/motion (`Tokens`), GPU-tinted Retina SVG iconography (`Icon` + 32 MIT Lucide-style SVGs), frosted glass surfaces (`GlassPanel`), `EdgeMist`-inspired gradient scrims (`EdgeScrim`), `ActionButton`, `IconButton`, `PillBadge`, `SearchField`, `ToggleRow`, `ModalSheet`, and `ToastOverlay`.
+- **Native Omarchy Agent OS (`src/agent/`):** Mirrors `dj-squircle-studio`'s native Omarchy Agent OS standard in pure C++20:
+  - `OmarchyHostProbe` — detects `omarchy-default-agent`, installed harnesses, `superwhisper` dictation, `omarchy-local-ai`, `agy mcp`, and `yt-dlp`.
+  - `AcpClient` — persistent `agy acp` stdio JSON-RPC client with zero API-key pasting and strict `session/request_permission` scoping to `bezz_*` / `omarchytv` tools.
+  - `McpLoopbackServer` — embedded `QTcpServer` (`127.0.0.1:<port>/mcp`, `0600` bearer token, `~/.local/state/omarchytv/runtime.json`) + single-binary **`omarchytv --mcp-bridge`** (`agy mcp add omarchytv omarchytv --mcp-bridge`).
+  - `ConsentStore` — `0600` scoped OS-Agent grant (`Observe` / `Co-Drive` / `Autopilot`), instant **Take the Wheel**, and built-in **Local Curator** fallback.
+- **Open & Configurable Connectors (`src/connectors/`):**
+  - **YouTube (`yt-dlp`):** Zero-key flat metadata search, channel/playlist import, and just-in-time stream resolution + next-track prefetch.
+  - **Internet Archive (`archive.org`):** Zero-key public-domain cinema & concert search + direct MP4 resolution.
+  - **Partner Broadcasters, IPTV/M3U, & Local Media (`~/Videos`):** Stateless OmarchyTV partner door (`musicvideochannel.ai`), M3U parser, and local folder scanner.
+- **OS Platform Bridges (`src/`):** Live `Theme` tonal elevation ladder (`colors.toml` + Hyprland rounding), `MprisService` (`org.mpris.MediaPlayer2`), `IdleInhibitor` (`org.freedesktop.ScreenSaver`), `SingleInstance` (`QLocalServer`), and `Translator` (`en`, `da`, RTL).
 
 ## Keyboard Shortcuts
 
@@ -31,6 +26,8 @@ Zero KDE/KF6 dependencies, zero Material chrome leaks — built strictly on pure
 | `Space` | Play or pause |
 | `↑` / `↓` or `PgUp` / `PgDn` | Previous / next channel |
 | `G` | Toggle glass channel guide |
+| `J` / `Ctrl+J` | Toggle **Bezz** AI curator & smart channel builder |
+| `Shift+N` | Next track in active Smart Channel |
 | `Ctrl+K` | Open command palette |
 | `/` | Focus channel filter |
 | `F` | Toggle fullscreen |
@@ -40,9 +37,9 @@ Zero KDE/KF6 dependencies, zero Material chrome leaks — built strictly on pure
 | `M` | Mute or unmute |
 | `R` | Reload current stream |
 | `A` | Add M3U playlist (URL or local file) |
-| `S` | Channel settings |
+| `S` | Channel & connector settings |
 | `?` | Keyboard shortcuts |
-| `Esc` | Close popup / guide / exit mini or fullscreen |
+| `Esc` | Close popup / rail / guide / exit mini or fullscreen |
 | `Q` | Quit |
 
 ## Build, Test & Install
@@ -52,9 +49,10 @@ Zero KDE/KF6 dependencies, zero Material chrome leaks — built strictly on pure
 cmake --install build --prefix ~/.local
 ```
 
-Optional CLI flags & environment overrides:
+CLI modes & environment overrides:
 
 ```bash
 omarchytv --channel mvc-live
+omarchytv --mcp-bridge
 OMARCHYTV_MVC_ORIGIN=http://127.0.0.1:8787 omarchytv
 ```

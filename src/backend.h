@@ -10,6 +10,7 @@
 #include <QVariantList>
 
 #include "channel_model.h"
+#include "connectors/content_connector.h"
 
 struct SessionResult {
     bool ok = false;
@@ -26,6 +27,7 @@ class Backend : public QObject {
     Q_PROPERTY(ChannelModel *channelModel READ channelModel CONSTANT)
     Q_PROPERTY(ChannelFilterModel *filteredChannels READ filteredChannels CONSTANT)
     Q_PROPERTY(int totalChannelCount READ totalChannelCount NOTIFY channelsChanged)
+    Q_PROPERTY(int smartChannelCount READ smartChannelCount NOTIFY channelsChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentChannelId READ currentChannelId NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY currentChannelChanged)
@@ -34,6 +36,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentBadge READ currentBadge NOTIFY currentChannelChanged)
     Q_PROPERTY(bool currentLive READ currentLive NOTIFY currentChannelChanged)
     Q_PROPERTY(bool currentFavorite READ currentFavorite NOTIFY currentChannelChanged)
+    Q_PROPERTY(bool currentIsSmart READ currentIsSmart NOTIFY currentChannelChanged)
+    Q_PROPERTY(QString currentSmartTrackTitle READ currentSmartTrackTitle NOTIFY smartTrackChanged)
+    Q_PROPERTY(QString currentSmartTrackPosition READ currentSmartTrackPosition NOTIFY smartTrackChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY playbackStateChanged)
@@ -67,10 +72,16 @@ class Backend : public QObject {
 public:
     explicit Backend(const QString &configDir = QString(), QObject *parent = nullptr);
 
+    QString configDir() const { return m_configDir; }
+    ConnectorManager *connectors() { return &m_connectors; }
+
     QVariantList channels() const;
     ChannelModel *channelModel() { return &m_channelModel; }
     ChannelFilterModel *filteredChannels() { return &m_filterModel; }
     int totalChannelCount() const { return static_cast<int>(m_channels.size()); }
+    int smartChannelCount() const { return static_cast<int>(m_smartChannels.size()); }
+    const QList<SmartChannel> &smartChannels() const { return m_smartChannels; }
+    QStringList watchHistory() const { return m_watchHistory; }
 
     int currentIndex() const { return m_currentIndex; }
     QString currentChannelId() const;
@@ -80,6 +91,9 @@ public:
     QString currentBadge() const;
     bool currentLive() const;
     bool currentFavorite() const;
+    bool currentIsSmart() const;
+    QString currentSmartTrackTitle() const;
+    QString currentSmartTrackPosition() const;
     QUrl activeStreamUrl() const { return m_activeStreamUrl; }
     bool playbackRequested() const { return m_playbackRequested; }
     bool playing() const { return m_playing; }
@@ -115,8 +129,17 @@ public:
     void setVolume(double volume);
     void setMuted(bool muted);
 
-    Q_INVOKABLE void tuneChannel(int index);
-    Q_INVOKABLE bool tuneChannelById(const QString &channelId);
+    // Smart channels & Bezz playback operations.
+    QString saveSmartChannel(SmartChannel channel);
+    bool removeSmartChannel(const QString &channelId);
+    void appendItemsToSmartChannel(const QString &channelId, const QList<MediaItem> &items);
+    void playAdHocMediaItem(const MediaItem &item);
+
+    Q_INVOKABLE void tuneChannel(int index, bool fromAgent = false);
+    Q_INVOKABLE bool tuneChannelById(const QString &channelId, bool fromAgent = false);
+    Q_INVOKABLE void skipSmartTrack();
+    Q_INVOKABLE void previousSmartTrack();
+    Q_INVOKABLE void handleMediaEnded();
     Q_INVOKABLE void toggleFavorite(const QString &channelId);
     Q_INVOKABLE bool isFavorite(const QString &channelId) const;
     Q_INVOKABLE void nextChannel();
@@ -140,6 +163,7 @@ public:
 signals:
     void channelsChanged();
     void currentChannelChanged();
+    void smartTrackChanged();
     void streamChanged();
     void playbackStateChanged();
     void statusChanged();
@@ -148,6 +172,7 @@ signals:
     void favoritesChanged();
     void telemetryChanged();
     void toastChanged();
+    void operatorManualAction();
     void externalPlayPauseRequested();
     void externalPlayRequested();
     void externalPauseRequested();
@@ -156,21 +181,33 @@ signals:
 private:
     void loadConfig();
     void saveConfig() const;
+    void loadSmartChannels();
+    void saveSmartChannels() const;
+    void loadWatchHistory();
+    void recordWatchHistory(const QString &itemId);
     QString loadOrCreateTvId() const;
     void rebuildChannels();
     void bootstrapMvcSession(int targetIndex, bool isRetry);
+    void tuneSmartChannelIndex(int targetIndex);
+    void resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel);
+    void prefetchNextSmartItem(const SmartChannel &sc);
     void fetchM3uUrl(const QString &url);
 
     QString m_configDir;
     QNetworkAccessManager m_network;
+    ConnectorManager m_connectors;
     QList<ChannelEntry> m_channels;
     QList<ChannelEntry> m_m3uChannels;
+    QList<SmartChannel> m_smartChannels;
     QStringList m_playlistUrls;
+    QStringList m_watchHistory;
     QSet<QString> m_favorites;
     ChannelModel m_channelModel;
     ChannelFilterModel m_filterModel;
 
     int m_currentIndex = -1;
+    QString m_adHocTitle;
+    QString m_adHocSubtitle;
     QUrl m_activeStreamUrl;
     bool m_playbackRequested = false;
     bool m_playing = false;

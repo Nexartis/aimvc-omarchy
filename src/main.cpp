@@ -1,6 +1,7 @@
-// omarchytv — Native Omarchy Linux live TV & channel player showcase.
+// omarchytv — Native Omarchy Linux live TV & Bezz AI curator showcase.
 
 #include <QCommandLineParser>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -10,7 +11,10 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <cstring>
 
+#include "agent/bezz_controller.h"
+#include "agent/mcp_loopback.h"
 #include "backend.h"
 #include "idle_inhibitor.h"
 #include "mpris_service.h"
@@ -19,6 +23,15 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // Headless single-binary MCP stdio bridge (`agy mcp add omarchytv omarchytv --mcp-bridge`).
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--mcp-bridge") == 0) {
+            QCoreApplication bridgeApp(argc, argv);
+            bridgeApp.setApplicationName("omarchytv");
+            return McpLoopbackServer::runStdioBridge();
+        }
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("omarchytv");
     app.setApplicationVersion("0.2.0");
@@ -26,13 +39,16 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme("omarchytv", QIcon(":/omarchytv.svg")));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("OmarchyTV — Native live TV & channel player"));
+    parser.setApplicationDescription(QStringLiteral("OmarchyTV — Native live TV & Bezz AI channel curator"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption channelOpt({QStringLiteral("c"), QStringLiteral("channel")},
                                   QStringLiteral("Tune directly to a channel ID (e.g. mvc-live)."),
                                   QStringLiteral("id"));
+    QCommandLineOption bridgeOpt(QStringLiteral("mcp-bridge"),
+                                 QStringLiteral("Run stdio <-> loopback HTTP MCP bridge for Omarchy OS agents."));
     parser.addOption(channelOpt);
+    parser.addOption(bridgeOpt);
     parser.process(app);
 
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
@@ -48,8 +64,6 @@ int main(int argc, char *argv[]) {
         singleInstance.listen();
     }
 
-    // Use the lightweight Basic control templates so OmarchyUI owns 100% of
-    // visual chrome without Material leaks.
     QQuickStyle::setStyle("Basic");
 
     Translator translator;
@@ -57,6 +71,7 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
     IdleInhibitor idleInhibitor;
     MprisService mpris;
 
@@ -97,6 +112,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("bezz", &bezz);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
@@ -114,7 +130,6 @@ int main(int argc, char *argv[]) {
 
     syncPlatform();
 
-    // `omarchy agent look app` offscreen screenshot harness.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)

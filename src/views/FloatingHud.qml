@@ -12,12 +12,14 @@ Item {
     property bool hudVisible: true
     property bool isPlaying: false
     property bool drawerOpen: false
+    property bool bezzOpen: false
     property bool statsOpen: false
     property bool miniMode: false
     property bool fullscreen: false
     property bool rightToLeft: false
 
     signal toggleGuideRequested()
+    signal toggleBezzRequested()
     signal togglePlayPauseRequested()
     signal toggleStatsRequested()
     signal toggleMiniModeRequested()
@@ -99,9 +101,11 @@ Item {
                     }
 
                     Text {
-                        visible: !root.miniMode && backend.currentCategory.length > 0
+                        visible: !root.miniMode && (backend.currentCategory.length > 0 || backend.currentSmartTrackTitle.length > 0)
                         Layout.fillWidth: true
-                        text: backend.currentCategory
+                        text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
+                                  ? (backend.currentSmartTrackPosition + " · " + backend.currentSmartTrackTitle)
+                                  : backend.currentCategory
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: theme.mutedText
@@ -142,6 +146,16 @@ Item {
                 id: topActionsRow
                 anchors.centerIn: parent
                 spacing: 2
+
+                IconButton {
+                    iconName: "bot"
+                    iconSize: 15
+                    buttonSize: 32
+                    circular: true
+                    active: root.bezzOpen
+                    tooltip: qsTr("Ask Bezz curator (J)")
+                    onClicked: root.toggleBezzRequested()
+                }
 
                 IconButton {
                     iconName: "sparkles"
@@ -208,11 +222,24 @@ Item {
         id: transportDock
         backdropSource: root.backdropSource
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: {
+            if (root.miniMode)
+                return 0
+            if (root.bezzOpen && !root.drawerOpen)
+                return root.rightToLeft ? 196 : -196
+            if (root.drawerOpen && !root.bezzOpen)
+                return root.rightToLeft ? -176 : 176
+            return 0
+        }
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.miniMode ? 10 : 20
         implicitWidth: Math.min(dockRow.implicitWidth + 20, parent.width - 24)
         implicitHeight: root.miniMode ? 44 : 54
         cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 27) : 12
+
+        Behavior on anchors.horizontalCenterOffset {
+            NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
+        }
 
         RowLayout {
             id: dockRow

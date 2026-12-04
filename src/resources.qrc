@@ -21,6 +21,8 @@
     <file>views/ChannelDrawer.qml</file>
     <file>views/StatsOverlay.qml</file>
     <file>views/CommandPalette.qml</file>
+    <file>views/BezzRail.qml</file>
+    <file>views/BezzConsentSheet.qml</file>
   </qresource>
   <qresource prefix="/icons">
     <file alias="play.svg">../assets/icons/play.svg</file>
@@ -49,5 +51,11 @@
     <file alias="close.svg">../assets/icons/close.svg</file>
     <file alias="alert.svg">../assets/icons/alert.svg</file>
     <file alias="trash.svg">../assets/icons/trash.svg</file>
+    <file alias="bot.svg">../assets/icons/bot.svg</file>
+    <file alias="send.svg">../assets/icons/send.svg</file>
+    <file alias="shield.svg">../assets/icons/shield.svg</file>
+    <file alias="mic.svg">../assets/icons/mic.svg</file>
+    <file alias="layers.svg">../assets/icons/layers.svg</file>
+    <file alias="check.svg">../assets/icons/check.svg</file>
   </qresource>
 </RCC>

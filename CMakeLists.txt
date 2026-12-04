@@ -13,7 +13,10 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Multimedia Qml Quick Quick
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
-file(GLOB omarchytv_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
+file(GLOB omarchytv_sources CONFIGURE_DEPENDS
+  src/*.cpp src/*.h
+  src/agent/*.cpp src/agent/*.h
+  src/connectors/*.cpp src/connectors/*.h)
 list(REMOVE_ITEM omarchytv_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(omarchytv_core STATIC ${omarchytv_sources})
 target_include_directories(omarchytv_core PUBLIC src)

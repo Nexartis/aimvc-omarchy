@@ -63,6 +63,8 @@ Basic.Popup {
 
         // Built-in commands
         const cmds = [
+            { title: qsTr("Ask Bezz AI curator"), subtitle: qsTr("Co-Drive"), icon: "bot", shortcut: "J", actionId: "bezz" },
+            { title: qsTr("Bezz OS Agent permissions"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "", actionId: "bezzGrant" },
             { title: qsTr("Toggle channel guide"), subtitle: qsTr("Navigation"), icon: "guide", shortcut: "G", actionId: "guide" },
             { title: qsTr("Toggle ambient glow"), subtitle: qsTr("Display"), icon: "sparkles", shortcut: "B", actionId: "ambient" },
             { title: qsTr("Toggle stream telemetry"), subtitle: qsTr("Diagnostics"), icon: "activity", shortcut: "I", actionId: "stats" },
@@ -86,6 +88,17 @@ Basic.Popup {
                     payload: ""
                 })
             }
+        }
+
+        if (q.length >= 2) {
+            out.push({
+                title: qsTr("Ask Bezz: \"%1\"").arg(query.trim()),
+                subtitle: qsTr("Curate smart channel"),
+                icon: "bot",
+                shortcut: "Enter",
+                actionId: "askBezz",
+                payload: query.trim()
+            })
         }
 
         items = out

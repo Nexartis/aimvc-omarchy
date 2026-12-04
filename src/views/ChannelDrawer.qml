@@ -20,7 +20,12 @@ Item {
         searchField.focusInput()
     }
 
-    readonly property bool searchFocused: searchField.activeFocusField
+    readonly property bool searchFocused: root.open && searchField.activeFocusField
+
+    onOpenChanged: {
+        if (!open)
+            searchField.clearFocus()
+    }
 
     width: Math.min(344, parent ? parent.width - 28 : 344)
     anchors.top: parent.top
@@ -138,6 +143,7 @@ Item {
                         model: [
                             { key: "all", label: qsTr("All") },
                             { key: "live", label: qsTr("Live") },
+                            { key: "smart", label: qsTr("Smart") },
                             { key: "favorites", label: qsTr("Favorites") },
                             { key: "open", label: qsTr("Open") },
                             { key: "m3u", label: qsTr("Custom") }

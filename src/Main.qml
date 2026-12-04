@@ -19,20 +19,21 @@ Basic.ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
 
     property bool drawerOpen: false
+    property bool bezzOpen: false
     property bool statsOpen: false
     property bool miniMode: false
     property bool hudActive: true
     property int savedWidth: 1180
     property int savedHeight: 700
 
-    readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened || commandPalette.opened
-    readonly property bool typing: modalOpen || drawer.searchFocused
+    readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened || commandPalette.opened || bezzConsentSheet.opened
+    readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused
     readonly property bool shouldShowHud: {
         if (modalOpen)
             return false
         if (!backend.playbackRequested)
             return false
-        if (drawerOpen || !backend.autoHideHud)
+        if (drawerOpen || bezzOpen || !backend.autoHideHud)
             return true
         return hudActive
     }
@@ -60,6 +61,7 @@ Basic.ApplicationWindow {
             savedWidth = win.width
             savedHeight = win.height
             drawerOpen = false
+            bezzOpen = false
             statsOpen = false
             miniMode = true
             win.width = 420
@@ -95,6 +97,16 @@ Basic.ApplicationWindow {
             drawerOpen = false
         } else if (actionId === "guide") {
             drawerOpen = !drawerOpen
+        } else if (actionId === "bezz") {
+            bezzOpen = !bezzOpen
+            if (bezzOpen)
+                bezzRail.focusPrompt()
+        } else if (actionId === "bezzGrant") {
+            bezzConsentSheet.open()
+        } else if (actionId === "askBezz") {
+            bezzOpen = true
+            bezzRail.focusPrompt()
+            bezz.sendMessage(payload)
         } else if (actionId === "ambient") {
             backend.ambientMode = !backend.ambientMode
         } else if (actionId === "stats") {
@@ -134,6 +146,9 @@ Basic.ApplicationWindow {
 
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
     Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
+    Shortcut { sequence: "Ctrl+J"; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.drawerOpen = true; drawer.focusSearch() } }
     Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
@@ -168,12 +183,16 @@ Basic.ApplicationWindow {
         onActivated: {
             if (commandPalette.opened)
                 commandPalette.close()
+            else if (bezzConsentSheet.opened)
+                bezzConsentSheet.close()
             else if (helpSheet.opened)
                 helpSheet.close()
             else if (settingsSheet.opened)
                 settingsSheet.close()
             else if (addSheet.opened)
                 addSheet.close()
+            else if (win.bezzOpen)
+                win.bezzOpen = false
             else if (win.drawerOpen)
                 win.drawerOpen = false
             else if (win.miniMode)
@@ -192,6 +211,7 @@ Basic.ApplicationWindow {
         miniMode: win.miniMode
         onWatchFirstRequested: win.watchFirst()
         onOpenGuideRequested: { win.drawerOpen = true; win.pokeHud() }
+        onOpenBezzRequested: { win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
         onOpenCommandPaletteRequested: commandPalette.open()
         onOpenSettingsRequested: settingsSheet.open()
         onTuneIndexRequested: function(idx) {
@@ -217,11 +237,13 @@ Basic.ApplicationWindow {
         hudVisible: win.shouldShowHud
         isPlaying: stage.isPlaying
         drawerOpen: win.drawerOpen
+        bezzOpen: win.bezzOpen
         statsOpen: win.statsOpen
         miniMode: win.miniMode
         fullscreen: win.visibility === Window.FullScreen
         rightToLeft: win.rightToLeft
         onToggleGuideRequested: { win.drawerOpen = !win.drawerOpen; win.pokeHud() }
+        onToggleBezzRequested: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() }
         onTogglePlayPauseRequested: win.togglePlayPause()
         onToggleStatsRequested: { win.statsOpen = !win.statsOpen; win.pokeHud() }
         onToggleMiniModeRequested: win.toggleMiniMode()
@@ -233,7 +255,7 @@ Basic.ApplicationWindow {
 
     // 3. Minimal top-right action strip on idle landing hero.
     GlassPanel {
-        visible: !backend.playbackRequested && !win.miniMode && !win.drawerOpen
+        visible: !backend.playbackRequested && !win.miniMode && !win.drawerOpen && !win.bezzOpen
         anchors.top: parent.top
         anchors.right: win.rightToLeft ? undefined : parent.right
         anchors.left: win.rightToLeft ? parent.left : undefined
@@ -247,6 +269,15 @@ Basic.ApplicationWindow {
             anchors.centerIn: parent
             spacing: 2
 
+            IconButton {
+                iconName: "bot"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                active: win.bezzOpen
+                tooltip: qsTr("Ask Bezz curator (J)")
+                onClicked: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt() }
+            }
             IconButton {
                 iconName: "sparkles"
                 iconSize: 15
@@ -299,12 +330,23 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 5. Monospace "Stats for Nerds" telemetry HUD.
+    // 5. Bezz Omarchy Agent OS Co-Drive Rail (right slide-over).
+    BezzRail {
+        id: bezzRail
+        objectName: "bezzRail"
+        backdropSource: stage
+        open: win.bezzOpen && !win.miniMode
+        rightToLeft: win.rightToLeft
+        onCloseRequested: win.bezzOpen = false
+        onOpenConsentRequested: bezzConsentSheet.open()
+    }
+
+    // 6. Monospace "Stats for Nerds" telemetry HUD.
     StatsOverlay {
         id: statsOverlay
         objectName: "statsOverlay"
         backdropSource: stage
-        shown: win.statsOpen && !win.miniMode
+        shown: win.statsOpen && !win.miniMode && !win.bezzOpen
         anchors.top: parent.top
         anchors.right: win.rightToLeft ? undefined : parent.right
         anchors.left: win.rightToLeft ? parent.left : undefined
@@ -329,6 +371,13 @@ Basic.ApplicationWindow {
         objectName: "commandPalette"
         rightToLeft: win.rightToLeft
         onExecuteAction: function(actionId, payload) { win.runPaletteAction(actionId, payload) }
+    }
+
+    // 7b. Bezz OS Agent Permission Grant Sheet.
+    BezzConsentSheet {
+        id: bezzConsentSheet
+        objectName: "bezzConsentSheet"
+        rightToLeft: win.rightToLeft
     }
 
     // 8. Add M3U Playlist ModalSheet (A).
@@ -422,6 +471,22 @@ Basic.ApplicationWindow {
             onToggled: function(val) { backend.autoHideHud = val }
         }
 
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("YouTube connector (yt-dlp)")
+            description: qsTr("Allow Bezz to search YouTube and resolve streams just-in-time")
+            checked: bezz.youtubeEnabled
+            onToggled: function(val) { bezz.youtubeEnabled = val }
+        }
+
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Internet Archive open cinema connector")
+            description: qsTr("Allow Bezz to curate public-domain films and concerts from archive.org")
+            checked: bezz.archiveEnabled
+            onToggled: function(val) { bezz.archiveEnabled = val }
+        }
+
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 1
@@ -495,7 +560,9 @@ Basic.ApplicationWindow {
                     { key: "Space", desc: qsTr("Play or pause") },
                     { key: "↑ / ↓", desc: qsTr("Previous / next channel") },
                     { key: "G", desc: qsTr("Toggle channel guide") },
+                    { key: "J", desc: qsTr("Ask Bezz AI curator") },
                     { key: "Ctrl+K", desc: qsTr("Command palette") },
+                    { key: "Shift+N", desc: qsTr("Next smart track") },
                     { key: "/", desc: qsTr("Filter channels") },
                     { key: "F", desc: qsTr("Toggle fullscreen") },
                     { key: "P", desc: qsTr("Toggle mini player") },

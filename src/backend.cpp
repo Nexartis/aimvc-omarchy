@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -39,6 +40,19 @@ QString randomHex32() {
     return QString::fromLatin1(bytes.toHex());
 }
 
+QString slugifyId(const QString &title) {
+    QString slug = title.toLower().trimmed();
+    static const QRegularExpression nonAlnum(QStringLiteral("[^a-z0-9]+"));
+    slug.replace(nonAlnum, QStringLiteral("-"));
+    while (slug.startsWith(QLatin1Char('-')))
+        slug.remove(0, 1);
+    while (slug.endsWith(QLatin1Char('-')))
+        slug.chop(1);
+    if (slug.isEmpty())
+        slug = QStringLiteral("channel");
+    return QStringLiteral("smart-") + slug.left(36);
+}
+
 } // namespace
 
 Backend::Backend(const QString &configDir, QObject *parent)
@@ -49,6 +63,8 @@ Backend::Backend(const QString &configDir, QObject *parent)
     m_filterModel.setSourceModel(&m_channelModel);
     m_tvId = loadOrCreateTvId();
     loadConfig();
+    loadSmartChannels();
+    loadWatchHistory();
     if (m_mvcOrigin.isEmpty()) {
         const QString envOrigin = qEnvironmentVariable("OMARCHYTV_MVC_ORIGIN").trimmed();
         if (!envOrigin.isEmpty())
@@ -184,21 +200,27 @@ QString Backend::currentChannelId() const {
 }
 
 QString Backend::currentTitle() const {
-    return (m_currentIndex >= 0 && m_currentIndex < m_channels.size()) ? m_channels.at(m_currentIndex).title : QString();
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).title;
+    return m_adHocTitle;
 }
 
 QString Backend::currentSubtitle() const {
-    return (m_currentIndex >= 0 && m_currentIndex < m_channels.size()) ? m_channels.at(m_currentIndex).subtitle
-                                                                       : QString();
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).subtitle;
+    return m_adHocSubtitle;
 }
 
 QString Backend::currentCategory() const {
-    return (m_currentIndex >= 0 && m_currentIndex < m_channels.size()) ? m_channels.at(m_currentIndex).category
-                                                                       : QString();
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).category;
+    return m_adHocTitle.isEmpty() ? QString() : QStringLiteral("Bezz Pick");
 }
 
 QString Backend::currentBadge() const {
-    return (m_currentIndex >= 0 && m_currentIndex < m_channels.size()) ? m_channels.at(m_currentIndex).badge : QString();
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).badge;
+    return m_adHocTitle.isEmpty() ? QString() : QStringLiteral("BEZZ");
 }
 
 bool Backend::currentLive() const {
@@ -208,6 +230,33 @@ bool Backend::currentLive() const {
 bool Backend::currentFavorite() const {
     const QString id = currentChannelId();
     return !id.isEmpty() && m_favorites.contains(id);
+}
+
+bool Backend::currentIsSmart() const {
+    return (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+           && m_channels.at(m_currentIndex).kind == QStringLiteral("smart");
+}
+
+QString Backend::currentSmartTrackTitle() const {
+    const QString id = currentChannelId();
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.id == id && !sc.items.isEmpty()) {
+            const int idx = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
+            return sc.items.at(idx).title;
+        }
+    }
+    return QString();
+}
+
+QString Backend::currentSmartTrackPosition() const {
+    const QString id = currentChannelId();
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.id == id && !sc.items.isEmpty()) {
+            const int idx = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
+            return QStringLiteral("%1/%2").arg(idx + 1).arg(sc.items.size());
+        }
+    }
+    return QString();
 }
 
 void Backend::setPlaying(bool playing) {
@@ -269,6 +318,71 @@ void Backend::setMuted(bool muted) {
     emit audioChanged();
 }
 
+QString Backend::saveSmartChannel(SmartChannel channel) {
+    if (channel.id.trimmed().isEmpty())
+        channel.id = slugifyId(channel.title);
+    if (channel.updatedAt.isEmpty())
+        channel.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    if (channel.subtitle.isEmpty())
+        channel.subtitle = tr("Smart channel by Bezz · %Ln items", "", static_cast<int>(channel.items.size()));
+
+    bool replaced = false;
+    for (int i = 0; i < m_smartChannels.size(); ++i) {
+        if (m_smartChannels[i].id == channel.id) {
+            m_smartChannels[i] = channel;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        m_smartChannels.prepend(channel);
+
+    saveSmartChannels();
+    rebuildChannels();
+    emit smartTrackChanged();
+    showToast(tr("Saved smart channel: %1").arg(channel.title), QStringLiteral("success"));
+    return channel.id;
+}
+
+bool Backend::removeSmartChannel(const QString &channelId) {
+    for (int i = 0; i < m_smartChannels.size(); ++i) {
+        if (m_smartChannels[i].id == channelId) {
+            m_smartChannels.removeAt(i);
+            saveSmartChannels();
+            rebuildChannels();
+            showToast(tr("Removed smart channel"));
+            return true;
+        }
+    }
+    return false;
+}
+
+void Backend::appendItemsToSmartChannel(const QString &channelId, const QList<MediaItem> &items) {
+    for (SmartChannel &sc : m_smartChannels) {
+        if (sc.id == channelId) {
+            for (const MediaItem &item : items)
+                sc.items.append(item);
+            sc.updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+            saveSmartChannels();
+            rebuildChannels();
+            emit smartTrackChanged();
+            return;
+        }
+    }
+}
+
+void Backend::playAdHocMediaItem(const MediaItem &item) {
+    const int gen = ++m_requestGen;
+    m_currentIndex = -1;
+    m_adHocTitle = item.title;
+    m_adHocSubtitle = item.creator;
+    m_playbackRequested = true;
+    m_errorText.clear();
+    emit currentChannelChanged();
+    emit smartTrackChanged();
+    resolveAndPlayItem(item, gen, QStringLiteral("Bezz · ") + item.connector.toUpper());
+}
+
 void Backend::rebuildChannels() {
     const QString previousId = currentChannelId();
     m_channels.clear();
@@ -284,6 +398,21 @@ void Backend::rebuildChannels() {
         mvc.live = true;
         mvc.favorite = m_favorites.contains(mvc.id);
         m_channels.append(mvc);
+    }
+
+    for (const SmartChannel &sc : m_smartChannels) {
+        ChannelEntry entry;
+        entry.id = sc.id;
+        entry.title = sc.title;
+        entry.subtitle = sc.subtitle.isEmpty()
+                             ? QStringLiteral("Bezz Smart Channel · %1 items").arg(sc.items.size())
+                             : sc.subtitle;
+        entry.category = QStringLiteral("Smart Channel");
+        entry.badge = QStringLiteral("BEZZ");
+        entry.kind = QStringLiteral("smart");
+        entry.live = false;
+        entry.favorite = m_favorites.contains(sc.id);
+        m_channels.append(entry);
     }
 
     for (ChannelEntry c : m_m3uChannels) {
@@ -333,11 +462,16 @@ void Backend::rebuildChannels() {
     emit channelsChanged();
 }
 
-void Backend::tuneChannel(int index) {
+void Backend::tuneChannel(int index, bool fromAgent) {
     if (index < 0 || index >= m_channels.size())
         return;
 
+    if (!fromAgent)
+        emit operatorManualAction();
+
     m_currentIndex = index;
+    m_adHocTitle.clear();
+    m_adHocSubtitle.clear();
     m_playbackRequested = true;
     m_errorText.clear();
     m_videoResolution.clear();
@@ -345,11 +479,16 @@ void Backend::tuneChannel(int index) {
     m_audioCodec.clear();
     m_bufferProgress = 0.0;
     emit currentChannelChanged();
+    emit smartTrackChanged();
     emit telemetryChanged();
 
     const ChannelEntry &ch = m_channels.at(index);
-    if (ch.kind == "mvc") {
+    if (ch.kind == QStringLiteral("mvc")) {
         bootstrapMvcSession(index, false);
+        return;
+    }
+    if (ch.kind == QStringLiteral("smart")) {
+        tuneSmartChannelIndex(index);
         return;
     }
 
@@ -357,22 +496,113 @@ void Backend::tuneChannel(int index) {
     m_loading = false;
     m_statusText = ch.title;
     m_sessionOriginActive = QUrl(ch.url).host();
-    m_sessionMode = ch.kind == "m3u" ? QStringLiteral("M3U / HLS") : QStringLiteral("Direct MP4/MOV");
+    m_sessionMode = ch.kind == QStringLiteral("m3u") ? QStringLiteral("M3U / HLS") : QStringLiteral("Direct MP4/MOV");
     m_activeStreamUrl = QUrl(ch.url);
     emit statusChanged();
     emit telemetryChanged();
     emit streamChanged();
 }
 
-bool Backend::tuneChannelById(const QString &channelId) {
+bool Backend::tuneChannelById(const QString &channelId, bool fromAgent) {
     const QString target = channelId.trimmed();
     for (int i = 0; i < m_channels.size(); ++i) {
         if (m_channels.at(i).id == target) {
-            tuneChannel(i);
+            tuneChannel(i, fromAgent);
             return true;
         }
     }
     return false;
+}
+
+void Backend::tuneSmartChannelIndex(int targetIndex) {
+    const QString id = m_channels.at(targetIndex).id;
+    for (SmartChannel &sc : m_smartChannels) {
+        if (sc.id != id)
+            continue;
+        if (sc.items.isEmpty()) {
+            m_loading = false;
+            m_errorText = tr("Smart channel has no playable items yet");
+            emit statusChanged();
+            return;
+        }
+        sc.cursor = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
+        const MediaItem item = sc.items.at(sc.cursor);
+        const int gen = ++m_requestGen;
+        emit smartTrackChanged();
+        resolveAndPlayItem(item, gen, QStringLiteral("Bezz Smart · ") + item.connector.toUpper());
+        prefetchNextSmartItem(sc);
+        return;
+    }
+}
+
+void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel) {
+    m_loading = true;
+    m_errorText.clear();
+    m_statusText = tr("Resolving %1...").arg(item.title);
+    m_sessionOriginActive = QUrl(item.sourceUri).host();
+    m_sessionMode = sessionLabel;
+    emit statusChanged();
+    emit telemetryChanged();
+    emit streamChanged();
+
+    m_connectors.resolvePlayableUrlAsync(item, [this, gen, item](bool ok, const QUrl &url, const QString &err) {
+        if (gen != m_requestGen)
+            return;
+        if (!ok || !url.isValid()) {
+            m_loading = false;
+            m_errorText = err.isEmpty() ? tr("Could not resolve media stream") : err;
+            emit statusChanged();
+            return;
+        }
+        m_loading = false;
+        m_errorText.clear();
+        m_statusText = item.title;
+        m_activeStreamUrl = url;
+        recordWatchHistory(item.id);
+        emit statusChanged();
+        emit streamChanged();
+    });
+}
+
+void Backend::prefetchNextSmartItem(const SmartChannel &sc) {
+    if (sc.items.size() < 2)
+        return;
+    const int nextIdx = (sc.cursor + 1) % static_cast<int>(sc.items.size());
+    m_connectors.resolvePlayableUrlAsync(sc.items.at(nextIdx), [](bool, const QUrl &, const QString &) {});
+}
+
+void Backend::skipSmartTrack() {
+    if (!currentIsSmart())
+        return;
+    const QString id = currentChannelId();
+    for (SmartChannel &sc : m_smartChannels) {
+        if (sc.id == id && !sc.items.isEmpty()) {
+            sc.cursor = (sc.cursor + 1) % static_cast<int>(sc.items.size());
+            saveSmartChannels();
+            tuneSmartChannelIndex(m_currentIndex);
+            showToast(tr("Up next: %1").arg(sc.items.at(sc.cursor).title));
+            return;
+        }
+    }
+}
+
+void Backend::previousSmartTrack() {
+    if (!currentIsSmart())
+        return;
+    const QString id = currentChannelId();
+    for (SmartChannel &sc : m_smartChannels) {
+        if (sc.id == id && !sc.items.isEmpty()) {
+            sc.cursor = sc.cursor <= 0 ? static_cast<int>(sc.items.size()) - 1 : sc.cursor - 1;
+            saveSmartChannels();
+            tuneSmartChannelIndex(m_currentIndex);
+            return;
+        }
+    }
+}
+
+void Backend::handleMediaEnded() {
+    if (currentIsSmart())
+        skipSmartTrack();
 }
 
 void Backend::toggleFavorite(const QString &channelId) {
@@ -438,7 +668,7 @@ void Backend::stopPlayback() {
 
 void Backend::reportPlaybackError(const QString &detail) {
     if (m_currentIndex >= 0 && m_currentIndex < m_channels.size()
-        && m_channels.at(m_currentIndex).kind == "mvc"
+        && m_channels.at(m_currentIndex).kind == QStringLiteral("mvc")
         && (!m_hasBootstrapped || m_lastBootstrapTimer.elapsed() >= kRebootstrapCooldownMs)) {
         bootstrapMvcSession(m_currentIndex, true);
         return;
@@ -656,6 +886,17 @@ void Backend::loadConfig() {
         m_autoHideHud = obj.value("autoHideHud").toBool(true);
     if (obj.contains("volume"))
         m_volume = qBound(0.0, obj.value("volume").toDouble(0.85), 1.0);
+    if (obj.contains("youtubeConnectorEnabled"))
+        m_connectors.setYoutubeEnabled(obj.value("youtubeConnectorEnabled").toBool(true));
+    if (obj.contains("archiveConnectorEnabled"))
+        m_connectors.setArchiveEnabled(obj.value("archiveConnectorEnabled").toBool(true));
+    if (obj.contains("localMediaEnabled"))
+        m_connectors.setLocalMediaEnabled(obj.value("localMediaEnabled").toBool(false));
+    if (obj.contains("localMediaDir")) {
+        const QString d = obj.value("localMediaDir").toString().trimmed();
+        if (!d.isEmpty())
+            m_connectors.setLocalMediaDir(d);
+    }
     const QJsonArray arr = obj.value("playlists").toArray();
     for (const QJsonValue &v : arr) {
         const QString u = v.toString().trimmed();
@@ -682,6 +923,10 @@ void Backend::saveConfig() const {
     obj.insert("ambientMode", m_ambientMode);
     obj.insert("autoHideHud", m_autoHideHud);
     obj.insert("volume", m_volume);
+    obj.insert("youtubeConnectorEnabled", m_connectors.youtubeEnabled());
+    obj.insert("archiveConnectorEnabled", m_connectors.archiveEnabled());
+    obj.insert("localMediaEnabled", m_connectors.localMediaEnabled());
+    obj.insert("localMediaDir", m_connectors.localMediaDir());
     QJsonArray arr;
     for (const QString &u : m_playlistUrls)
         arr.append(u);
@@ -692,4 +937,59 @@ void Backend::saveConfig() const {
     obj.insert("favorites", favs);
     out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
     out.commit();
+}
+
+void Backend::loadSmartChannels() {
+    QFile in(m_configDir + QStringLiteral("/smart-channels.json"));
+    if (!in.open(QIODevice::ReadOnly))
+        return;
+    const QJsonArray arr = QJsonDocument::fromJson(in.readAll()).array();
+    for (const QJsonValue &v : arr) {
+        const SmartChannel sc = SmartChannel::fromJson(v.toObject());
+        if (!sc.id.isEmpty() && !sc.title.isEmpty())
+            m_smartChannels.append(sc);
+    }
+}
+
+void Backend::saveSmartChannels() const {
+    QDir().mkpath(m_configDir);
+    QSaveFile out(m_configDir + QStringLiteral("/smart-channels.json"));
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly))
+        return;
+    QJsonArray arr;
+    for (const SmartChannel &sc : m_smartChannels)
+        arr.append(sc.toJson());
+    out.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    out.commit();
+}
+
+void Backend::loadWatchHistory() {
+    QFile in(m_configDir + QStringLiteral("/watch-history.json"));
+    if (!in.open(QIODevice::ReadOnly))
+        return;
+    for (const QJsonValue &v : QJsonDocument::fromJson(in.readAll()).array()) {
+        const QString id = v.toString().trimmed();
+        if (!id.isEmpty())
+            m_watchHistory.append(id);
+    }
+}
+
+void Backend::recordWatchHistory(const QString &itemId) {
+    if (itemId.trimmed().isEmpty())
+        return;
+    m_watchHistory.removeAll(itemId);
+    m_watchHistory.prepend(itemId);
+    while (m_watchHistory.size() > 200)
+        m_watchHistory.removeLast();
+    QDir().mkpath(m_configDir);
+    QSaveFile out(m_configDir + QStringLiteral("/watch-history.json"));
+    out.setDirectWriteFallback(false);
+    if (out.open(QIODevice::WriteOnly)) {
+        QJsonArray arr;
+        for (const QString &id : m_watchHistory)
+            arr.append(id);
+        out.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        out.commit();
+    }
 }

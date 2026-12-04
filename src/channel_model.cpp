@@ -125,6 +125,9 @@ bool ChannelFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &sour
     } else if (m_categoryFilter == QStringLiteral("m3u")) {
         if (sourceModel()->data(idx, ChannelModel::KindRole).toString() != QStringLiteral("m3u"))
             return false;
+    } else if (m_categoryFilter == QStringLiteral("smart")) {
+        if (sourceModel()->data(idx, ChannelModel::KindRole).toString() != QStringLiteral("smart"))
+            return false;
     }
 
     if (m_searchQuery.isEmpty())

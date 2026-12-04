@@ -21,6 +21,10 @@ Rectangle {
         input.selectAll()
     }
 
+    function clearFocus() {
+        input.focus = false
+    }
+
     implicitHeight: 38
     radius: theme.controlRadius > 0 ? theme.controlRadius : 8
     color: theme.surface2

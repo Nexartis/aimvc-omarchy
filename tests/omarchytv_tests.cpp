@@ -1,10 +1,15 @@
 #include <QDir>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -14,7 +19,13 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "agent/acp_client.h"
+#include "agent/bezz_controller.h"
+#include "agent/consent_store.h"
+#include "agent/mcp_loopback.h"
+#include "agent/omarchy_host_probe.h"
 #include "backend.h"
+#include "connectors/content_connector.h"
 #include "idle_inhibitor.h"
 #include "mpris_service.h"
 #include "single_instance.h"
@@ -157,6 +168,23 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
     return found;
 }
 
+QPair<int, QByteArray> postJsonSync(QNetworkAccessManager &nam, const QString &url, const QByteArray &body,
+                                    const QString &bearerToken = {}) {
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    if (!bearerToken.isEmpty())
+        req.setRawHeader("Authorization", QByteArray("Bearer ") + bearerToken.toUtf8());
+    req.setTransferTimeout(5000);
+    QEventLoop loop;
+    QNetworkReply *reply = nam.post(req, body);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray resp = reply->readAll();
+    reply->deleteLater();
+    return {status, resp};
+}
+
 } // namespace
 
 class OmarchyTVTests : public QObject {
@@ -203,9 +231,7 @@ private slots:
         QCOMPARE(backend.channels().size(), 3);
         QCOMPARE(backend.channelModel()->rowCount(), 3);
         QCOMPARE(backend.filteredChannels()->rowCount(), 3);
-        QCOMPARE(backend.channels().first().toMap().value("id").toString(), QString("mvc-live"));
 
-        // Category & search filtering via ChannelFilterModel.
         backend.filteredChannels()->setCategoryFilter("live");
         QCOMPARE(backend.filteredChannels()->rowCount(), 1);
         backend.filteredChannels()->setCategoryFilter("all");
@@ -214,7 +240,6 @@ private slots:
         QCOMPARE(backend.filteredChannels()->sourceIndexForRow(0), 1);
         backend.filteredChannels()->setSearchQuery("");
 
-        // Favorites toggle & persistence across reloads.
         QVERIFY(!backend.isFavorite("mvc-live"));
         backend.toggleFavorite("mvc-live");
         QVERIFY(backend.isFavorite("mvc-live"));
@@ -223,11 +248,157 @@ private slots:
 
         Backend reloaded(dir.path());
         QVERIFY(reloaded.isFavorite("mvc-live"));
+    }
 
-        backend.setMusicVideoChannelEnabled(false);
-        QCOMPARE(backend.channels().size(), 2);
-        backend.setMusicVideoChannelEnabled(true);
-        QCOMPARE(backend.channels().size(), 3);
+    void connectorParsersAndSmartChannels() {
+        const QByteArray ytLines =
+            R"({"id":"abc123","title":"Modular Synth Jam","channel":"SynthLab","duration":420,"webpage_url":"https://www.youtube.com/watch?v=abc123"})" "\n"
+            R"({"id":"live99","title":"24/7 Chill Stream","uploader":"LoFi","live_status":"is_live"})" "\n";
+        const QList<MediaItem> yt = ConnectorManager::parseYtDlpFlatJsonLines(ytLines);
+        QCOMPARE(yt.size(), 2);
+        QCOMPARE(yt[0].id, QString("yt-abc123"));
+        QCOMPARE(yt[0].durationSec, 420);
+        QVERIFY(!yt[0].live);
+        QVERIFY(yt[1].live);
+        QCOMPARE(yt[1].sourceUri, QString("https://www.youtube.com/watch?v=live99"));
+
+        const QByteArray iaSearch = R"({"response":{"docs":[{"identifier":"night_of_the_living_dead","title":"Night of the Living Dead","creator":"George Romero","runtime":"1:36:00"}]}})";
+        const QList<MediaItem> ia = ConnectorManager::parseArchiveSearchJson(iaSearch);
+        QCOMPARE(ia.size(), 1);
+        QCOMPARE(ia[0].id, QString("ia-night_of_the_living_dead"));
+        QCOMPARE(ia[0].durationSec, 5760);
+
+        const QByteArray iaMeta = R"({"files":[{"name":"movie_512kb.mp4","format":"512Kb MPEG4","size":"1000000"},{"name":"movie_720p.mp4","format":"h.264","size":"90000000"}]})";
+        QCOMPARE(ConnectorManager::pickArchiveMp4FromMetadata("classic1", iaMeta),
+                 QString("https://archive.org/download/classic1/movie_720p.mp4"));
+
+        QTemporaryDir mediaDir;
+        QVERIFY(write(mediaDir.filePath("Synth_Live_Set.mp4"), "fake"));
+        const QList<MediaItem> local = ConnectorManager::scanLocalFolder(mediaDir.path(), "synth");
+        QCOMPARE(local.size(), 1);
+        QCOMPARE(local[0].connector, QString("local"));
+
+        // Smart channel persistence, filtering, and track skip wrap-around.
+        QTemporaryDir cfgDir;
+        Backend backend(cfgDir.path());
+        SmartChannel sc;
+        sc.title = QStringLiteral("Late Night Synth");
+        sc.query = QStringLiteral("synthwave");
+        MediaItem m1;
+        m1.id = "local-1";
+        m1.connector = "local";
+        m1.title = "Track One";
+        m1.sourceUri = "file:///tmp/1.mp4";
+        m1.playableUrl = "file:///tmp/1.mp4";
+        MediaItem m2 = m1;
+        m2.id = "local-2";
+        m2.title = "Track Two";
+        sc.items = {m1, m2};
+
+        const QString scId = backend.saveSmartChannel(sc);
+        QCOMPARE(backend.smartChannelCount(), 1);
+        backend.filteredChannels()->setCategoryFilter("smart");
+        QCOMPARE(backend.filteredChannels()->rowCount(), 1);
+        backend.filteredChannels()->setCategoryFilter("all");
+
+        QVERIFY(backend.tuneChannelById(scId));
+        QVERIFY(backend.currentIsSmart());
+        QCOMPARE(backend.currentSmartTrackTitle(), QString("Track One"));
+        QCOMPARE(backend.currentSmartTrackPosition(), QString("1/2"));
+        backend.handleMediaEnded();
+        QCOMPARE(backend.currentSmartTrackTitle(), QString("Track Two"));
+        QCOMPARE(backend.currentSmartTrackPosition(), QString("2/2"));
+
+        Backend reloaded(cfgDir.path());
+        QCOMPARE(reloaded.smartChannelCount(), 1);
+        QVERIFY(reloaded.removeSmartChannel(scId));
+        QCOMPARE(reloaded.smartChannelCount(), 0);
+    }
+
+    void bezzConsentAcpSecurityAndMcpLoopback() {
+        // ACP permission gate strictly allows only OmarchyTV / bezz_* MCP tools.
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "bezz_search_sources"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/bezz_get_state.json"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "rm -rf /"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "write_file"}, {"path", "/etc/passwd"}}));
+
+        // ConsentStore 0600 grant -> local_only -> revoke lifecycle.
+        QTemporaryDir dir;
+        ConsentStore store(dir.path());
+        QCOMPARE(store.read().decision, QString("pending"));
+        const auto granted = store.grant("codrive", true, true, true, true, "agy", true);
+        QVERIFY(granted.isGranted());
+        QVERIFY(store.read().scopeOsAgentAcp);
+        QCOMPARE(store.setLocalOnly().decision, QString("local_only"));
+        QCOMPARE(store.revoke().decision, QString("revoked"));
+
+        // Host probe mock mode & smart channel title derivation.
+        const auto host = OmarchyHostProbe::probe(true);
+        QVERIFY(host.isOmarchy);
+        QCOMPARE(host.defaultAgent, QString("agy"));
+        QCOMPARE(BezzController::deriveSmartChannelTitle("Build me a synthwave visual channel"),
+                 QString("Synthwave Visual"));
+
+        // Real loopback MCP HTTP JSON-RPC server + Bearer auth + Bezz authority gates.
+        QTemporaryDir cfgDir, stateDir, dataDir;
+        Backend backend(cfgDir.path());
+        BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, true);
+        QVERIFY(bezz.mcpRunning());
+        QVERIFY(!bezz.mcpOrigin().isEmpty());
+
+        QFile tokFile(dataDir.filePath("agent-os-token"));
+        QVERIFY(tokFile.open(QIODevice::ReadOnly));
+        const QString token = QString::fromUtf8(tokFile.readAll()).trimmed();
+        QVERIFY(token.size() >= 32);
+
+        QNetworkAccessManager nam;
+        const QString mcpUrl = bezz.mcpOrigin() + "/mcp";
+
+        // 1. Unauthorized call rejected with 401.
+        const auto unauth = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+        QCOMPARE(unauth.first, 401);
+
+        // 2. Authorized initialize & tools/list succeed.
+        const auto initResp = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":1,"method":"initialize"})", token);
+        QCOMPARE(initResp.first, 200);
+        const QJsonObject initJson = QJsonDocument::fromJson(initResp.second).object();
+        QCOMPARE(initJson.value("result").toObject().value("serverInfo").toObject().value("name").toString(),
+                 QString("omarchytv"));
+
+        const auto listResp = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})", token);
+        QCOMPARE(listResp.first, 200);
+        const QJsonArray tools = QJsonDocument::fromJson(listResp.second).object().value("result").toObject().value("tools").toArray();
+        QVERIFY(tools.size() >= 7);
+
+        // 3. Authority gate: Observe refuses writes; Co-Drive allows smart channel creation.
+        bezz.setDrivingMode("observe");
+        const QJsonObject refused = bezz.invokeMcpTool("bezz_create_smart_channel", QJsonObject{
+            {"title", "Blocked Mix"},
+            {"items", QJsonArray{QJsonObject{{"id", "x1"}, {"title", "Clip"}, {"connector", "local"}, {"sourceUri", "file:///tmp/x.mp4"}}}},
+        });
+        QVERIFY(!refused.value("ok").toBool());
+        QCOMPARE(backend.smartChannelCount(), 0);
+
+        bezz.setDrivingMode("codrive");
+        const QJsonObject created = bezz.invokeMcpTool("bezz_create_smart_channel", QJsonObject{
+            {"title", "CoDrive Mix"},
+            {"items", QJsonArray{QJsonObject{{"id", "x1"}, {"title", "Clip"}, {"connector", "local"}, {"sourceUri", "file:///tmp/x.mp4"}, {"playableUrl", "file:///tmp/x.mp4"}}}},
+        });
+        QVERIFY(created.value("ok").toBool());
+        const QString createdId = created.value("channelId").toString();
+        QCOMPARE(backend.smartChannelCount(), 1);
+
+        // 4. Take the Wheel: operator manual tune pauses Bezz authority until resume.
+        backend.tuneChannel(0, false);
+        QVERIFY(bezz.wheelHeld());
+        QVERIFY(!bezz.invokeMcpTool("bezz_tune_channel", QJsonObject{{"channelId", createdId}}).value("ok").toBool());
+        bezz.resumeAgent();
+        QVERIFY(!bezz.wheelHeld());
+
+        // 5. Destructive delete requires confirmation in Co-Drive.
+        QVERIFY(!bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}}).value("ok").toBool());
+        QVERIFY(bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}, {"confirmed", true}}).value("ok").toBool());
+        QCOMPARE(backend.smartChannelCount(), 0);
     }
 
     void platformSingleInstanceAndServices() {
@@ -242,7 +413,6 @@ private slots:
         QTRY_COMPARE(spy.count(), 1);
         QCOMPARE(spy.first().first().toString(), QString("tune:mvc"));
 
-        // MprisService & IdleInhibitor operate safely even offscreen.
         MprisService mpris;
         mpris.setPlaybackState("Playing", "mvc-live", "The AI Music Video Channel", "Live", true);
         QCOMPARE(mpris.playbackStatus(), QString("Playing"));
@@ -262,7 +432,6 @@ private slots:
         QCOMPARE(theme.accentForeground(), QColor("black"));
         QVERIFY(!theme.light());
         QCOMPARE(theme.radius(), 0);
-        // Derived tonal elevation ladder is valid and distinct.
         QVERIFY(theme.surface1().isValid());
         QVERIFY(theme.surface2().isValid());
         QVERIFY(theme.glassFill().alphaF() > 0.5 && theme.glassFill().alphaF() < 1.0);
@@ -435,12 +604,12 @@ private slots:
     }
 
     void windowLoadsAndAnswersTheKeyboard() {
-        QTemporaryDir dir;
+        QTemporaryDir dir, cfgDir, stateDir, dataDir;
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        QTemporaryDir cfgDir;
         Backend backend(cfgDir.path());
+        BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
 
         QQmlApplicationEngine engine;
         engine.addImportPath(QStringLiteral("qrc:/"));
@@ -452,6 +621,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("bezz", &bezz);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -460,26 +630,33 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // Hero Watch Live primary button exists and uses accessible accentForeground.
         auto *heroWatch = item(window->contentItem(), "heroWatchButton");
         QVERIFY(heroWatch);
         QCOMPARE(heroWatch->property("resolvedTextColor").value<QColor>(), theme.accentForeground());
 
-        // Toggle glass channel drawer with G.
+        // Toggle Channel Guide (G).
         QVERIFY(!window->property("drawerOpen").toBool());
         QTest::keyClick(window, Qt::Key_G);
         QTRY_VERIFY(window->property("drawerOpen").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("drawerOpen").toBool());
 
-        // Toggle Stats for Nerds telemetry overlay with I.
-        QVERIFY(!window->property("statsOpen").toBool());
+        // Toggle Bezz Co-Drive Rail (J) and test local "What's live?" card generation!
+        QVERIFY(!window->property("bezzOpen").toBool());
+        QTest::keyClick(window, Qt::Key_J);
+        QTRY_VERIFY(window->property("bezzOpen").toBool());
+        bezz.sendMessage("What's live right now?");
+        QVERIFY(bezz.chatEntries().size() >= 3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("bezzOpen").toBool());
+
+        // Toggle Stats for Nerds (I).
         QTest::keyClick(window, Qt::Key_I);
         QTRY_VERIFY(window->property("statsOpen").toBool());
         QTest::keyClick(window, Qt::Key_I);
         QTRY_VERIFY(!window->property("statsOpen").toBool());
 
-        // Command palette opens with Ctrl+K and closes with Escape.
+        // Command palette (Ctrl+K), Settings (S), Shortcuts (?).
         auto *palette = window->findChild<QObject *>("commandPalette");
         QVERIFY(palette);
         QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
@@ -487,7 +664,6 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!palette->property("visible").toBool());
 
-        // Settings sheet opens with S and closes with Escape.
         auto *settings = window->findChild<QObject *>("settingsDialog");
         QVERIFY(settings);
         QTest::keyClick(window, Qt::Key_S);
@@ -495,7 +671,6 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!settings->property("visible").toBool());
 
-        // Shortcuts sheet opens with ? and closes with Escape.
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, '?');

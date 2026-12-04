@@ -15,6 +15,7 @@ Item {
 
     signal watchFirstRequested()
     signal openGuideRequested()
+    signal openBezzRequested()
     signal openCommandPaletteRequested()
     signal openSettingsRequested()
     signal tuneIndexRequested(int index)
@@ -115,6 +116,10 @@ Item {
                     const playingNow = (playbackState === MediaPlayer.PlayingState)
                     root.isPlaying = playingNow
                     backend.playing = playingNow
+                }
+                onMediaStatusChanged: {
+                    if (mediaStatus === MediaPlayer.EndOfMedia)
+                        backend.handleMediaEnded()
                 }
                 onMetaDataChanged: publishTelemetry()
                 onBufferProgressChanged: publishTelemetry()
@@ -333,6 +338,14 @@ Item {
                             text: qsTr("Channel Guide")
                             shortcutHint: "G"
                             onClicked: root.openGuideRequested()
+                        }
+
+                        ActionButton {
+                            variant: "subtle"
+                            iconName: "bot"
+                            text: qsTr("Ask Bezz")
+                            shortcutHint: "J"
+                            onClicked: root.openBezzRequested()
                         }
 
                         ActionButton {
