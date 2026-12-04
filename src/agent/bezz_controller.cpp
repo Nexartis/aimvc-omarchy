@@ -12,7 +12,7 @@
 namespace {
 
 QString defaultDataDir() {
-    return omarchy::fs::xdgDataDir(QStringLiteral("omarchytv"));
+    return omarchy::fs::xdgDataDir(AppIdentity{}.appId);
 }
 
 QString extractSearchQuery(const QString &rawPrompt) {
