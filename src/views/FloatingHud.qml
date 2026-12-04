@@ -383,7 +383,7 @@ Item {
         anchors.horizontalCenterOffset: {
             if (root.miniMode || !root.dockCanOffset)
                 return 0
-            if (root.bezzOpen && !root.drawerOpen)
+            if (root.bezzOpen && root.fullscreen && !root.drawerOpen)
                 return root.rightToLeft ? 196 : -196
             if (root.drawerOpen && !root.bezzOpen)
                 return root.rightToLeft ? -176 : 176

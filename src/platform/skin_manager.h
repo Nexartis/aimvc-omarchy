@@ -62,6 +62,19 @@ struct SkinDescriptor {
     double flagAmplitude = 0.044;
     double flagSpeed = 0.90;
 
+    bool celestialEnabled = false;
+    QUrl celestialArtUrl;
+    double celestialX = 0.50;
+    double celestialY = 0.145;
+    double celestialRingRadius = 0.095;
+    double celestialLogoWidth = 0.175;
+    double celestialLogoHeight = 0.072;
+    double celestialLogoOffsetY = 0.106;
+    double celestialStarX = 0.252;
+    double celestialStarY = 0.232;
+    double celestialStarRadius = 0.128;
+    double celestialSpeed = 1.0;
+
     QString iconsDir;
     QString prerollDir;
 
@@ -131,6 +144,19 @@ class SkinManager : public QObject {
     Q_PROPERTY(double flagHeight READ flagHeight NOTIFY activeSkinChanged)
     Q_PROPERTY(double flagAmplitude READ flagAmplitude NOTIFY activeSkinChanged)
     Q_PROPERTY(double flagSpeed READ flagSpeed NOTIFY activeSkinChanged)
+
+    Q_PROPERTY(bool celestialEnabled READ celestialEnabled NOTIFY activeSkinChanged)
+    Q_PROPERTY(QUrl celestialArtUrl READ celestialArtUrl NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialX READ celestialX NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialY READ celestialY NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialRingRadius READ celestialRingRadius NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialLogoWidth READ celestialLogoWidth NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialLogoHeight READ celestialLogoHeight NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialLogoOffsetY READ celestialLogoOffsetY NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialStarX READ celestialStarX NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialStarY READ celestialStarY NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialStarRadius READ celestialStarRadius NOTIFY activeSkinChanged)
+    Q_PROPERTY(double celestialSpeed READ celestialSpeed NOTIFY activeSkinChanged)
 
     Q_PROPERTY(QString defaultChannelId READ defaultChannelId NOTIFY activeSkinChanged)
     Q_PROPERTY(QString defaultItemId READ defaultItemId NOTIFY activeSkinChanged)
@@ -202,6 +228,18 @@ public:
     double flagHeight() const { return m_active.flagHeight; }
     double flagAmplitude() const { return m_active.flagAmplitude; }
     double flagSpeed() const { return m_active.flagSpeed; }
+    bool celestialEnabled() const { return m_active.celestialEnabled; }
+    QUrl celestialArtUrl() const { return m_active.celestialArtUrl; }
+    double celestialX() const { return m_active.celestialX; }
+    double celestialY() const { return m_active.celestialY; }
+    double celestialRingRadius() const { return m_active.celestialRingRadius; }
+    double celestialLogoWidth() const { return m_active.celestialLogoWidth; }
+    double celestialLogoHeight() const { return m_active.celestialLogoHeight; }
+    double celestialLogoOffsetY() const { return m_active.celestialLogoOffsetY; }
+    double celestialStarX() const { return m_active.celestialStarX; }
+    double celestialStarY() const { return m_active.celestialStarY; }
+    double celestialStarRadius() const { return m_active.celestialStarRadius; }
+    double celestialSpeed() const { return m_active.celestialSpeed; }
     QString defaultChannelId() const { return m_active.defaultChannelId; }
     QString defaultItemId() const { return m_active.defaultItemId; }
     QString defaultLabel() const { return m_active.defaultLabel; }

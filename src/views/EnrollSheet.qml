@@ -80,7 +80,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Share your videos with Showrunners (including AI Music Video Show & the upcoming omarchyrocks.link), set up collaborator split sheets, and claim your OCME Creator CubiCube® free for 6 months with a .link domain.*")
+                text: qsTr("Share your videos with Showrunners (including AI Music Video Show & omarchyrocks.com), set up collaborator split sheets, and claim your OCME Creator CubiCube® free for 6 months with a .link domain.*")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontCaption
                 color: theme.foreground

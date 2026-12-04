@@ -42,6 +42,22 @@ Basic.ApplicationWindow {
     property string seekOsdText: ""
     property int savedWidth: 1180
     property int savedHeight: 700
+    property real bezzPreferredWidth: 388
+
+    // Reactive non-overlapping Bezz tiling geometry:
+    // - Wide screens (>= 760px): horizontal split (Video Stage left | Bezz right, draggable divider)
+    // - Narrow / portrait tiles (< 760px): vertical split (Video Stage top | Bezz bottom)
+    // Zero overlay collision with the floating video player at every aspect ratio!
+    readonly property bool bezzActive: win.bezzOpen && !win.compactShell && !win.miniMode
+    readonly property bool bezzTiledRight: bezzActive && !win.isFullscreen && win.width >= 760
+    readonly property bool bezzTiledBottom: bezzActive && !win.isFullscreen && win.width < 760
+    readonly property real bezzReserveW: bezzTiledRight
+                                         ? Math.round(Math.max(300, Math.min(Tokens.px(win.bezzPreferredWidth), win.width * 0.44)))
+                                         : 0
+    readonly property real bezzReserveH: bezzTiledBottom
+                                         ? Math.round(Math.max(210, Math.min(win.height * 0.50,
+                                                                              win.height - Math.max(180, Math.round(win.width * 9.0 / 16.0)))))
+                                         : 0
 
     onDrawerOpenChanged: {
         if (drawerOpen && singleDrawerMode)
@@ -397,13 +413,22 @@ Basic.ApplicationWindow {
     }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
-    // 1. Unified Home cinema stage & desktop-anchored floating player.
+    // 1. Unified Home cinema stage & desktop-anchored floating player (tiles cleanly beside Bezz!).
     CinemaStage {
         id: stage
-        anchors.fill: parent
+        x: win.rightToLeft ? win.bezzReserveW : 0
+        y: 0
+        width: Math.max(240, win.width - win.bezzReserveW)
+        height: Math.max(160, win.height - win.bezzReserveH)
+        clip: true
         rightToLeft: win.rightToLeft
         compactShell: win.compactShell
         fullscreenMode: win.isFullscreen
+        tiledSideOpen: win.bezzTiledRight
+        tiledBottomOpen: win.bezzTiledBottom
+        Behavior on x { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
+        Behavior on width { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
+        Behavior on height { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
         onWatchFirstRequested: win.watchFirst()
         onToggleCompactShellRequested: win.toggleCompactShell()
         onToggleFullscreenRequested: win.toggleFullscreen()
@@ -443,10 +468,13 @@ Basic.ApplicationWindow {
         onStageDoubleClicked: win.toggleFullscreen()
     }
 
-    // 2. Auto-hiding floating glass HUD (only shown while watching).
+    // 2. Auto-hiding floating glass HUD (bounded strictly to the tiled stage pane).
     FloatingHud {
         id: hud
-        anchors.fill: parent
+        x: stage.x
+        y: stage.y
+        width: stage.width
+        height: stage.height
         backdropSource: stage
         hudVisible: win.shouldShowHud
         isPlaying: stage.isPlaying
@@ -572,12 +600,12 @@ Basic.ApplicationWindow {
         backdropSource: stage
         implicitWidth: Math.min(256, Math.max(180, (stage.videoInHome ? stage.tvW : parent.width) - 24))
         implicitHeight: 58
-        x: Math.round(stage.videoInHome
+        x: Math.round(stage.x + (stage.videoInHome
                       ? (stage.tvX + (stage.tvW - width) * 0.5)
-                      : ((parent.width - width) * 0.5))
-        y: Math.round(stage.videoInHome
+                      : ((stage.width - width) * 0.5)))
+        y: Math.round(stage.y + (stage.videoInHome
                       ? (stage.tvY + (stage.tvH - height) * 0.5)
-                      : ((parent.height - height) * 0.5))
+                      : ((stage.height - height) * 0.5)))
         fillColor: theme.glassFillStrong
         borderColor: backend.muted ? theme.liveColor : (isUnity ? theme.glassBorder : theme.accentGlow)
         cornerRadius: 14
@@ -783,6 +811,7 @@ Basic.ApplicationWindow {
                 onClicked: {
                     skin.cycleNextSkin()
                     backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
+                    win.playThemeDefault()
                 }
             }
             IconButton {
@@ -819,13 +848,17 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 5. Bezz Omarchy Agent OS Co-Drive Rail (right slide-over).
+    // 5. Bezz Omarchy Agent OS Co-Drive Rail (non-overlapping reactive tile beside/below video!).
     BezzRail {
         id: bezzRail
         objectName: "bezzRail"
         backdropSource: stage
-        open: win.bezzOpen && !win.miniMode
+        open: win.bezzActive
         rightToLeft: win.rightToLeft
+        tiled: win.bezzTiledRight || win.bezzTiledBottom
+        tiledBottom: win.bezzTiledBottom
+        tiledWidth: win.bezzReserveW
+        tiledHeight: win.bezzReserveH
         onCloseRequested: win.bezzOpen = false
         onOpenConsentRequested: bezzConsentSheet.open()
         onEditPlaylistRequested: function(channelId) {
@@ -834,6 +867,58 @@ Basic.ApplicationWindow {
         }
         onSharePlaylistRequested: function(channelId) {
             sharePlaylistSheet.openForChannel(channelId)
+        }
+    }
+
+    // 5b. Tactile Teenage Engineering split seam divider (draggable resize handle on horizontal split!)
+    Item {
+        id: bezzSplitHandle
+        visible: win.bezzTiledRight || win.bezzTiledBottom
+        z: 16
+        x: win.bezzTiledBottom ? 0 : (win.rightToLeft ? (win.bezzReserveW - 4) : (win.width - win.bezzReserveW - 4))
+        y: win.bezzTiledBottom ? (win.height - win.bezzReserveH - 4) : 0
+        width: win.bezzTiledBottom ? win.width : 8
+        height: win.bezzTiledBottom ? 8 : win.height
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: win.bezzTiledBottom ? parent.width : (splitDrag.containsMouse || splitDrag.pressed ? 2 : 1)
+            height: win.bezzTiledBottom ? (splitDrag.containsMouse || splitDrag.pressed ? 2 : 1) : parent.height
+            color: (splitDrag.containsMouse || splitDrag.pressed) ? theme.accent : theme.hairline
+            Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
+        }
+
+        // Tiny tactile grip pip at seam midpoint
+        Rectangle {
+            visible: win.bezzTiledRight
+            anchors.centerIn: parent
+            width: 3
+            height: 28
+            radius: 1.5
+            color: (splitDrag.containsMouse || splitDrag.pressed) ? theme.accent : theme.mutedText
+            opacity: (splitDrag.containsMouse || splitDrag.pressed) ? 0.95 : 0.45
+        }
+
+        MouseArea {
+            id: splitDrag
+            anchors.fill: parent
+            enabled: win.bezzTiledRight
+            hoverEnabled: true
+            cursorShape: win.bezzTiledRight ? Qt.SplitHCursor : Qt.ArrowCursor
+            property real startGlobalX: 0
+            property real startWidth: 388
+            onPressed: function(mouse) {
+                startGlobalX = mapToItem(win.contentItem, mouse.x, 0).x
+                startWidth = win.bezzPreferredWidth
+            }
+            onPositionChanged: function(mouse) {
+                if (!pressed)
+                    return
+                const curX = mapToItem(win.contentItem, mouse.x, 0).x
+                const dx = curX - startGlobalX
+                const nextW = win.rightToLeft ? (startWidth + dx) : (startWidth - dx)
+                win.bezzPreferredWidth = Math.max(300, Math.min(540, Math.round(nextW)))
+            }
         }
     }
 

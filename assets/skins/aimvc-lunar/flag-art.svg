@@ -1,99 +1,108 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 340" width="560" height="340">
   <defs>
     <linearGradient id="clothBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f1422"/>
-      <stop offset="50%" stop-color="#0a0d17"/>
-      <stop offset="100%" stop-color="#06080f"/>
+      <stop offset="0%" stop-color="#111728"/>
+      <stop offset="50%" stop-color="#0a0e1a"/>
+      <stop offset="100%" stop-color="#060810"/>
     </linearGradient>
-    <linearGradient id="flagOrb" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#818cf8"/>
-      <stop offset="55%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#f4f6fb"/>
-    </linearGradient>
-    <radialGradient id="emblemHalo" cx="50%" cy="42%" r="44%">
-      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.28"/>
-      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.09"/>
+    <radialGradient id="logoHalo" cx="52%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#38bdf8" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="ruleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.15"/>
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.85"/>
-      <stop offset="100%" stop-color="#c084fc" stop-opacity="0.15"/>
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.12"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="logoFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="72%" stop-color="#f1f5ff"/>
+      <stop offset="100%" stop-color="#dbeafe"/>
     </linearGradient>
   </defs>
 
   <!-- Deep matte obsidian woven lunar banner cloth -->
   <rect x="0" y="0" width="560" height="340" rx="4" fill="url(#clothBg)"/>
-  <rect x="2" y="2" width="556" height="336" rx="3" fill="none" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="2"/>
-  <rect x="14" y="14" width="532" height="312" rx="2" fill="none" stroke="#818cf8" stroke-opacity="0.10" stroke-width="1"/>
+  <rect x="2" y="2" width="556" height="336" rx="3" fill="none" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="2"/>
+  <rect x="16" y="14" width="530" height="312" rx="2" fill="none" stroke="#818cf8" stroke-opacity="0.14" stroke-width="1"/>
 
-  <!-- Left hoist sleeve reinforcement + metallic grommets -->
-  <rect x="0" y="0" width="18" height="340" fill="#171d2e" fill-opacity="0.88"/>
-  <line x1="18" y1="0" x2="18" y2="340" stroke="#94a3b8" stroke-opacity="0.22" stroke-width="1.5"/>
-  <circle cx="9" cy="30" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.72" stroke-width="1.6"/>
-  <circle cx="9" cy="170" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.65" stroke-width="1.6"/>
-  <circle cx="9" cy="310" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.72" stroke-width="1.6"/>
+  <!-- Left hoist sleeve reinforcement + metallic grommets pinned to lunar flagpole -->
+  <rect x="0" y="0" width="18" height="340" fill="#171e30" fill-opacity="0.92"/>
+  <line x1="18" y1="0" x2="18" y2="340" stroke="#94a3b8" stroke-opacity="0.26" stroke-width="1.5"/>
+  <circle cx="9" cy="30" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.78" stroke-width="1.6"/>
+  <circle cx="9" cy="170" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.72" stroke-width="1.6"/>
+  <circle cx="9" cy="310" r="4.5" fill="#070910" stroke="#cbd5e1" stroke-opacity="0.78" stroke-width="1.6"/>
 
-  <!-- Subtle radiant bloom behind the Orbital Play Prism -->
-  <ellipse cx="290" cy="128" rx="185" ry="120" fill="url(#emblemHalo)"/>
+  <!-- Subtle radiant bloom behind the official AI Music Video logo -->
+  <ellipse cx="292" cy="148" rx="225" ry="118" fill="url(#logoHalo)"/>
 
-  <!-- Signature Orbital Play Prism centered above typography -->
-  <g transform="translate(290 124)">
-    <circle cx="0" cy="0" r="70" fill="none" stroke="#818cf8" stroke-opacity="0.26" stroke-width="1.6"/>
-    <circle cx="0" cy="0" r="54" fill="none" stroke="#38bdf8" stroke-opacity="0.16" stroke-width="1.2" stroke-dasharray="4 7"/>
-    <g transform="rotate(-29)">
-      <ellipse cx="0" cy="0" rx="84" ry="26" fill="none" stroke="url(#flagOrb)" stroke-width="4.2"/>
-      <circle cx="84" cy="0" r="5" fill="#38bdf8"/>
-      <circle cx="-84" cy="0" r="3" fill="#818cf8"/>
-    </g>
-    <path d="M -24 -42 L 42 0 L -24 42 Z" fill="#818cf8" fill-opacity="0.18" stroke="#f8fafc" stroke-width="8.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- Official AI Music Video Channel `ai [▶]` mark (pure evenodd vector, 100% QtSvg native!) -->
+  <g transform="translate(74 96) scale(0.432)">
+    <path fill="url(#logoFill)" fill-rule="evenodd" d="M 38 0 H 366 Q 404 0 404 38 V 240 H 38 Q 0 240 0 202 V 126 Q 0 92 38 92 H 257 V 56 H 147 V 74 H 0 V 38 Q 0 0 38 0 Z M 147 148 H 257 V 184 H 147 Z"/>
+    <rect x="426" y="0" width="147" height="56" fill="url(#logoFill)"/>
+    <rect x="426" y="75" width="147" height="165" fill="url(#logoFill)"/>
+    <path fill="url(#logoFill)" fill-rule="evenodd" d="M 596 0 H 1000 V 202 Q 1000 240 962 240 H 634 Q 596 240 596 202 V 0 Z M 759 53 L 874 120 L 759 186 Z"/>
+    <!-- Subtle luminous cyan prism inside the play cutout -->
+    <polygon points="759,53 874,120 759,186" fill="#38bdf8" fill-opacity="0.22"/>
   </g>
 
   <!-- Hairline broadcast telemetry divider -->
-  <rect x="86" y="220" width="408" height="2" rx="1" fill="url(#ruleGrad)"/>
+  <rect x="74" y="222" width="432" height="2" rx="1" fill="url(#ruleGrad)"/>
 
-  <!-- Bold pure-vector geometric "AI MUSIC VIDEO" logo lettering (crisp at every scale!) -->
-  <g fill="none" stroke="#f8fafc" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(88 242)">
-    <!-- A -->
-    <path d="M 0 32 L 12 0 L 24 32"/>
-    <line x1="4.4" y1="21.5" x2="19.6" y2="21.5"/>
-    <!-- I -->
-    <line x1="36" y1="0" x2="36" y2="32"/>
-
-    <!-- Cyan separator dot -->
-    <circle cx="53" cy="16" r="3.4" fill="#38bdf8" stroke="none"/>
-
+  <!-- Pure-vector geometric "MUSIC VIDEO CHANNEL" wordmark below the iconic ai[▶] mark -->
+  <g fill="none" stroke="#dbeafe" stroke-opacity="0.92" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(88 242) scale(0.84)">
     <!-- M -->
-    <path d="M 70 32 V 0 L 84 20 L 98 0 V 32"/>
+    <path d="M 0 28 V 0 L 12 17 L 24 0 V 28"/>
     <!-- U -->
-    <path d="M 112 0 V 21 A 10.5 10.5 0 0 0 133 21 V 0"/>
+    <path d="M 36 0 V 18 A 9 9 0 0 0 54 18 V 0"/>
     <!-- S -->
-    <path d="M 167 5.5 C 165 1.8 161 0 156 0 C 150.5 0 146.5 3.2 146.5 7.6 C 146.5 12.2 150.5 14 157 15.6 C 163.5 17.2 168 19.2 168 24.4 C 168 29.2 163.6 32 156.8 32 C 151.2 32 147.2 29.8 145.5 26"/>
+    <path d="M 82 5 C 80 1.5 76.5 0 72 0 C 67 0 64 2.8 64 6.6 C 64 10.6 67.5 12.2 73 13.6 C 78.5 15 83 16.8 83 21.4 C 83 25.6 79 28 73 28 C 68 28 64.5 26 63 22.8"/>
     <!-- I -->
-    <line x1="181" y1="0" x2="181" y2="32"/>
+    <line x1="95" y1="0" x2="95" y2="28"/>
     <!-- C -->
-    <path d="M 215 6 A 15.5 15.5 0 1 0 215 26"/>
+    <path d="M 124 5.2 A 13.5 13.5 0 1 0 124 22.8"/>
 
-    <!-- Indigo separator dot -->
-    <circle cx="231" cy="16" r="3.4" fill="#818cf8" stroke="none"/>
+    <!-- Cyan dot -->
+    <circle cx="141" cy="14" r="3" fill="#38bdf8" stroke="none"/>
 
     <!-- V -->
-    <path d="M 248 0 L 260 32 L 272 0"/>
+    <path d="M 157 0 L 167.5 28 L 178 0"/>
     <!-- I -->
-    <line x1="284" y1="0" x2="284" y2="32"/>
+    <line x1="189" y1="0" x2="189" y2="28"/>
     <!-- D -->
-    <path d="M 298 0 H 309 A 16 16 0 0 1 309 32 H 298 Z"/>
+    <path d="M 201 0 H 211 A 14 14 0 0 1 211 28 H 201 Z"/>
     <!-- E -->
-    <path d="M 354 0 H 337 V 32 H 354"/>
-    <line x1="337" y1="16" x2="351" y2="16"/>
+    <path d="M 250 0 H 235 V 28 H 250"/>
+    <line x1="235" y1="14" x2="247" y2="14"/>
     <!-- O -->
-    <circle cx="382" cy="16" r="15.5"/>
+    <circle cx="275" cy="14" r="13.5"/>
+
+    <!-- Indigo dot -->
+    <circle cx="305" cy="14" r="3" fill="#818cf8" stroke="none"/>
+
+    <!-- C -->
+    <path d="M 337 5.2 A 13.5 13.5 0 1 0 337 22.8"/>
+    <!-- H -->
+    <path d="M 349 0 V 28 M 367 0 V 28 M 349 14 H 367"/>
+    <!-- A -->
+    <path d="M 378 28 L 388.5 0 L 399 28"/>
+    <line x1="382" y1="19" x2="395" y2="19"/>
+    <!-- N -->
+    <path d="M 410 28 V 0 L 429 28 V 0"/>
+    <!-- N -->
+    <path d="M 441 28 V 0 L 460 28 V 0"/>
+    <!-- E -->
+    <path d="M 487 0 H 472 V 28 H 487"/>
+    <line x1="472" y1="14" x2="484" y2="14"/>
+    <!-- L -->
+    <path d="M 498 0 V 28 H 512"/>
   </g>
 
-  <!-- Subtle Teenage Engineering corner tally dot & broadcast footer ticks -->
+  <!-- Subtle Teenage Engineering broadcast tally dot -->
   <circle cx="526" cy="32" r="4.5" fill="#38bdf8"/>
-  <circle cx="526" cy="32" r="9" fill="#38bdf8" fill-opacity="0.18"/>
-  <line x1="240" y1="302" x2="340" y2="302" stroke="#94a3b8" stroke-opacity="0.30" stroke-width="2" stroke-linecap="round"/>
-  <circle cx="228" cy="302" r="2.2" fill="#818cf8" fill-opacity="0.7"/>
-  <circle cx="352" cy="302" r="2.2" fill="#38bdf8" fill-opacity="0.7"/>
+  <circle cx="526" cy="32" r="9.5" fill="#38bdf8" fill-opacity="0.20"/>
+  <line x1="240" y1="296" x2="340" y2="296" stroke="#94a3b8" stroke-opacity="0.32" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="228" cy="296" r="2.4" fill="#818cf8" fill-opacity="0.75"/>
+  <circle cx="352" cy="296" r="2.4" fill="#38bdf8" fill-opacity="0.75"/>
 </svg>

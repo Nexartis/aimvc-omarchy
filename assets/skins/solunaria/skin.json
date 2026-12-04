@@ -49,6 +49,23 @@
       "centerY": 0.1127,
       "zoom": 1.35,
       "intensity": 0.64
+    },
+    "flag": {
+      "enabled": false
+    },
+    "celestial": {
+      "enabled": true,
+      "art": "celestial-emblem.svg",
+      "x": 0.498,
+      "y": 0.145,
+      "ringRadius": 0.095,
+      "logoWidth": 0.175,
+      "logoHeight": 0.072,
+      "logoOffsetY": 0.106,
+      "starX": 0.252,
+      "starY": 0.232,
+      "starRadius": 0.128,
+      "speed": 1.0
     }
   },
   "defaultPlayback": {

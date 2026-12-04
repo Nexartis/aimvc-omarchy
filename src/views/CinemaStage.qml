@@ -18,6 +18,8 @@ Item {
     property bool rightToLeft: false
     property bool compactShell: false
     property bool fullscreenMode: false
+    property bool tiledSideOpen: false
+    property bool tiledBottomOpen: false
     property bool isPlaying: false
     property bool isBuffering: false
     property bool mainVideoReady: false
@@ -91,9 +93,13 @@ Item {
     }
 
     // Unified Home page is visible whenever we aren't collapsed to compact player or fullscreen cinema.
+    // When Bezz is vertically tiled below on a narrow window AND video is playing, let the video
+    // cleanly fill the top tiled viewport with zero overlay chrome crowding it!
     readonly property bool showHomeScene: !root.compactShell && !root.fullscreenMode && backend.homeMode
+                                          && !(root.tiledBottomOpen && backend.playbackRequested)
     readonly property bool videoInHome: showHomeScene && backend.playbackRequested
     readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode || !backend.homeMode
+                                           || (root.tiledBottomOpen && backend.playbackRequested)
     readonly property bool portraitLike: height > width * 1.04 || width < 680
     readonly property bool tightTile: height < 460
 
@@ -168,8 +174,7 @@ Item {
             intensity: backend.ambientMode ? skin.fractalIntensity : 0.28
         }
 
-        // Real-time zero-gravity waving lunar flag with crisp AI MUSIC VIDEO logo,
-        // pinned strictly at the hoist (u=0) to the flagpole in `backdrop.jpg`!
+        // Real-time zero-gravity waving flag / ceremonial banner pinned to the skin's landmark.
         WavingFlag {
             id: lunarWavingFlag
             visible: root.showHomeScene && skin.flagEnabled
@@ -184,6 +189,188 @@ Item {
             opacity: theme.light ? 0.45 : 0.98
         }
         // qmllint enable import unresolved-type
+
+        // Declarative Celestial Motion & Floating Brand Seal (powers Solunaria's living
+        // Gaia-BH21 eclipse rings, Star of Inanna astrolabe halo, & levitating hammered-gold ai[▶] seal!).
+        Item {
+            id: celestialLayer
+            anchors.fill: parent
+            visible: root.showHomeScene && skin.celestialEnabled
+            readonly property bool animOn: visible && backend.ambientMode
+            readonly property real spd: Math.max(0.2, skin.celestialSpeed)
+
+            // 1. Star of Inanna slow counter-rotating golden celestial shimmer halo
+            Item {
+                readonly property real d: root.bgH * skin.celestialStarRadius * 2.0
+                x: root.bgX + root.bgW * skin.celestialStarX - d * 0.5
+                y: root.bgY + root.bgH * skin.celestialStarY - d * 0.5
+                width: d
+                height: d
+                opacity: theme.light ? 0.35 : 0.78
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width * 0.5
+                    color: "transparent"
+                    border.width: 1.2
+                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.42)
+
+                    RotationAnimator on rotation {
+                        from: 0; to: -360
+                        duration: Math.round(44000 / celestialLayer.spd)
+                        loops: Animation.Infinite
+                        running: celestialLayer.animOn
+                    }
+
+                    // Four orbital astrolabe beads around the Star of Inanna
+                    Repeater {
+                        model: 4
+                        Rectangle {
+                            required property int index
+                            readonly property real ang: index * Math.PI * 0.5
+                            width: 4; height: 4; radius: 2
+                            color: index % 2 === 0 ? theme.accent : skin.secondaryColor
+                            x: parent.width * 0.5 + Math.cos(ang) * (parent.width * 0.5 - 2) - 2
+                            y: parent.height * 0.5 + Math.sin(ang) * (parent.height * 0.5 - 2) - 2
+                        }
+                    }
+                }
+            }
+
+            // 2. Gaia-BH21 Black Hole Eclipse — living concentric rotating accretion rings
+            Item {
+                id: eclipseCore
+                readonly property real d: root.bgH * skin.celestialRingRadius * 2.0
+                x: root.bgX + root.bgW * skin.celestialX - d * 0.5
+                y: root.bgY + root.bgH * skin.celestialY - d * 0.5
+                width: d
+                height: d
+
+                // Outer golden orbital ring with sweeping turquoise star beacon
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width * 0.5
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.46)
+
+                    RotationAnimator on rotation {
+                        from: 0; to: 360
+                        duration: Math.round(28000 / celestialLayer.spd)
+                        loops: Animation.Infinite
+                        running: celestialLayer.animOn
+                    }
+
+                    Rectangle {
+                        width: 6; height: 6; radius: 3
+                        color: skin.secondaryColor
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.top
+                        anchors.topMargin: -3
+                    }
+
+                    Rectangle {
+                        width: 4; height: 4; radius: 2
+                        color: theme.accent
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: -2
+                    }
+                }
+
+                // Inner tilted elliptical harmonic orbit ring
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width * 1.38
+                    height: parent.height * 0.46
+                    radius: height * 0.5
+                    color: "transparent"
+                    border.width: 1.2
+                    border.color: Qt.rgba(skin.secondaryColor.r, skin.secondaryColor.g, skin.secondaryColor.b, 0.42)
+                    rotation: -18
+
+                    SequentialAnimation on opacity {
+                        running: celestialLayer.animOn
+                        loops: Animation.Infinite
+                        NumberAnimation { from: 0.35; to: 0.85; duration: 3600; easing.type: Easing.InOutSine }
+                        NumberAnimation { from: 0.85; to: 0.35; duration: 3600; easing.type: Easing.InOutSine }
+                    }
+                }
+            }
+
+            // 3. Levitating Hammered-Gold Official `ai [▶]` Seal suspended in harmonic resonance
+            //    beneath the Gaia-BH21 eclipse (uniquely fitting Solunaria & always above the TV!).
+            Item {
+                id: celestialLogoHost
+                property real floatOffset: 0
+                property real swayAngle: 0
+                width: Math.min(root.width * 0.34, root.bgW * skin.celestialLogoWidth)
+                height: width * (120.0 / 420.0)
+                x: Math.max(16, Math.min(root.width - width - 16, root.bgX + root.bgW * skin.celestialX - width * 0.5))
+                y: root.bgY + root.bgH * (skin.celestialY + skin.celestialLogoOffsetY) - height * 0.5 + floatOffset
+                opacity: theme.light ? 0.55 : 0.96
+
+                transform: Rotation {
+                    origin.x: celestialLogoHost.width * 0.5
+                    origin.y: celestialLogoHost.height * 0.5
+                    axis { x: 0; y: 1; z: 0 }
+                    angle: celestialLogoHost.swayAngle
+                }
+
+                SequentialAnimation on floatOffset {
+                    running: celestialLayer.animOn
+                    loops: Animation.Infinite
+                    NumberAnimation { from: -4.5; to: 4.5; duration: 3800; easing.type: Easing.InOutSine }
+                    NumberAnimation { from: 4.5; to: -4.5; duration: 3800; easing.type: Easing.InOutSine }
+                }
+
+                SequentialAnimation on swayAngle {
+                    running: celestialLayer.animOn
+                    loops: Animation.Infinite
+                    NumberAnimation { from: -9; to: 9; duration: 5400; easing.type: Easing.InOutSine }
+                    NumberAnimation { from: 9; to: -9; duration: 5400; easing.type: Easing.InOutSine }
+                }
+
+                Image {
+                    anchors.fill: parent
+                    source: skin.celestialArtUrl
+                    sourceSize.width: 420
+                    sourceSize.height: 120
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                }
+            }
+        }
+
+        // Subtle breathing night-sky starlight glints across BOTH themes (zero noise, 60fps light touch).
+        Repeater {
+            model: (root.showHomeScene && backend.ambientMode && !theme.light) ? [
+                { nx: 0.08, ny: 0.14, sz: 2.5, dur: 2900 },
+                { nx: 0.36, ny: 0.09, sz: 3.0, dur: 3700 },
+                { nx: 0.44, ny: 0.26, sz: 2.0, dur: 2400 },
+                { nx: 0.61, ny: 0.11, sz: 2.8, dur: 4100 },
+                { nx: 0.66, ny: 0.24, sz: 2.2, dur: 3200 },
+                { nx: 0.88, ny: 0.09, sz: 2.6, dur: 3500 }
+            ] : []
+
+            Rectangle {
+                required property var modelData
+                x: root.bgX + root.bgW * modelData.nx
+                y: root.bgY + root.bgH * modelData.ny
+                width: modelData.sz
+                height: modelData.sz
+                radius: modelData.sz * 0.5
+                color: theme.foreground
+                opacity: 0.18
+
+                SequentialAnimation on opacity {
+                    running: root.showHomeScene && backend.ambientMode
+                    loops: Animation.Infinite
+                    NumberAnimation { from: 0.10; to: 0.78; duration: modelData.dur; easing.type: Easing.InOutSine }
+                    NumberAnimation { from: 0.78; to: 0.10; duration: modelData.dur; easing.type: Easing.InOutSine }
+                }
+            }
+        }
 
         // Subtle cosmic vignette keeping the bottom floating dock crystal clear
         // without darkening the Astronaut, Waving Flag, or Solunaria Observatory.

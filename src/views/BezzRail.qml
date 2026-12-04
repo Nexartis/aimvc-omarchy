@@ -13,6 +13,10 @@ Item {
     property Item backdropSource: null
     property bool open: false
     property bool rightToLeft: false
+    property bool tiled: false
+    property bool tiledBottom: false
+    property real tiledWidth: 388
+    property real tiledHeight: 300
 
     signal closeRequested()
     signal openConsentRequested()
@@ -20,7 +24,7 @@ Item {
     signal sharePlaylistRequested(string channelId)
 
     readonly property bool inputFocused: root.open && promptField.activeFocusField
-    readonly property int edgeMargin: (parent && parent.width < 520) ? 10 : 14
+    readonly property int edgeMargin: root.tiled ? 0 : ((parent && parent.width < 520) ? 10 : 14)
 
     onOpenChanged: {
         if (!open)
@@ -31,21 +35,35 @@ Item {
         promptField.focusInput()
     }
 
-    width: Math.min(Tokens.px(396), parent ? Math.max(280, parent.width - edgeMargin * 2) : 396)
-    anchors.top: parent.top
-    anchors.bottom: parent.bottom
-    anchors.margins: edgeMargin
+    width: root.tiled
+           ? (root.tiledBottom ? (parent ? parent.width : 460) : root.tiledWidth)
+           : Math.min(Tokens.px(396), parent ? Math.max(280, parent.width - edgeMargin * 2) : 396)
+    height: root.tiled
+            ? (root.tiledBottom ? root.tiledHeight : (parent ? parent.height : 700))
+            : (parent ? Math.max(200, parent.height - edgeMargin * 2) : 672)
     x: {
         if (!parent)
             return edgeMargin
+        if (root.tiled && root.tiledBottom)
+            return 0
         if (root.rightToLeft)
             return root.open ? edgeMargin : (-width - 20)
         return root.open ? (parent.width - width - edgeMargin) : (parent.width + 20)
+    }
+    y: {
+        if (!parent)
+            return edgeMargin
+        if (root.tiled && root.tiledBottom)
+            return root.open ? (parent.height - height) : (parent.height + 20)
+        return edgeMargin
     }
     opacity: root.open ? 1.0 : 0.0
     visible: opacity > 0.01
 
     Behavior on x {
+        NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
+    }
+    Behavior on y {
         NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
     }
     Behavior on opacity {
@@ -57,8 +75,8 @@ Item {
         clip: true
         backdropSource: root.backdropSource
         fillColor: theme.glassFillStrong
-        borderColor: theme.glassBorder
-        cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
+        borderColor: root.tiled ? "transparent" : theme.glassBorder
+        cornerRadius: root.tiled ? 0 : (theme.cardRadius > 0 ? theme.cardRadius : 14)
 
         ColumnLayout {
             anchors.fill: parent

@@ -267,6 +267,22 @@ bool SkinManager::loadSkinManifest(const QString &skinDir, bool markCustom, Skin
             d.flagAmplitude = qBound(0.0, fl.value(QStringLiteral("amplitude")).toDouble(d.flagAmplitude), 0.14);
             d.flagSpeed = qBound(0.05, fl.value(QStringLiteral("speed")).toDouble(d.flagSpeed), 3.0);
         }
+
+        const QJsonObject cel = stage.value(QStringLiteral("celestial")).toObject();
+        if (!cel.isEmpty()) {
+            d.celestialArtUrl = resolveSafeAssetUrl(dir, cel.value(QStringLiteral("art")).toString(), {});
+            d.celestialEnabled = cel.value(QStringLiteral("enabled")).toBool(!d.celestialArtUrl.isEmpty());
+            d.celestialX = qBound(0.05, cel.value(QStringLiteral("x")).toDouble(d.celestialX), 0.95);
+            d.celestialY = qBound(0.05, cel.value(QStringLiteral("y")).toDouble(d.celestialY), 0.90);
+            d.celestialRingRadius = qBound(0.02, cel.value(QStringLiteral("ringRadius")).toDouble(d.celestialRingRadius), 0.35);
+            d.celestialLogoWidth = qBound(0.04, cel.value(QStringLiteral("logoWidth")).toDouble(d.celestialLogoWidth), 0.45);
+            d.celestialLogoHeight = qBound(0.02, cel.value(QStringLiteral("logoHeight")).toDouble(d.celestialLogoHeight), 0.30);
+            d.celestialLogoOffsetY = qBound(-0.30, cel.value(QStringLiteral("logoOffsetY")).toDouble(d.celestialLogoOffsetY), 0.35);
+            d.celestialStarX = qBound(0.05, cel.value(QStringLiteral("starX")).toDouble(d.celestialStarX), 0.95);
+            d.celestialStarY = qBound(0.05, cel.value(QStringLiteral("starY")).toDouble(d.celestialStarY), 0.90);
+            d.celestialStarRadius = qBound(0.02, cel.value(QStringLiteral("starRadius")).toDouble(d.celestialStarRadius), 0.35);
+            d.celestialSpeed = qBound(0.1, cel.value(QStringLiteral("speed")).toDouble(d.celestialSpeed), 4.0);
+        }
     }
 
     const QJsonObject defPlay = root.value(QStringLiteral("defaultPlayback")).toObject();

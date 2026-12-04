@@ -1759,6 +1759,9 @@ private slots:
         QCOMPARE(sm.activeSkinId(), QString("solunaria"));
         QVERIFY(sm.iconRevision() > revBefore);
         QCOMPARE(sm.activePalette().colors.value("accent").name().toLower(), QString("#d4a84b"));
+        QVERIFY(!sm.flagEnabled());
+        QVERIFY(sm.celestialEnabled());
+        QVERIFY(sm.celestialArtUrl().isLocalFile());
         QVERIFY(sm.resolveIconUrl("sparkles").isLocalFile());
         QVERIFY(sm.resolveIconUrl("sparkles").toLocalFile().endsWith("/solunaria/icons/sparkles.svg"));
         // Non-overridden icon cleanly falls back to base Teenage Engineering qrc:/icons/
