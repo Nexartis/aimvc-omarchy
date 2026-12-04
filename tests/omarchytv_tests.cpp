@@ -389,6 +389,22 @@ private slots:
         QCOMPARE(interleaved[0].connector, QString("youtube"));
         QCOMPARE(interleaved[1].connector, QString("peertube"));
         QCOMPARE(interleaved[2].connector, QString("ccc"));
+
+        // 7. Regression: expandFromSeedsAsync fallback (no YT/PT/IA seed edges) invokes callback cleanly.
+        ConnectorManager mgr;
+        mgr.setYoutubeEnabled(false);
+        mgr.setPeertubeEnabled(false);
+        mgr.setArchiveEnabled(false);
+        mgr.setNasaEnabled(false);
+        mgr.setCccEnabled(false);
+        mgr.setIptvOrgEnabled(false);
+        mgr.setLocalMediaEnabled(false);
+        bool expandCalled = false;
+        mgr.expandFromSeedsAsync(cccItems, QStringLiteral("linux"), 4,
+                                 [&expandCalled](const QList<MediaItem> &, const QString &) {
+                                     expandCalled = true;
+                                 });
+        QVERIFY(expandCalled);
     }
 
     void playlistStudioCodecSharingAndUndo() {

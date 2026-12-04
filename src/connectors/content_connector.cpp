@@ -969,6 +969,20 @@ void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const
             iaCollections.append(m.channelRef);
     }
 
+    const bool hasSeedEdges = !ytChannelIds.isEmpty() || !ptChannelUrls.isEmpty() || !iaCollections.isEmpty();
+    if (!hasSeedEdges) {
+        // Fallback: broaden search across open connectors using playlist title/query.
+        searchAsync(fallbackQuery.isEmpty() ? QStringLiteral("documentary visuals") : fallbackQuery, {}, 4,
+                    [existingKeys, targetNewItems, cb = std::move(cb)](const QList<MediaItem> &res, const QString &note) {
+                        QList<MediaItem> fresh = deduplicateAndInterleave({res}, existingKeys);
+                        if (fresh.size() > targetNewItems)
+                            fresh = fresh.mid(0, targetNewItems);
+                        if (cb)
+                            cb(fresh, note);
+                    });
+        return;
+    }
+
     struct ExpandState {
         int remaining = 0;
         QList<QList<MediaItem>> buckets;
@@ -988,21 +1002,9 @@ void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const
         QList<MediaItem> merged = deduplicateAndInterleave(state->buckets, state->exclude);
         if (merged.size() > state->limit)
             merged = merged.mid(0, state->limit);
-        state->cb(merged, state->notes.join(QStringLiteral(" · ")));
+        if (state->cb)
+            state->cb(merged, state->notes.join(QStringLiteral(" · ")));
     };
-
-    const bool hasSeedEdges = !ytChannelIds.isEmpty() || !ptChannelUrls.isEmpty() || !iaCollections.isEmpty();
-    if (!hasSeedEdges) {
-        // Fallback: broaden search across open connectors using playlist title/query.
-        searchAsync(fallbackQuery.isEmpty() ? QStringLiteral("documentary visuals") : fallbackQuery, {}, 4,
-                    [existingKeys, targetNewItems, cb = std::move(cb)](const QList<MediaItem> &res, const QString &note) {
-                        QList<MediaItem> fresh = deduplicateAndInterleave({res}, existingKeys);
-                        if (fresh.size() > targetNewItems)
-                            fresh = fresh.mid(0, targetNewItems);
-                        cb(fresh, note);
-                    });
-        return;
-    }
 
     state->remaining = ytChannelIds.size() + ptChannelUrls.size() + iaCollections.size();
 
