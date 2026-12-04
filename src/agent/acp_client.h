@@ -53,7 +53,7 @@ private:
     void handleStdout();
     void handleMessage(const QJsonObject &msg);
     void handleSessionUpdate(const QJsonObject &params);
-    void handlePermissionRequest(int id, const QJsonObject &params);
+    void handlePermissionRequest(const QJsonValue &id, const QJsonObject &params);
 
     AppIdentity m_identity;
     QProcess *m_proc = nullptr;

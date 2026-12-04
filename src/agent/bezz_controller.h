@@ -150,6 +150,7 @@ private:
     bool m_wheelHeld = false;
     bool m_agentActedRecently = false;
     bool m_busy = false;
+    QString m_lastPrompt;
     QString m_streamingText;
     QString m_activeToolLabel;
     QVariantList m_chatEntries;

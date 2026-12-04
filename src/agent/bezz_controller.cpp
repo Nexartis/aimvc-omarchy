@@ -107,6 +107,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     });
     connect(&m_acp, &AcpClient::promptCompleted, this, [this](const QString &fullText) {
         m_busy = false;
+        m_lastPrompt.clear();
         const QString text = fullText.isEmpty() ? m_streamingText.trimmed() : fullText;
         m_streamingText.clear();
         m_activeToolLabel.clear();
@@ -116,14 +117,19 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     });
     connect(&m_acp, &AcpClient::promptFailed, this, [this](const QString &error) {
         m_busy = false;
+        const QString fallback = m_lastPrompt;
+        m_lastPrompt.clear();
         m_streamingText.clear();
         m_activeToolLabel.clear();
         appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
         emit chatChanged();
+        if (!fallback.isEmpty())
+            runLocalCurator(fallback);
     });
 
     connect(&m_cli, &HeadlessCliClient::completed, this, [this](const QString &fullText) {
         m_busy = false;
+        m_lastPrompt.clear();
         m_activeToolLabel.clear();
         if (!fullText.isEmpty())
             appendChat(QStringLiteral("bezz"), fullText);
@@ -131,9 +137,13 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     });
     connect(&m_cli, &HeadlessCliClient::failed, this, [this](const QString &error) {
         m_busy = false;
+        const QString fallback = m_lastPrompt;
+        m_lastPrompt.clear();
         m_activeToolLabel.clear();
         appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
         emit chatChanged();
+        if (!fallback.isEmpty())
+            runLocalCurator(fallback);
     });
 
     if (m_backend) {
@@ -497,6 +507,7 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
     const QString transport = OmarchyHostProbe::harnessTransport(eff);
 
     m_busy = true;
+    m_lastPrompt = prompt;
     m_streamingText.clear();
     m_activeToolLabel = tr("Thinking with %1...").arg(OmarchyHostProbe::harnessDisplayName(eff));
     emit chatChanged();

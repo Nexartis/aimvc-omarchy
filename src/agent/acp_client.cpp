@@ -13,6 +13,19 @@ AcpClient::~AcpClient() {
     disconnectClient();
 }
 
+namespace {
+
+QJsonObject extractToolArgs(const QJsonObject &toolCall) {
+    for (const char *key : {"arguments", "args", "rawInput"}) {
+        const QJsonValue v = toolCall.value(QLatin1String(key));
+        if (v.isObject() && !v.toObject().isEmpty())
+            return v.toObject();
+    }
+    return {};
+}
+
+} // namespace
+
 bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &toolPrefix,
                                     const QString &mcpServerName) {
     const QString name = toolCall.value(QStringLiteral("name")).toString().trimmed().toLower();
@@ -37,9 +50,10 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
     if (!server.isEmpty() && effectiveName.startsWith(QStringLiteral("mcp__") + server + QStringLiteral("__")))
         return true;
 
+    const QJsonObject args = extractToolArgs(toolCall);
+
     // 2. Generic `call_mcp_tool` wrapper strictly scoped to this app's MCP server.
     if (effectiveName == QStringLiteral("call_mcp_tool")) {
-        const QJsonObject args = toolCall.value(QStringLiteral("arguments")).toObject();
         const QString srv = args.value(QStringLiteral("ServerName"))
                                 .toString(args.value(QStringLiteral("serverName")).toString())
                                 .trimmed()
@@ -49,7 +63,6 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
 
     // 3. Read-only MCP schema lookup inside `/mcp/<server>/` (with traversal check).
     if (effectiveName == QStringLiteral("read_file")) {
-        const QJsonObject args = toolCall.value(QStringLiteral("arguments")).toObject();
         const QString path = toolCall.value(QStringLiteral("path"))
                                  .toString(args.value(QStringLiteral("Path"))
                                                .toString(args.value(QStringLiteral("path")).toString()))
@@ -318,7 +331,7 @@ void AcpClient::sendPrompt(const QString &systemContext, const QString &userMess
                 else
                     emit promptCompleted(m_accumulatedText.trimmed());
             },
-            60000);
+            120000);
 }
 
 void AcpClient::sendRpc(const QString &method, const QJsonObject &params, RpcCallback cb, int timeoutMs) {
@@ -370,10 +383,11 @@ void AcpClient::handleStdout() {
 
 void AcpClient::handleMessage(const QJsonObject &msg) {
     const QString method = msg.value(QStringLiteral("method")).toString();
-    const bool hasId = msg.contains(QStringLiteral("id")) && msg.value(QStringLiteral("id")).isDouble();
-    const int id = hasId ? msg.value(QStringLiteral("id")).toInt() : -1;
+    const QJsonValue idVal = msg.value(QStringLiteral("id"));
+    const bool hasId = msg.contains(QStringLiteral("id")) && !idVal.isUndefined() && !idVal.isNull();
 
-    if (hasId && method.isEmpty()) {
+    if (hasId && method.isEmpty() && idVal.isDouble()) {
+        const int id = idVal.toInt();
         if (auto it = m_pending.find(id); it != m_pending.end()) {
             const RpcCallback fn = it.value();
             m_pending.erase(it);
@@ -393,7 +407,7 @@ void AcpClient::handleMessage(const QJsonObject &msg) {
     if (method == QStringLiteral("session/update"))
         handleSessionUpdate(msg.value(QStringLiteral("params")).toObject());
     else if (method == QStringLiteral("session/request_permission") && hasId)
-        handlePermissionRequest(id, msg.value(QStringLiteral("params")).toObject());
+        handlePermissionRequest(idVal, msg.value(QStringLiteral("params")).toObject());
 }
 
 void AcpClient::handleSessionUpdate(const QJsonObject &params) {
@@ -412,13 +426,24 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
             emit chunkReceived(text);
         }
     } else if (kind == QStringLiteral("tool_call")) {
-        const QString title = update.value(QStringLiteral("title"))
-                                  .toString(update.value(QStringLiteral("toolCallId")).toString(QStringLiteral("tool")));
-        emit toolCallStarted(title);
+        const QString name = update.value(QStringLiteral("name")).toString();
+        const QJsonObject args = extractToolArgs(update);
+        QString label = update.value(QStringLiteral("title")).toString();
+        if (label.isEmpty() && name == QStringLiteral("call_mcp_tool")) {
+            const QString toolName = args.value(QStringLiteral("ToolName"))
+                                         .toString(args.value(QStringLiteral("toolName")).toString());
+            if (!toolName.isEmpty())
+                label = QStringLiteral("Running ") + toolName + QStringLiteral("...");
+        }
+        if (label.isEmpty() && name == QStringLiteral("read_file"))
+            label = QStringLiteral("Inspecting OmarchyTV tool schema...");
+        if (label.isEmpty())
+            label = !name.isEmpty() ? name : QStringLiteral("Running tool...");
+        emit toolCallStarted(label);
     }
 }
 
-void AcpClient::handlePermissionRequest(int id, const QJsonObject &params) {
+void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject &params) {
     const QJsonObject toolCall = params.value(QStringLiteral("toolCall")).toObject();
     const QJsonArray options = params.value(QStringLiteral("options")).toArray();
 

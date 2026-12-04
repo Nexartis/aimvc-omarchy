@@ -516,6 +516,19 @@ private slots:
             {"name", "call_mcp_tool"},
             {"arguments", QJsonObject{{"ServerName", "omarchytv"}, {"ToolName", "bezz_get_state"}}},
         }));
+        // Real `agy acp` wire shape uses `"args"` instead of `"arguments"`.
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"args", QJsonObject{{"ServerName", "omarchytv"}, {"ToolName", "bezz_search_sources"}}},
+        }));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "read_file"},
+            {"args", QJsonObject{{"Path", "/home/tony/.gemini/antigravity-cli/mcp/omarchytv/bezz_get_state.json"}}},
+        }));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"args", QJsonObject{{"ServerName", "other-server"}, {"ToolName", "bezz_get_state"}}},
+        }));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/bezz_get_state.json"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/omarchytv/../../etc/passwd"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "echo omarchytv bezz_ && rm -rf /"}}));
