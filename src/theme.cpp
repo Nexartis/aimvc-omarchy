@@ -12,20 +12,16 @@
 
 namespace {
 
-// Without Omarchy: a dark surface and Omarchy's fallback yellow.
 const QHash<QString, QColor> &fallbackColors() {
     static const QHash<QString, QColor> colors{
-        {"accent", QColor("#FFD60A")},  {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
-        {"selection", QColor("#3a3a40")}, {"muted", QColor("#5c5c66")},    {"red", QColor("#f7768e")},
-        {"green", QColor("#9ece6a")},   {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
-        {"blue", QColor("#7aa2f7")},    {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
+        {"accent", QColor("#FFD60A")},    {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
+        {"selection", QColor("#3a3a40")}, {"muted", QColor("#5c5c66")},      {"red", QColor("#f7768e")},
+        {"green", QColor("#9ece6a")},     {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
+        {"blue", QColor("#7aa2f7")},      {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
     };
     return colors;
 }
 
-// Older and hand-made themes name some colors differently. Each key takes the
-// first of its other names the theme has, in the order omarchy-theme-color
-// (Omarchy's full resolver) tries them.
 const QList<QStringList> &aliases() {
     static const QList<QStringList> aliases{
         {"background", "bg", "color0"}, {"foreground", "fg", "color7"}, {"red", "color1"},
@@ -41,6 +37,19 @@ double luminance(const QColor &c) {
     return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
 }
 
+QColor mix(const QColor &base, const QColor &tint, qreal weight) {
+    const qreal w = qBound(0.0, weight, 1.0);
+    return QColor::fromRgbF(base.redF() * (1.0 - w) + tint.redF() * w,
+                            base.greenF() * (1.0 - w) + tint.greenF() * w,
+                            base.blueF() * (1.0 - w) + tint.blueF() * w,
+                            1.0);
+}
+
+QColor withAlpha(QColor c, qreal alpha) {
+    c.setAlphaF(qBound(0.0, alpha, 1.0));
+    return c;
+}
+
 } // namespace
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
@@ -52,9 +61,6 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
 
-    // Corners follow Hyprland's effective rounding, which themes and personal
-    // overrides can both set, so ask hyprctl rather than reading its config.
-    // Without Hyprland the corners stay sharp, like Omarchy's default.
     const bool hyprland = directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE");
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl : hyprland ? QStandardPaths::findExecutable("hyprctl") : QString();
     m_roundingTimeout.setSingleShot(true);
@@ -75,9 +81,6 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
         }
     });
 
-    // Hyprland announces a reload on its event socket once the new values are
-    // in effect (a theme switch, the user's own config), so ask again then
-    // rather than polling.
     const QString events = !hyprlandEvents.isEmpty() ? hyprlandEvents
                          : hyprland ? qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/"
                                           + qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket2.sock"
@@ -87,12 +90,10 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
             if (m_events.readLine().startsWith("configreloaded>>"))
                 refreshRounding();
     });
-    // Asked again on every connection, since a reload may have come between.
     connect(&m_events, &QLocalSocket::connected, this, [this] {
         m_reconnect.setInterval(1000);
         refreshRounding();
     });
-    // A socket that can't be reached or drops is tried again, less often each time.
     m_reconnect.setSingleShot(true);
     m_reconnect.setInterval(1000);
     connect(&m_events, &QLocalSocket::disconnected, &m_reconnect, qOverload<>(&QTimer::start));
@@ -109,7 +110,6 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
 }
 
 Theme::~Theme() {
-    // Nothing reconnects or asks again while the members go.
     m_events.disconnect();
     m_roundingProcess.disconnect();
     if (m_roundingProcess.state() != QProcess::NotRunning) {
@@ -121,7 +121,6 @@ Theme::~Theme() {
 void Theme::refreshRounding() {
     if (m_hyprctl.isEmpty())
         return;
-    // A query still running may have read the value from before the reload.
     if (m_roundingProcess.state() != QProcess::NotRunning) {
         m_roundingAgain = true;
         return;
@@ -130,9 +129,6 @@ void Theme::refreshRounding() {
     m_roundingTimeout.start();
 }
 
-// Every `key = "#rrggbb"` in a colors.toml, quoted or bare, with or without a
-// trailing comment, and whether the theme is light: its `mode`, a light.mode
-// file beside it, or failing both a light background, as Omarchy decides it.
 Theme::Palette Theme::readThemeColors(const QString &path) {
     Palette palette;
     QFile file(path);
@@ -181,9 +177,62 @@ QVariantMap Theme::colors() const {
     return colors;
 }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
 QColor Theme::accentForeground() const {
     return luminance(accent()) > .179 ? QColor("black") : QColor("white");
+}
+
+QColor Theme::accentSoft() const {
+    return withAlpha(accent(), m_light ? 0.14 : 0.18);
+}
+
+QColor Theme::accentGlow() const {
+    return withAlpha(accent(), m_light ? 0.24 : 0.34);
+}
+
+QColor Theme::secondaryText() const {
+    return withAlpha(foreground(), m_light ? 0.72 : 0.74);
+}
+
+QColor Theme::mutedText() const {
+    return withAlpha(foreground(), m_light ? 0.50 : 0.48);
+}
+
+QColor Theme::canvas() const {
+    return m_light ? mix(background(), QColor("#000000"), 0.04) : mix(background(), QColor("#000000"), 0.42);
+}
+
+QColor Theme::surface1() const {
+    return m_light ? mix(background(), QColor("#ffffff"), 0.45) : mix(background(), foreground(), 0.045);
+}
+
+QColor Theme::surface2() const {
+    return m_light ? mix(background(), QColor("#000000"), 0.04) : mix(background(), foreground(), 0.085);
+}
+
+QColor Theme::surfaceRaised() const {
+    return m_light ? mix(background(), QColor("#000000"), 0.08) : mix(background(), foreground(), 0.13);
+}
+
+QColor Theme::glassFill() const {
+    const QColor base = m_light ? mix(background(), QColor("#ffffff"), 0.72) : surface1();
+    return withAlpha(base, m_light ? 0.86 : 0.78);
+}
+
+QColor Theme::glassFillStrong() const {
+    const QColor base = m_light ? mix(background(), QColor("#ffffff"), 0.80) : surface1();
+    return withAlpha(base, m_light ? 0.94 : 0.90);
+}
+
+QColor Theme::glassBorder() const {
+    return withAlpha(foreground(), m_light ? 0.10 : 0.14);
+}
+
+QColor Theme::hairline() const {
+    return withAlpha(foreground(), m_light ? 0.10 : 0.09);
+}
+
+QColor Theme::hairlineStrong() const {
+    return withAlpha(foreground(), m_light ? 0.22 : 0.22);
 }
 
 void Theme::reload() {
@@ -191,9 +240,6 @@ void Theme::reload() {
     if (!paths.isEmpty())
         m_watcher.removePaths(paths);
 
-    // A theme switch replaces symlinks and files, so watch the parents too and
-    // re-arm after every change. Watching the nearest existing ancestor means
-    // installing Omarchy later works without restarting the app.
     QString ancestor = m_directory;
     while (!QFileInfo::exists(ancestor) && ancestor != "/")
         ancestor = QFileInfo(ancestor).absolutePath();

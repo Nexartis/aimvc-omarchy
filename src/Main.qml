@@ -1,670 +1,546 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
-import QtMultimedia
+import QtQuick.Window
+import OmarchyUI
+import "views"
 
-ApplicationWindow {
+Basic.ApplicationWindow {
     id: win
-    width: 1200
+    width: 1180
     height: 700
-    minimumWidth: 760
-    minimumHeight: 480
+    minimumWidth: miniMode ? 360 : 680
+    minimumHeight: miniMode ? 202 : 440
     visible: true
-    title: "OmarchyTV"
-    color: theme.background
-
-    Material.theme: theme.light ? Material.Light : Material.Dark
-    Material.accent: theme.accent
-    Material.background: theme.background
-    Material.foreground: theme.foreground
+    title: backend.currentTitle.length > 0 ? (backend.currentTitle + " — OmarchyTV") : "OmarchyTV"
+    color: theme.canvas
+    flags: miniMode ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint) : Qt.Window
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    property bool guideVisible: true
-    property bool muted: false
-    property bool userPaused: false
-    property int selectedIndex: 0
 
-    readonly property bool dialogOpen: addDialog.opened || settingsDialog.opened || helpPopup.opened
+    property bool drawerOpen: false
+    property bool statsOpen: false
+    property bool miniMode: false
+    property bool hudActive: true
+    property int savedWidth: 1180
+    property int savedHeight: 700
 
-    function tuneSelected() {
-        if (channelList.count <= 0)
-            return
-        const idx = Math.max(0, Math.min(selectedIndex, channelList.count - 1))
-        userPaused = false
-        backend.tuneChannel(idx)
+    readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened || commandPalette.opened
+    readonly property bool typing: modalOpen || drawer.searchFocused
+    readonly property bool shouldShowHud: {
+        if (modalOpen)
+            return false
+        if (!backend.playbackRequested)
+            return false
+        if (drawerOpen || !backend.autoHideHud)
+            return true
+        return hudActive
     }
 
-    signal playPauseToggled()
-
-    function togglePlayPause() {
-        if (!backend.playbackRequested) {
-            tuneSelected()
-            return
-        }
-        win.userPaused = !win.userPaused
-        win.playPauseToggled()
+    function pokeHud() {
+        hudActive = true
+        if (backend.playbackRequested && backend.autoHideHud)
+            hudHideTimer.restart()
     }
 
     function toggleFullscreen() {
-        if (win.visibility === Window.FullScreen) {
+        if (miniMode)
+            toggleMiniMode()
+        if (win.visibility === Window.FullScreen)
             win.showNormal()
-        } else {
+        else
             win.showFullScreen()
+        pokeHud()
+    }
+
+    function toggleMiniMode() {
+        if (win.visibility === Window.FullScreen)
+            win.showNormal()
+        if (!miniMode) {
+            savedWidth = win.width
+            savedHeight = win.height
+            drawerOpen = false
+            statsOpen = false
+            miniMode = true
+            win.width = 420
+            win.height = 236
+            backend.showToast(qsTr("Mini player enabled (press P to restore)"))
+        } else {
+            miniMode = false
+            win.width = Math.max(680, savedWidth)
+            win.height = Math.max(440, savedHeight)
+        }
+        pokeHud()
+    }
+
+    function watchFirst() {
+        if (backend.totalChannelCount > 0) {
+            backend.tuneChannel(0)
+            pokeHud()
         }
     }
 
-    Connections {
-        target: backend
-        function onCurrentChannelChanged() {
-            if (backend.currentIndex >= 0)
-                win.selectedIndex = backend.currentIndex
+    function togglePlayPause() {
+        if (!backend.playbackRequested) {
+            watchFirst()
+            return
         }
-        function onChannelsChanged() {
-            if (win.selectedIndex >= backend.channels.length)
-                win.selectedIndex = Math.max(0, backend.channels.length - 1)
+        stage.togglePlayPauseSignal()
+        pokeHud()
+    }
+
+    function runPaletteAction(actionId, payload) {
+        if (actionId === "tune") {
+            backend.tuneChannel(parseInt(payload, 10))
+            drawerOpen = false
+        } else if (actionId === "guide") {
+            drawerOpen = !drawerOpen
+        } else if (actionId === "ambient") {
+            backend.ambientMode = !backend.ambientMode
+        } else if (actionId === "stats") {
+            statsOpen = !statsOpen
+        } else if (actionId === "mini") {
+            toggleMiniMode()
+        } else if (actionId === "fullscreen") {
+            toggleFullscreen()
+        } else if (actionId === "reload") {
+            backend.reloadCurrent()
+        } else if (actionId === "addM3u") {
+            addSheet.open()
+        } else if (actionId === "settings") {
+            settingsSheet.open()
+        } else if (actionId === "shortcuts") {
+            helpSheet.open()
+        }
+        pokeHud()
+    }
+
+    Timer {
+        id: hudHideTimer
+        interval: 2800
+        onTriggered: {
+            if (backend.playbackRequested && backend.autoHideHud && !win.drawerOpen && !win.modalOpen)
+                win.hudActive = false
         }
     }
 
-    // Keyboard shortcuts (disabled while a text input dialog is open).
+    // Global pointer tracking for auto-hiding HUD + blank cursor during cinema playback.
+    HoverHandler {
+        id: windowHover
+        onPointChanged: win.pokeHud()
+        cursorShape: (backend.playbackRequested && !win.shouldShowHud && !win.modalOpen)
+                         ? Qt.BlankCursor : Qt.ArrowCursor
+    }
+
+    // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
+    Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
+    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.drawerOpen = true; drawer.focusSearch() } }
+    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
+    Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
+    Shortcut { sequence: "I"; enabled: !win.typing; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
+    Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
+    Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
+    Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.pokeHud() } }
+    Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
+    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addSheet.open() }
+    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: settingsSheet.open() }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpSheet.opened ? helpSheet.close() : helpSheet.open() }
+    Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: win.togglePlayPause() }
     Shortcut {
-        sequence: "Up"
-        enabled: !win.dialogOpen
+        sequence: "Return"
+        enabled: !win.typing && backend.totalChannelCount > 0
         onActivated: {
-            if (win.guideVisible && channelList.count > 0) {
-                win.selectedIndex = win.selectedIndex <= 0 ? channelList.count - 1 : win.selectedIndex - 1
-            } else {
-                backend.previousChannel()
-            }
+            if (backend.currentIndex < 0)
+                backend.tuneChannel(0)
+            else
+                backend.tuneChannel(backend.currentIndex)
+            win.drawerOpen = false
+            win.pokeHud()
         }
     }
-    Shortcut {
-        sequence: "Down"
-        enabled: !win.dialogOpen
-        onActivated: {
-            if (win.guideVisible && channelList.count > 0) {
-                win.selectedIndex = (win.selectedIndex + 1) % channelList.count
-            } else {
-                backend.nextChannel()
-            }
-        }
-    }
-    Shortcut { sequence: "Return"; enabled: !win.dialogOpen; onActivated: win.tuneSelected() }
-    Shortcut { sequence: "Space"; enabled: !win.dialogOpen; onActivated: win.togglePlayPause() }
-    Shortcut { sequence: "PgUp"; enabled: !win.dialogOpen; onActivated: backend.previousChannel() }
-    Shortcut { sequence: "PgDown"; enabled: !win.dialogOpen; onActivated: backend.nextChannel() }
-    Shortcut { sequence: "G"; enabled: !win.dialogOpen; onActivated: win.guideVisible = !win.guideVisible }
-    Shortcut { sequence: "F"; enabled: !win.dialogOpen; onActivated: win.toggleFullscreen() }
-    Shortcut { sequence: "M"; enabled: !win.dialogOpen; onActivated: win.muted = !win.muted }
-    Shortcut { sequence: "R"; enabled: !win.dialogOpen; onActivated: backend.reloadCurrent() }
-    Shortcut { sequence: "A"; enabled: !win.dialogOpen; onActivated: addDialog.open() }
-    Shortcut { sequence: "S"; enabled: !win.dialogOpen; onActivated: settingsDialog.open() }
-    Shortcut { sequence: "?"; enabled: !addDialog.opened && !settingsDialog.opened; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
+    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: { backend.previousChannel(); win.pokeHud() } }
+    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: { backend.nextChannel(); win.pokeHud() } }
+    Shortcut { sequence: "PgUp"; enabled: !win.typing; onActivated: { backend.previousChannel(); win.pokeHud() } }
+    Shortcut { sequence: "PgDown"; enabled: !win.typing; onActivated: { backend.nextChannel(); win.pokeHud() } }
     Shortcut {
         sequence: "Escape"
-        enabled: !win.dialogOpen
+        enabled: true
         onActivated: {
-            if (win.visibility === Window.FullScreen)
+            if (commandPalette.opened)
+                commandPalette.close()
+            else if (helpSheet.opened)
+                helpSheet.close()
+            else if (settingsSheet.opened)
+                settingsSheet.close()
+            else if (addSheet.opened)
+                addSheet.close()
+            else if (win.drawerOpen)
+                win.drawerOpen = false
+            else if (win.miniMode)
+                win.toggleMiniMode()
+            else if (win.visibility === Window.FullScreen)
                 win.showNormal()
-            else
-                win.guideVisible = !win.guideVisible
         }
     }
-    Shortcut { sequence: "Q"; enabled: !win.dialogOpen; onActivated: Qt.quit() }
+    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
-    Item {
+    // 1. Full-bleed cinema playback stage & idle landing hero.
+    CinemaStage {
+        id: stage
         anchors.fill: parent
-        LayoutMirroring.enabled: win.rightToLeft
-        LayoutMirroring.childrenInherit: true
+        rightToLeft: win.rightToLeft
+        miniMode: win.miniMode
+        onWatchFirstRequested: win.watchFirst()
+        onOpenGuideRequested: { win.drawerOpen = true; win.pokeHud() }
+        onOpenCommandPaletteRequested: commandPalette.open()
+        onOpenSettingsRequested: settingsSheet.open()
+        onTuneIndexRequested: function(idx) {
+            backend.tuneChannel(idx)
+            win.pokeHud()
+        }
+        onStageClicked: {
+            if (win.drawerOpen)
+                win.drawerOpen = false
+            else
+                win.hudActive = !win.hudActive
+            if (win.hudActive && backend.autoHideHud)
+                hudHideTimer.restart()
+        }
+        onStageDoubleClicked: win.toggleFullscreen()
+    }
+
+    // 2. Auto-hiding floating glass HUD (only shown while watching).
+    FloatingHud {
+        id: hud
+        anchors.fill: parent
+        backdropSource: stage
+        hudVisible: win.shouldShowHud
+        isPlaying: stage.isPlaying
+        drawerOpen: win.drawerOpen
+        statsOpen: win.statsOpen
+        miniMode: win.miniMode
+        fullscreen: win.visibility === Window.FullScreen
+        rightToLeft: win.rightToLeft
+        onToggleGuideRequested: { win.drawerOpen = !win.drawerOpen; win.pokeHud() }
+        onTogglePlayPauseRequested: win.togglePlayPause()
+        onToggleStatsRequested: { win.statsOpen = !win.statsOpen; win.pokeHud() }
+        onToggleMiniModeRequested: win.toggleMiniMode()
+        onToggleFullscreenRequested: win.toggleFullscreen()
+        onOpenCommandPaletteRequested: commandPalette.open()
+        onOpenSettingsRequested: settingsSheet.open()
+        onOpenShortcutsRequested: helpSheet.open()
+    }
+
+    // 3. Minimal top-right action strip on idle landing hero.
+    GlassPanel {
+        visible: !backend.playbackRequested && !win.miniMode && !win.drawerOpen
+        anchors.top: parent.top
+        anchors.right: win.rightToLeft ? undefined : parent.right
+        anchors.left: win.rightToLeft ? parent.left : undefined
+        anchors.margins: 18
+        implicitWidth: idleActions.implicitWidth + 12
+        implicitHeight: 42
+        cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 21) : 10
 
         RowLayout {
-            anchors.fill: parent
-            spacing: 0
+            id: idleActions
+            anchors.centerIn: parent
+            spacing: 2
 
-            // Left pane: Channel Guide sidebar (toggleable with G).
-            Rectangle {
-                id: sidebar
-                objectName: "guideSidebar"
-                visible: win.guideVisible
-                Layout.preferredWidth: 330
-                Layout.fillHeight: true
-                color: theme.colors.lighter_background || theme.background
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 10
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        Label {
-                            text: "OmarchyTV"
-                            font.pixelSize: 20
-                            font.bold: true
-                            color: theme.accent
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                        }
-
-                        ToolButton {
-                            objectName: "addM3uButton"
-                            text: "+"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Add M3U playlist")
-                            Material.roundedScale: theme.radius
-                            onClicked: addDialog.open()
-                        }
-
-                        ToolButton {
-                            objectName: "settingsButton"
-                            text: "⚙"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Channel settings")
-                            Material.roundedScale: theme.radius
-                            onClicked: settingsDialog.open()
-                        }
-                    }
-
-                    Label {
-                        objectName: "channelCountLabel"
-                        Layout.fillWidth: true
-                        text: qsTr("%Ln channels", "", backend.channels.length)
-                        font.pixelSize: 12
-                        color: theme.colors.dark_foreground || theme.foreground
-                    }
-
-                    ListView {
-                        id: channelList
-                        objectName: "channelList"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        spacing: 4
-                        model: backend.channels
-                        currentIndex: win.selectedIndex
-
-                        delegate: Rectangle {
-                            required property int index
-                            required property var modelData
-                            readonly property bool isSelected: index === win.selectedIndex
-                            readonly property bool isPlaying: index === backend.currentIndex && backend.playbackRequested
-
-                            width: channelList.width
-                            height: 60
-                            radius: Math.min(6, theme.radius)
-                            color: isSelected
-                                   ? (theme.colors.selection || theme.accent)
-                                   : "transparent"
-                            border.width: isPlaying ? 1 : 0
-                            border.color: theme.accent
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                spacing: 8
-
-                                Rectangle {
-                                    Layout.preferredWidth: 46
-                                    Layout.preferredHeight: 22
-                                    radius: Math.min(4, theme.radius)
-                                    color: modelData.live ? theme.accent : (theme.colors.selection || theme.background)
-
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: modelData.badge
-                                        font.pixelSize: 10
-                                        font.bold: true
-                                        color: modelData.live ? theme.accentForeground : theme.foreground
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.title
-                                        font.pixelSize: 13
-                                        font.bold: isPlaying || isSelected
-                                        color: theme.foreground
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.subtitle
-                                        font.pixelSize: 11
-                                        color: theme.colors.dark_foreground || theme.foreground
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: {
-                                    win.selectedIndex = index
-                                    win.tuneSelected()
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        visible: channelList.count === 0
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        text: qsTr("No channels enabled. Open settings or add an M3U playlist.")
-                        color: theme.colors.dark_foreground || theme.foreground
-                    }
-                }
+            IconButton {
+                iconName: "sparkles"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                active: backend.ambientMode
+                tooltip: qsTr("Ambient glow (B)")
+                onClicked: backend.ambientMode = !backend.ambientMode
             }
-
-            // Right pane: Video Stage + Bottom Transport Controls.
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 0
-
-                Rectangle {
-                    id: stage
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    color: "#000000"
-                    clip: true
-
-                    // Lazy-load QtMultimedia so the window opens in <500ms without probing GPU codecs up front.
-                    Loader {
-                        id: playerLoader
-                        anchors.fill: parent
-                        active: backend.playbackRequested
-                        sourceComponent: Item {
-                            id: playerHost
-
-                            Connections {
-                                target: win
-                                function onPlayPauseToggled() {
-                                    if (win.userPaused)
-                                        mediaPlayer.pause()
-                                    else
-                                        mediaPlayer.play()
-                                }
-                            }
-
-                            MediaPlayer {
-                                id: mediaPlayer
-                                source: backend.activeStreamUrl
-                                audioOutput: AudioOutput {
-                                    muted: win.muted
-                                    volume: 1.0
-                                }
-                                videoOutput: videoOut
-                                onSourceChanged: {
-                                    if (source.toString().length > 0 && !win.userPaused)
-                                        play()
-                                }
-                                onErrorOccurred: function(err, errString) {
-                                    if (err !== MediaPlayer.NoError)
-                                        backend.reportPlaybackError(errString)
-                                }
-                            }
-
-                            VideoOutput {
-                                id: videoOut
-                                anchors.fill: parent
-                                fillMode: VideoOutput.PreserveAspectFit
-                            }
-                        }
-                    }
-
-                    // Idle welcome card before first channel is tuned.
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        width: Math.min(480, parent.width - 64)
-                        spacing: 14
-                        visible: !backend.playbackRequested
-
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: "OmarchyTV"
-                            font.pixelSize: 32
-                            font.bold: true
-                            color: theme.accent
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                            text: qsTr("Pick a channel from the guide or press Enter to start watching live.")
-                            color: theme.foreground
-                        }
-
-                        Button {
-                            objectName: "watchLiveButton"
-                            Layout.alignment: Qt.AlignHCenter
-                            highlighted: true
-                            enabled: backend.channels.length > 0
-                            Material.roundedScale: theme.radius
-                            onClicked: win.tuneSelected()
-                            contentItem: Label {
-                                text: qsTr("Watch Live")
-                                color: theme.accentForeground
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
-
-                    // Connecting / buffering overlay.
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: Math.min(360, parent.width - 48)
-                        height: 84
-                        radius: Math.min(8, theme.radius)
-                        color: theme.background
-                        opacity: 0.92
-                        visible: backend.loading
-
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 6
-
-                            Label {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: backend.statusText
-                                font.pixelSize: 15
-                                font.bold: true
-                                color: theme.accent
-                            }
-                            Label {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: backend.currentTitle
-                                font.pixelSize: 12
-                                color: theme.foreground
-                            }
-                        }
-                    }
-
-                    // Explicit error banner with retry action.
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: Math.min(460, parent.width - 48)
-                        height: errorCol.implicitHeight + 32
-                        radius: Math.min(8, theme.radius)
-                        color: theme.background
-                        border.width: 1
-                        border.color: theme.colors.red || theme.accent
-                        visible: backend.errorText.length > 0 && !backend.loading
-
-                        ColumnLayout {
-                            id: errorCol
-                            anchors.fill: parent
-                            anchors.margins: 16
-                            spacing: 10
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: backend.errorText
-                                wrapMode: Text.Wrap
-                                color: theme.colors.red || theme.foreground
-                                font.bold: true
-                            }
-
-                            Button {
-                                highlighted: true
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.reloadCurrent()
-                                contentItem: Label {
-                                    text: qsTr("Retry")
-                                    color: theme.accentForeground
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Bottom transport & status bar.
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 52
-                    color: theme.colors.lighter_background || theme.background
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 8
-
-                        ToolButton {
-                            text: win.guideVisible ? "◧" : "☰"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Toggle channel guide")
-                            Material.roundedScale: theme.radius
-                            onClicked: win.guideVisible = !win.guideVisible
-                        }
-
-                        ToolButton {
-                            text: "⏮"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Previous channel")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.previousChannel()
-                        }
-
-                        ToolButton {
-                            text: win.userPaused || !backend.playbackRequested ? "▶" : "‖"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Play or pause")
-                            Material.roundedScale: theme.radius
-                            onClicked: win.togglePlayPause()
-                        }
-
-                        ToolButton {
-                            text: "⏭"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Next channel")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.nextChannel()
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: backend.currentTitle.length > 0
-                                  ? (backend.currentLive ? "● " + backend.currentTitle : backend.currentTitle)
-                                  : qsTr("Ready")
-                            color: backend.currentLive ? theme.accent : theme.foreground
-                            font.bold: backend.currentTitle.length > 0
-                            elide: Text.ElideRight
-                        }
-
-                        ToolButton {
-                            text: win.muted ? "🔇" : "🔊"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Mute or unmute")
-                            Material.roundedScale: theme.radius
-                            onClicked: win.muted = !win.muted
-                        }
-
-                        ToolButton {
-                            text: "↻"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Reload stream")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.reloadCurrent()
-                        }
-
-                        ToolButton {
-                            text: "⛶"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Toggle fullscreen")
-                            Material.roundedScale: theme.radius
-                            onClicked: win.toggleFullscreen()
-                        }
-
-                        ToolButton {
-                            text: "?"
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Show or hide the shortcuts")
-                            Material.roundedScale: theme.radius
-                            onClicked: helpPopup.opened ? helpPopup.close() : helpPopup.open()
-                        }
-                    }
-                }
+            IconButton {
+                iconName: "plus"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                tooltip: qsTr("Add M3U playlist (A)")
+                onClicked: addSheet.open()
+            }
+            IconButton {
+                iconName: "settings"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                tooltip: qsTr("Channel settings (S)")
+                onClicked: settingsSheet.open()
+            }
+            IconButton {
+                iconName: "keyboard"
+                iconSize: 15
+                buttonSize: 32
+                circular: true
+                tooltip: qsTr("Keyboard shortcuts (?)")
+                onClicked: helpSheet.open()
             }
         }
     }
 
-    // Add M3U Playlist dialog.
-    Dialog {
-        id: addDialog
+    // 4. Slide-over frosted glass channel guide.
+    ChannelDrawer {
+        id: drawer
+        backdropSource: stage
+        open: win.drawerOpen && !win.miniMode
+        rightToLeft: win.rightToLeft
+        onCloseRequested: win.drawerOpen = false
+        onOpenAddPlaylistRequested: addSheet.open()
+        onOpenSettingsRequested: settingsSheet.open()
+        onChannelSelected: function(sourceIndex) {
+            backend.tuneChannel(sourceIndex)
+            win.drawerOpen = false
+            win.pokeHud()
+        }
+    }
+
+    // 5. Monospace "Stats for Nerds" telemetry HUD.
+    StatsOverlay {
+        id: statsOverlay
+        objectName: "statsOverlay"
+        backdropSource: stage
+        shown: win.statsOpen && !win.miniMode
+        anchors.top: parent.top
+        anchors.right: win.rightToLeft ? undefined : parent.right
+        anchors.left: win.rightToLeft ? parent.left : undefined
+        anchors.topMargin: 72
+        anchors.rightMargin: 18
+        anchors.leftMargin: 18
+    }
+
+    // 6. Floating non-blocking status toasts.
+    ToastOverlay {
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: 18
+        message: backend.toastText
+        kind: backend.toastKind
+        sequence: backend.toastSeq
+    }
+
+    // 7. Command Palette (Ctrl+K).
+    CommandPalette {
+        id: commandPalette
+        objectName: "commandPalette"
+        rightToLeft: win.rightToLeft
+        onExecuteAction: function(actionId, payload) { win.runPaletteAction(actionId, payload) }
+    }
+
+    // 8. Add M3U Playlist ModalSheet (A).
+    ModalSheet {
+        id: addSheet
         objectName: "addDialog"
-        modal: true
-        width: Math.min(460, win.width - 48)
-        anchors.centerIn: parent
         title: qsTr("Add M3U playlist")
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        subtitle: qsTr("Load channels from an HTTP(S) URL or local .m3u/.m3u8 file")
+        iconName: "plus"
+        sheetWidth: 480
+        rightToLeft: win.rightToLeft
         onOpened: {
-            m3uField.text = ""
-            m3uField.forceActiveFocus()
-        }
-        onAccepted: backend.addM3uPlaylist(m3uField.text)
-
-        background: Rectangle {
-            color: theme.background
-            radius: Math.min(8, theme.radius)
-            border.width: 1
-            border.color: theme.colors.selection || theme.accent
+            m3uInput.text = ""
+            m3uInput.focusInput()
         }
 
-        contentItem: ColumnLayout {
-            spacing: 12
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
+        SearchField {
+            id: m3uInput
+            Layout.fillWidth: true
+            iconName: "radio"
+            placeholderText: qsTr("https://example.com/channels.m3u8 or file path")
+            onAccepted: {
+                backend.addM3uPlaylist(m3uInput.text)
+                addSheet.close()
+            }
+        }
 
-            TextField {
-                id: m3uField
-                Layout.fillWidth: true
-                placeholderText: qsTr("https://example.com/channels.m3u8 or file path")
-                onAccepted: addDialog.accept()
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Tokens.spaceSm
+            spacing: Tokens.spaceSm
+
+            Item { Layout.fillWidth: true }
+
+            ActionButton {
+                variant: "ghost"
+                text: qsTr("Cancel")
+                onClicked: addSheet.close()
+            }
+
+            ActionButton {
+                variant: "primary"
+                iconName: "plus"
+                text: qsTr("Add playlist")
+                enabled: m3uInput.text.trim().length > 0
+                onClicked: {
+                    backend.addM3uPlaylist(m3uInput.text)
+                    addSheet.close()
+                }
             }
         }
     }
 
-    // Channel Settings dialog.
-    Dialog {
-        id: settingsDialog
+    // 9. Channel Settings ModalSheet (S).
+    ModalSheet {
+        id: settingsSheet
         objectName: "settingsDialog"
-        modal: true
-        width: Math.min(480, win.width - 48)
-        anchors.centerIn: parent
         title: qsTr("Channel settings")
-        standardButtons: Dialog.Close
-        onOpened: originField.text = backend.mvcOrigin
+        subtitle: qsTr("Playback preferences and broadcaster session configuration")
+        iconName: "settings"
+        sheetWidth: 500
+        rightToLeft: win.rightToLeft
+        onOpened: originInput.text = backend.mvcOrigin
         onClosed: {
-            if (originField.text !== backend.mvcOrigin)
-                backend.mvcOrigin = originField.text
+            if (originInput.text !== backend.mvcOrigin)
+                backend.mvcOrigin = originInput.text
         }
 
-        background: Rectangle {
-            color: theme.background
-            radius: Math.min(8, theme.radius)
-            border.width: 1
-            border.color: theme.colors.selection || theme.accent
+        ToggleRow {
+            objectName: "mvcToggle"
+            Layout.fillWidth: true
+            title: qsTr("Enable The AI Music Video Channel")
+            description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
+            checked: backend.musicVideoChannelEnabled
+            onToggled: function(val) { backend.musicVideoChannelEnabled = val }
         }
 
-        contentItem: ColumnLayout {
-            spacing: 14
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Ambient cinema glow")
+            description: qsTr("Softly bleed video edge colors into the canvas backdrop")
+            checked: backend.ambientMode
+            onToggled: function(val) { backend.ambientMode = val }
+        }
 
-            Switch {
-                objectName: "mvcToggle"
-                text: qsTr("Enable The AI Music Video Channel")
-                checked: backend.musicVideoChannelEnabled
-                onToggled: backend.musicVideoChannelEnabled = checked
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Auto-hide playback controls")
+            description: qsTr("Fade floating HUD and cursor away after inactivity")
+            checked: backend.autoHideHud
+            onToggled: function(val) { backend.autoHideHud = val }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: theme.hairline
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Text {
+                text: qsTr("Session origin override")
+                font.family: Tokens.sansFamily
+                font.pixelSize: Tokens.fontBodySmall
+                font.weight: Font.Medium
+                color: theme.secondaryText
             }
 
-            ColumnLayout {
+            SearchField {
+                id: originInput
                 Layout.fillWidth: true
-                spacing: 4
+                iconName: "radio"
+                placeholderText: "https://www.musicvideochannel.ai"
+                onEditingFinished: backend.mvcOrigin = text
+                onAccepted: backend.mvcOrigin = text
+            }
+        }
 
-                Label {
-                    text: qsTr("Session origin override")
-                    font.pixelSize: 12
-                    color: theme.foreground
-                    opacity: 0.72
-                }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Tokens.spaceXs
+            spacing: Tokens.spaceSm
 
-                TextField {
-                    id: originField
-                    Layout.fillWidth: true
-                    placeholderText: "https://www.musicvideochannel.ai"
-                    onEditingFinished: backend.mvcOrigin = text
-                }
+            ActionButton {
+                visible: backend.customPlaylistCount > 0
+                variant: "danger"
+                iconName: "trash"
+                text: qsTr("Clear custom M3U playlists")
+                onClicked: backend.clearCustomPlaylists()
             }
 
-            Button {
-                visible: backend.customPlaylistCount > 0
-                Material.roundedScale: theme.radius
-                onClicked: backend.clearCustomPlaylists()
-                contentItem: Label {
-                    text: qsTr("Clear custom M3U playlists")
-                    color: theme.foreground
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
+            Item { Layout.fillWidth: true }
+
+            ActionButton {
+                variant: "primary"
+                text: qsTr("Done")
+                onClicked: settingsSheet.close()
             }
         }
     }
 
-    // Keyboard shortcuts popup.
-    Popup {
-        id: helpPopup
+    // 10. Keyboard Shortcuts ModalSheet (?).
+    ModalSheet {
+        id: helpSheet
         objectName: "help"
-        modal: true
-        focus: true
-        anchors.centerIn: parent
-        padding: 20
+        title: qsTr("Keyboard shortcuts")
+        subtitle: qsTr("Every control is reachable without lifting your hands")
+        iconName: "keyboard"
+        sheetWidth: 520
+        rightToLeft: win.rightToLeft
 
-        background: Rectangle {
-            color: theme.background
-            radius: Math.min(8, theme.radius)
-            border.width: 1
-            border.color: theme.accent
-        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            columnSpacing: Tokens.spaceLg
+            rowSpacing: Tokens.spaceSm
 
-        contentItem: ColumnLayout {
-            implicitWidth: 340
-            spacing: 8
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
+            Repeater {
+                model: [
+                    { key: "Enter", desc: qsTr("Watch selected channel") },
+                    { key: "Space", desc: qsTr("Play or pause") },
+                    { key: "↑ / ↓", desc: qsTr("Previous / next channel") },
+                    { key: "G", desc: qsTr("Toggle channel guide") },
+                    { key: "Ctrl+K", desc: qsTr("Command palette") },
+                    { key: "/", desc: qsTr("Filter channels") },
+                    { key: "F", desc: qsTr("Toggle fullscreen") },
+                    { key: "P", desc: qsTr("Toggle mini player") },
+                    { key: "B", desc: qsTr("Toggle ambient glow") },
+                    { key: "I", desc: qsTr("Toggle stream telemetry") },
+                    { key: "M", desc: qsTr("Mute or unmute") },
+                    { key: "R", desc: qsTr("Reload stream") },
+                    { key: "A / S", desc: qsTr("Add M3U / Settings") },
+                    { key: "? / Q", desc: qsTr("Shortcuts / Quit") }
+                ]
 
-            Label {
-                text: qsTr("Keyboard shortcuts")
-                font.pixelSize: 16
-                font.bold: true
-                color: theme.accent
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: Tokens.spaceSm
+
+                    Rectangle {
+                        implicitWidth: Math.max(54, kText.implicitWidth + 14)
+                        implicitHeight: 24
+                        radius: 5
+                        color: theme.surface2
+                        border.width: 1
+                        border.color: theme.hairline
+
+                        Text {
+                            id: kText
+                            anchors.centerIn: parent
+                            text: modelData.key
+                            font.family: Tokens.monoFamily
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            color: theme.accent
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.desc
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBodySmall
+                        color: theme.secondaryText
+                        elide: Text.ElideRight
+                    }
+                }
             }
-            Label { text: "↑ / ↓   " + qsTr("Move in guide or switch channel"); color: theme.foreground }
-            Label { text: "Enter   " + qsTr("Watch selected channel"); color: theme.foreground }
-            Label { text: "Space   " + qsTr("Play or pause"); color: theme.foreground }
-            Label { text: "PgUp/Dn " + qsTr("Previous / next channel"); color: theme.foreground }
-            Label { text: "G       " + qsTr("Toggle channel guide"); color: theme.foreground }
-            Label { text: "F       " + qsTr("Toggle fullscreen"); color: theme.foreground }
-            Label { text: "M       " + qsTr("Mute or unmute"); color: theme.foreground }
-            Label { text: "R       " + qsTr("Reload stream"); color: theme.foreground }
-            Label { text: "A / S   " + qsTr("Add M3U / Settings"); color: theme.foreground }
-            Label { text: "? / Q   " + qsTr("Shortcuts / Quit"); color: theme.foreground }
         }
     }
 }

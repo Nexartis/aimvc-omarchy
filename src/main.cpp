@@ -1,5 +1,6 @@
-// omarchytv — one line on what it does.
+// omarchytv — Native Omarchy Linux live TV & channel player showcase.
 
+#include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -11,31 +12,87 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "idle_inhibitor.h"
+#include "mpris_service.h"
+#include "single_instance.h"
 #include "theme.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("omarchytv");
-    app.setApplicationVersion("0.1.0");
-
-    // Matches the window to omarchytv.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon. The compiled-in copy covers
-    // a run from build/, and needs qt6-svg's icon engine.
+    app.setApplicationVersion("0.2.0");
     app.setDesktopFileName("omarchytv");
     app.setWindowIcon(QIcon::fromTheme("omarchytv", QIcon(":/omarchytv.svg")));
 
-    QQuickStyle::setStyle("Material");
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("OmarchyTV — Native live TV & channel player"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    QCommandLineOption channelOpt({QStringLiteral("c"), QStringLiteral("channel")},
+                                  QStringLiteral("Tune directly to a channel ID (e.g. mvc-live)."),
+                                  QStringLiteral("id"));
+    parser.addOption(channelOpt);
+    parser.process(app);
 
-    // Installed before anything is translated, and every qsTr() binding is
-    // re-evaluated when the Omarchy language changes.
+    const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
+    const bool allowMulti = lookMode || !qEnvironmentVariable("OMARCHYTV_ALLOW_MULTI").isEmpty();
+    const QString initialChannel = parser.value(channelOpt).trimmed();
+
+    SingleInstance singleInstance;
+    if (!allowMulti) {
+        const QString cmd = initialChannel.isEmpty() ? QStringLiteral("activate")
+                                                     : QStringLiteral("tune:") + initialChannel;
+        if (singleInstance.tryNotifyExisting(cmd))
+            return 0;
+        singleInstance.listen();
+    }
+
+    // Use the lightweight Basic control templates so OmarchyUI owns 100% of
+    // visual chrome without Material leaks.
+    QQuickStyle::setStyle("Basic");
+
     Translator translator;
     app.installTranslator(&translator);
 
     Theme theme;
     Backend backend;
+    IdleInhibitor idleInhibitor;
+    MprisService mpris;
+
+    if (!lookMode)
+        mpris.registerOnSessionBus();
+
+    auto syncPlatform = [&] {
+        idleInhibitor.setActive(backend.playing());
+        const QString status = backend.playing()
+                                   ? QStringLiteral("Playing")
+                                   : (backend.playbackRequested() ? QStringLiteral("Paused")
+                                                                  : QStringLiteral("Stopped"));
+        mpris.setPlaybackState(status, backend.currentChannelId(), backend.currentTitle(),
+                               backend.currentSubtitle(), backend.totalChannelCount() > 1);
+    };
+
+    QObject::connect(&backend, &Backend::playbackStateChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::currentChannelChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::channelsChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::audioChanged, &app, [&] {
+        mpris.setVolume(backend.muted() ? 0.0 : backend.volume());
+    });
+
+    QObject::connect(&mpris, &MprisService::playPauseRequested, &backend, &Backend::externalPlayPauseRequested);
+    QObject::connect(&mpris, &MprisService::playRequested, &backend, &Backend::externalPlayRequested);
+    QObject::connect(&mpris, &MprisService::pauseRequested, &backend, &Backend::externalPauseRequested);
+    QObject::connect(&mpris, &MprisService::nextRequested, &backend, &Backend::nextChannel);
+    QObject::connect(&mpris, &MprisService::previousRequested, &backend, &Backend::previousChannel);
+    QObject::connect(&mpris, &MprisService::stopRequested, &backend, &Backend::stopPlayback);
+    QObject::connect(&mpris, &MprisService::volumeChangeRequested, &backend, &Backend::setVolume);
+    QObject::connect(&mpris, &MprisService::raiseRequested, &backend, &Backend::raiseWindowRequested);
+    QObject::connect(&mpris, &MprisService::quitRequested, &app, &QCoreApplication::quit);
+    QObject::connect(&singleInstance, &SingleInstance::commandReceived, &backend, &Backend::handleIpcCommand);
 
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
@@ -44,17 +101,27 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    // `omarchy agent look app` runs the app offscreen with these set, to see
-    // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
-    // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
-    // save it once it has settled, and quit.
+    if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        QObject::connect(&backend, &Backend::raiseWindowRequested, window, [window] {
+            window->show();
+            window->raise();
+            window->requestActivate();
+        });
+    }
+
+    if (!initialChannel.isEmpty())
+        backend.handleIpcCommand(QStringLiteral("tune:") + initialChannel);
+
+    syncPlatform();
+
+    // `omarchy agent look app` offscreen screenshot harness.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
             window->resize(size[0].toInt(), size[1].toInt());
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
-            QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
+            QTimer::singleShot(800 + i * 350, &app, [&engine, key = QKeySequence(keys[i])] {
                 for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
                     if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
                         && shortcut->property("enabled").toBool()
@@ -65,8 +132,10 @@ int main(int argc, char *argv[]) {
                 }
             });
         }
-        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
-        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
+        const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS")
+                              ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS")
+                              : 1500;
+        QTimer::singleShot(800 + keys.size() * 350 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
                 window->grabWindow().save(shot);
             QCoreApplication::quit();

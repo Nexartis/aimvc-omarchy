@@ -1,0 +1,186 @@
+#include "mpris_service.h"
+
+#include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QRegularExpression>
+
+namespace {
+
+class MprisRootAdaptor : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.mpris.MediaPlayer2")
+    Q_PROPERTY(bool CanQuit READ canQuit CONSTANT)
+    Q_PROPERTY(bool CanRaise READ canRaise CONSTANT)
+    Q_PROPERTY(bool HasTrackList READ hasTrackList CONSTANT)
+    Q_PROPERTY(QString Identity READ identity CONSTANT)
+    Q_PROPERTY(QString DesktopEntry READ desktopEntry CONSTANT)
+    Q_PROPERTY(QStringList SupportedUriSchemes READ supportedUriSchemes CONSTANT)
+    Q_PROPERTY(QStringList SupportedMimeTypes READ supportedMimeTypes CONSTANT)
+
+public:
+    explicit MprisRootAdaptor(MprisService *service) : QDBusAbstractAdaptor(service), m_service(service) {}
+
+    bool canQuit() const { return true; }
+    bool canRaise() const { return true; }
+    bool hasTrackList() const { return false; }
+    QString identity() const { return QStringLiteral("OmarchyTV"); }
+    QString desktopEntry() const { return QStringLiteral("omarchytv"); }
+    QStringList supportedUriSchemes() const { return {QStringLiteral("http"), QStringLiteral("https")}; }
+    QStringList supportedMimeTypes() const {
+        return {QStringLiteral("application/vnd.apple.mpegurl"), QStringLiteral("video/mp4")};
+    }
+
+public slots:
+    void Raise() { emit m_service->raiseRequested(); }
+    void Quit() { emit m_service->quitRequested(); }
+
+private:
+    MprisService *m_service;
+};
+
+class MprisPlayerAdaptor : public QDBusAbstractAdaptor {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.mpris.MediaPlayer2.Player")
+    Q_PROPERTY(QString PlaybackStatus READ playbackStatus)
+    Q_PROPERTY(double Rate READ rate WRITE setRate)
+    Q_PROPERTY(QVariantMap Metadata READ metadata)
+    Q_PROPERTY(double Volume READ volume WRITE setVolume)
+    Q_PROPERTY(qlonglong Position READ position)
+    Q_PROPERTY(double MinimumRate READ minimumRate CONSTANT)
+    Q_PROPERTY(double MaximumRate READ maximumRate CONSTANT)
+    Q_PROPERTY(bool CanGoNext READ canGoNext)
+    Q_PROPERTY(bool CanGoPrevious READ canGoPrevious)
+    Q_PROPERTY(bool CanPlay READ canPlay CONSTANT)
+    Q_PROPERTY(bool CanPause READ canPause CONSTANT)
+    Q_PROPERTY(bool CanSeek READ canSeek CONSTANT)
+    Q_PROPERTY(bool CanControl READ canControl CONSTANT)
+
+public:
+    explicit MprisPlayerAdaptor(MprisService *service) : QDBusAbstractAdaptor(service), m_service(service) {}
+
+    QString playbackStatus() const { return m_service->playbackStatus(); }
+    double rate() const { return 1.0; }
+    void setRate(double) {}
+    QVariantMap metadata() const { return m_service->metadata(); }
+    double volume() const { return m_service->volume(); }
+    void setVolume(double v) { emit m_service->volumeChangeRequested(qBound(0.0, v, 1.0)); }
+    qlonglong position() const { return 0; }
+    double minimumRate() const { return 1.0; }
+    double maximumRate() const { return 1.0; }
+    bool canGoNext() const { return m_service->canGoNext(); }
+    bool canGoPrevious() const { return m_service->canGoPrevious(); }
+    bool canPlay() const { return true; }
+    bool canPause() const { return true; }
+    bool canSeek() const { return false; }
+    bool canControl() const { return true; }
+
+public slots:
+    void Next() { emit m_service->nextRequested(); }
+    void Previous() { emit m_service->previousRequested(); }
+    void Pause() { emit m_service->pauseRequested(); }
+    void PlayPause() { emit m_service->playPauseRequested(); }
+    void Stop() { emit m_service->stopRequested(); }
+    void Play() { emit m_service->playRequested(); }
+    void Seek(qlonglong) {}
+    void SetPosition(const QDBusObjectPath &, qlonglong) {}
+    void OpenUri(const QString &) {}
+
+private:
+    MprisService *m_service;
+};
+
+QString sanitizeTrackSegment(const QString &raw) {
+    QString s = raw;
+    static const QRegularExpression bad(QStringLiteral("[^A-Za-z0-9_]"));
+    s.replace(bad, QStringLiteral("_"));
+    return s.isEmpty() ? QStringLiteral("live") : s;
+}
+
+} // namespace
+
+MprisService::MprisService(QObject *parent) : QObject(parent) {
+    new MprisRootAdaptor(this);
+    new MprisPlayerAdaptor(this);
+}
+
+MprisService::~MprisService() {
+    if (m_registered) {
+        auto bus = QDBusConnection::sessionBus();
+        bus.unregisterObject(QStringLiteral("/org/mpris/MediaPlayer2"));
+        bus.unregisterService(m_serviceName);
+    }
+}
+
+bool MprisService::registerOnSessionBus() {
+    if (m_registered)
+        return true;
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+
+    m_serviceName = QStringLiteral("org.mpris.MediaPlayer2.omarchytv");
+    if (!bus.registerService(m_serviceName)) {
+        m_serviceName = QStringLiteral("org.mpris.MediaPlayer2.omarchytv.instance%1")
+                            .arg(QCoreApplication::applicationPid());
+        if (!bus.registerService(m_serviceName))
+            return false;
+    }
+    if (!bus.registerObject(QStringLiteral("/org/mpris/MediaPlayer2"), this)) {
+        bus.unregisterService(m_serviceName);
+        return false;
+    }
+    m_registered = true;
+    return true;
+}
+
+void MprisService::setPlaybackState(const QString &status, const QString &channelId, const QString &title,
+                                    const QString &subtitle, bool canNavigate) {
+    QVariantMap changed;
+    if (m_playbackStatus != status) {
+        m_playbackStatus = status;
+        changed.insert(QStringLiteral("PlaybackStatus"), m_playbackStatus);
+    }
+    if (m_canNavigate != canNavigate) {
+        m_canNavigate = canNavigate;
+        changed.insert(QStringLiteral("CanGoNext"), m_canNavigate);
+        changed.insert(QStringLiteral("CanGoPrevious"), m_canNavigate);
+    }
+
+    QVariantMap nextMeta;
+    if (!title.isEmpty()) {
+        nextMeta.insert(QStringLiteral("mpris:trackid"),
+                        QVariant::fromValue(QDBusObjectPath(QStringLiteral("/org/omarchytv/channel/")
+                                                            + sanitizeTrackSegment(channelId))));
+        nextMeta.insert(QStringLiteral("xesam:title"), title);
+        if (!subtitle.isEmpty())
+            nextMeta.insert(QStringLiteral("xesam:artist"), QStringList{subtitle});
+    }
+    if (m_metadata != nextMeta) {
+        m_metadata = nextMeta;
+        changed.insert(QStringLiteral("Metadata"), m_metadata);
+    }
+    if (!changed.isEmpty())
+        emitPropertiesChanged(QStringLiteral("org.mpris.MediaPlayer2.Player"), changed);
+}
+
+void MprisService::setVolume(double volume) {
+    const double clamped = qBound(0.0, volume, 1.0);
+    if (qFuzzyCompare(m_volume + 1.0, clamped + 1.0))
+        return;
+    m_volume = clamped;
+    emitPropertiesChanged(QStringLiteral("org.mpris.MediaPlayer2.Player"),
+                          {{QStringLiteral("Volume"), m_volume}});
+}
+
+void MprisService::emitPropertiesChanged(const QString &interfaceName, const QVariantMap &changed) {
+    if (!m_registered)
+        return;
+    QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/mpris/MediaPlayer2"),
+                                                     QStringLiteral("org.freedesktop.DBus.Properties"),
+                                                     QStringLiteral("PropertiesChanged"));
+    signal << interfaceName << changed << QStringList{};
+    QDBusConnection::sessionBus().send(signal);
+}
+
+#include "mpris_service.moc"

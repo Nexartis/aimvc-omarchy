@@ -1,8 +1,53 @@
 <RCC>
-    <qresource prefix="/">
-        <file alias="Main.qml">Main.qml</file>
-        <file alias="omarchytv.svg">../share/omarchytv.svg</file>
-        <file alias="i18n/en.json">i18n/en.json</file>
-        <file alias="i18n/da.json">i18n/da.json</file>
-    </qresource>
+  <qresource prefix="/">
+    <file>Main.qml</file>
+    <file alias="omarchytv.svg">../share/omarchytv.svg</file>
+    <file>i18n/en.json</file>
+    <file>i18n/da.json</file>
+    <file>OmarchyUI/qmldir</file>
+    <file>OmarchyUI/Tokens.qml</file>
+    <file>OmarchyUI/Icon.qml</file>
+    <file>OmarchyUI/EdgeScrim.qml</file>
+    <file>OmarchyUI/GlassPanel.qml</file>
+    <file>OmarchyUI/PillBadge.qml</file>
+    <file>OmarchyUI/ActionButton.qml</file>
+    <file>OmarchyUI/IconButton.qml</file>
+    <file>OmarchyUI/SearchField.qml</file>
+    <file>OmarchyUI/ToggleRow.qml</file>
+    <file>OmarchyUI/ModalSheet.qml</file>
+    <file>OmarchyUI/ToastOverlay.qml</file>
+    <file>views/CinemaStage.qml</file>
+    <file>views/FloatingHud.qml</file>
+    <file>views/ChannelDrawer.qml</file>
+    <file>views/StatsOverlay.qml</file>
+    <file>views/CommandPalette.qml</file>
+  </qresource>
+  <qresource prefix="/icons">
+    <file alias="play.svg">../assets/icons/play.svg</file>
+    <file alias="pause.svg">../assets/icons/pause.svg</file>
+    <file alias="skip-back.svg">../assets/icons/skip-back.svg</file>
+    <file alias="skip-forward.svg">../assets/icons/skip-forward.svg</file>
+    <file alias="volume.svg">../assets/icons/volume.svg</file>
+    <file alias="volume-muted.svg">../assets/icons/volume-muted.svg</file>
+    <file alias="guide.svg">../assets/icons/guide.svg</file>
+    <file alias="fullscreen.svg">../assets/icons/fullscreen.svg</file>
+    <file alias="minimize.svg">../assets/icons/minimize.svg</file>
+    <file alias="pip.svg">../assets/icons/pip.svg</file>
+    <file alias="refresh.svg">../assets/icons/refresh.svg</file>
+    <file alias="settings.svg">../assets/icons/settings.svg</file>
+    <file alias="plus.svg">../assets/icons/plus.svg</file>
+    <file alias="search.svg">../assets/icons/search.svg</file>
+    <file alias="star.svg">../assets/icons/star.svg</file>
+    <file alias="star-filled.svg">../assets/icons/star-filled.svg</file>
+    <file alias="sparkles.svg">../assets/icons/sparkles.svg</file>
+    <file alias="activity.svg">../assets/icons/activity.svg</file>
+    <file alias="command.svg">../assets/icons/command.svg</file>
+    <file alias="keyboard.svg">../assets/icons/keyboard.svg</file>
+    <file alias="tv.svg">../assets/icons/tv.svg</file>
+    <file alias="radio.svg">../assets/icons/radio.svg</file>
+    <file alias="film.svg">../assets/icons/film.svg</file>
+    <file alias="close.svg">../assets/icons/close.svg</file>
+    <file alias="alert.svg">../assets/icons/alert.svg</file>
+    <file alias="trash.svg">../assets/icons/trash.svg</file>
+  </qresource>
 </RCC>

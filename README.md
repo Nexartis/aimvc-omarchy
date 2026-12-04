@@ -1,30 +1,48 @@
-# OmarchyTV (Native Omarchy Desktop)
+# OmarchyTV (Native Omarchy Desktop Showcase)
 
-Native C++ and Qt 6 Quick live TV & channel player for Omarchy Linux — built with the Omarchy native app stack (`omarchy-make-app`), live theme/language tracking, Hyprland corner rounding, and hardware-accelerated FFmpeg/VA-API HLS playback.
+An independent open-source native C++ / Qt 6 Quick live TV & channel player built by Nexartis for Omarchy Linux — designed as a **reference architecture and UI/UX showcase** for future Omarchy desktop apps.
+
+## Showcase Architecture (Borrowable by Future Omarchy Apps)
+
+Zero KDE/KF6 dependencies, zero Material chrome leaks — built strictly on pure Qt 6 (`QtQuick.Controls.Basic` + `QtQuick.Effects.MultiEffect` + `Qt6::DBus` + `Qt6::Multimedia`):
+
+- **`src/OmarchyUI/` (`import OmarchyUI`):** Reusable QML design system mirroring Omarchy shell's grammar — tokenized spacing/typography/motion (`Tokens`), GPU-tinted Retina SVG iconography (`Icon` + 26 MIT Lucide-style SVGs), frosted glass surfaces (`GlassPanel`), `EdgeMist`-inspired gradient scrims (`EdgeScrim`), `ActionButton`, `IconButton`, `PillBadge`, `SearchField`, `ToggleRow`, `ModalSheet`, and `ToastOverlay`.
+- **Platform Bridges (`src/`):**
+  - `Theme` — watches `~/.local/state/omarchy/current/theme/colors.toml` + Hyprland `decoration:rounding` live and derives a balanced dark/light tonal surface ladder (`canvas`, `surface1`, `surface2`, `surfaceRaised`, `glassFill`, `glassBorder`, `hairline`, `accentSoft`, `accentGlow`).
+  - `MprisService` — native `org.mpris.MediaPlayer2` + `.Player` D-Bus service (hardware media keys + Omarchy bar media widget).
+  - `IdleInhibitor` — `org.freedesktop.ScreenSaver` D-Bus inhibit during active playback (releases immediately on pause/stop).
+  - `SingleInstance` — `QLocalServer` IPC so launching `omarchytv` or `omarchytv --channel mvc-live` focuses the existing window instead of duplicating.
+  - `Translator` — live Omarchy language switching with RTL mirroring and plural JSON catalogs (`en`, `da`).
+- **Typed C++ MVVM Core:** `ChannelModel` (`QAbstractListModel`) + `ChannelFilterModel` (`QSortFilterProxyModel`) with live search, category filters, favorites persistence, rich `#EXTINF` M3U parsing, and stateless OmarchyTV partner-door session bootstrap (`platform: "omarchy-linux"`).
 
 ## Features
 
-- **Built-in live channel:** Includes **The AI Music Video Channel** (`musicvideochannel.ai`) using the stateless OmarchyTV partner door (`POST /api/omarchy/v1/session` with `platform: "omarchy-linux"`), with automatic one-shot session re-bootstrap on expiry.
-- **Open demo streams & custom M3U playlists:** Includes CC-BY Blender demo channels out of the box and supports adding any HTTP(S) or local `.m3u` / `.m3u8` channel list (`A`).
-- **Omarchy native look & feel:** Follows `~/.config/omarchy/current/theme/colors.toml`, active Omarchy language (with RTL mirroring), and Hyprland corner radius live.
-- **Omarchy bar integration:** Paired with `omarchytv-plugin` (`com.omarchytv.link`), whose **Watch on PC** button launches `omarchytv` directly.
+- **Full-Bleed Cinema Stage & Ambient Glow:** Edge-to-edge hardware-accelerated video with toggleable `MultiEffect` ambient color bleed (`B`) and an editorial landing hero.
+- **Auto-Hiding Floating Glass HUD:** Centered frosted-glass transport dock, top channel badge (`● LIVE` + resolution pill), soft `EdgeScrim` bands, and blank cursor after inactivity.
+- **Slide-Over Glass Channel Guide (`G`):** Instant `/` search, category pills (`All`, `Live`, `Favorites`, `Open`, `Custom`), and one-click favorite stars.
+- **Command Palette (`Ctrl+K`):** Keyboard-first Raycast/Linear-style switcher for every channel and action.
+- **Stream Telemetry (`I`) & Mini / PiP Mode (`P`):** Monospace "Stats for Nerds" HUD and compact borderless 16:9 corner player.
 
 ## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `↑` / `↓` | Move in channel guide or switch channel |
 | `Enter` | Watch selected channel |
 | `Space` | Play or pause |
-| `PageUp` / `PageDown` | Previous / next channel |
-| `G` | Toggle channel guide sidebar |
+| `↑` / `↓` or `PgUp` / `PgDn` | Previous / next channel |
+| `G` | Toggle glass channel guide |
+| `Ctrl+K` | Open command palette |
+| `/` | Focus channel filter |
 | `F` | Toggle fullscreen |
+| `P` | Toggle mini / PiP player |
+| `B` | Toggle ambient cinema glow |
+| `I` | Toggle stream telemetry HUD |
 | `M` | Mute or unmute |
 | `R` | Reload current stream |
-| `A` | Add custom M3U playlist (URL or local file) |
-| `S` | Channel settings (toggle Music Video Channel, session origin override) |
-| `?` | Show or hide keyboard shortcuts |
-| `Esc` | Exit fullscreen or close popup |
+| `A` | Add M3U playlist (URL or local file) |
+| `S` | Channel settings |
+| `?` | Keyboard shortcuts |
+| `Esc` | Close popup / guide / exit mini or fullscreen |
 | `Q` | Quit |
 
 ## Build, Test & Install
@@ -34,8 +52,9 @@ Native C++ and Qt 6 Quick live TV & channel player for Omarchy Linux — built w
 cmake --install build --prefix ~/.local
 ```
 
-Optional environment variable override for testing against a local broadcaster dev server:
+Optional CLI flags & environment overrides:
 
 ```bash
+omarchytv --channel mvc-live
 OMARCHYTV_MVC_ORIGIN=http://127.0.0.1:8787 omarchytv
 ```

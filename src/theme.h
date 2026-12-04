@@ -9,31 +9,67 @@
 #include <QTimer>
 #include <QVariantMap>
 
-// Follows the Omarchy theme live: its whole palette, whether it is light or
-// dark, and Hyprland's window rounding as radius.
+// Follows the Omarchy theme live: its full colors.toml palette, light/dark
+// mode, Hyprland window rounding, and a derived tonal surface ladder so every
+// Omarchy theme renders with balanced elevation, glass, and WCAG contrast.
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
     Q_PROPERTY(QColor accentForeground READ accentForeground NOTIFY changed)
+    Q_PROPERTY(QColor accentSoft READ accentSoft NOTIFY changed)
+    Q_PROPERTY(QColor accentGlow READ accentGlow NOTIFY changed)
     Q_PROPERTY(QColor background READ background NOTIFY changed)
     Q_PROPERTY(QColor foreground READ foreground NOTIFY changed)
+    Q_PROPERTY(QColor secondaryText READ secondaryText NOTIFY changed)
+    Q_PROPERTY(QColor mutedText READ mutedText NOTIFY changed)
+    Q_PROPERTY(QColor canvas READ canvas NOTIFY changed)
+    Q_PROPERTY(QColor surface1 READ surface1 NOTIFY changed)
+    Q_PROPERTY(QColor surface2 READ surface2 NOTIFY changed)
+    Q_PROPERTY(QColor surfaceRaised READ surfaceRaised NOTIFY changed)
+    Q_PROPERTY(QColor glassFill READ glassFill NOTIFY changed)
+    Q_PROPERTY(QColor glassFillStrong READ glassFillStrong NOTIFY changed)
+    Q_PROPERTY(QColor glassBorder READ glassBorder NOTIFY changed)
+    Q_PROPERTY(QColor hairline READ hairline NOTIFY changed)
+    Q_PROPERTY(QColor hairlineStrong READ hairlineStrong NOTIFY changed)
+    Q_PROPERTY(QColor liveColor READ liveColor NOTIFY changed)
+    Q_PROPERTY(QColor successColor READ successColor NOTIFY changed)
+    Q_PROPERTY(QColor warningColor READ warningColor NOTIFY changed)
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
     Q_PROPERTY(bool light READ light NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
+    Q_PROPERTY(int cardRadius READ cardRadius NOTIFY changed)
+    Q_PROPERTY(int controlRadius READ controlRadius NOTIFY changed)
 
 public:
-    // Tests pass a temp directory, a fake hyprctl, and their own event socket.
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {},
                    const QString &hyprlandEvents = {});
     ~Theme() override;
 
     QColor accent() const { return color("accent"); }
     QColor accentForeground() const;
+    QColor accentSoft() const;
+    QColor accentGlow() const;
     QColor background() const { return color("background"); }
     QColor foreground() const { return color("foreground"); }
+    QColor secondaryText() const;
+    QColor mutedText() const;
+    QColor canvas() const;
+    QColor surface1() const;
+    QColor surface2() const;
+    QColor surfaceRaised() const;
+    QColor glassFill() const;
+    QColor glassFillStrong() const;
+    QColor glassBorder() const;
+    QColor hairline() const;
+    QColor hairlineStrong() const;
+    QColor liveColor() const { return color("red"); }
+    QColor successColor() const { return color("green"); }
+    QColor warningColor() const { return color("yellow"); }
     QVariantMap colors() const;
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
+    int cardRadius() const { return m_radius > 0 ? qMin(m_radius, 14) : 0; }
+    int controlRadius() const { return m_radius > 0 ? qMin(m_radius, 8) : 0; }
 
     struct Palette {
         QHash<QString, QColor> colors;

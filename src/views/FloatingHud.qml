@@ -1,0 +1,380 @@
+import QtQuick
+import QtQuick.Controls.Basic as Basic
+import QtQuick.Layouts
+import OmarchyUI
+
+// Auto-hiding floating glass cinema HUD (Linear / Apple TV+ aesthetic)
+// with Omarchy EdgeScrim readability bands and Mini / PiP compact mode.
+Item {
+    id: root
+
+    property Item backdropSource: null
+    property bool hudVisible: true
+    property bool isPlaying: false
+    property bool drawerOpen: false
+    property bool statsOpen: false
+    property bool miniMode: false
+    property bool fullscreen: false
+    property bool rightToLeft: false
+
+    signal toggleGuideRequested()
+    signal togglePlayPauseRequested()
+    signal toggleStatsRequested()
+    signal toggleMiniModeRequested()
+    signal toggleFullscreenRequested()
+    signal openCommandPaletteRequested()
+    signal openSettingsRequested()
+    signal openShortcutsRequested()
+
+    opacity: hudVisible ? 1.0 : 0.0
+    visible: opacity > 0.01
+
+    Behavior on opacity {
+        NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
+    }
+
+    // Soft top & bottom gradient scrims when video is playing.
+    EdgeScrim {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: root.miniMode ? 52 : 108
+        edge: "top"
+        tint: "#000000"
+        maxOpacity: backend.playbackRequested ? 0.68 : 0.0
+    }
+
+    EdgeScrim {
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: root.miniMode ? 60 : 124
+        edge: "bottom"
+        tint: "#000000"
+        maxOpacity: backend.playbackRequested ? 0.78 : 0.0
+    }
+
+    // TOP BAR: Channel pill (left) + Quick Actions pill (right)
+    RowLayout {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: root.miniMode ? 10 : 18
+        spacing: Tokens.spaceMd
+        LayoutMirroring.enabled: root.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        // Active channel floating glass pill
+        GlassPanel {
+            visible: backend.playbackRequested && backend.currentTitle.length > 0
+            backdropSource: root.backdropSource
+            implicitWidth: Math.min(channelPillRow.implicitWidth + 28, root.width * 0.56)
+            implicitHeight: root.miniMode ? 34 : 44
+            cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 22) : 10
+
+            RowLayout {
+                id: channelPillRow
+                anchors.fill: parent
+                anchors.leftMargin: Tokens.spaceMd
+                anchors.rightMargin: Tokens.spaceSm
+                spacing: Tokens.spaceSm
+
+                PillBadge {
+                    text: backend.currentLive ? "LIVE" : backend.currentBadge
+                    variant: backend.currentLive ? "live" : "subtle"
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: backend.currentTitle
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: root.miniMode ? Tokens.fontBodySmall : Tokens.fontBody
+                        font.weight: Font.DemiBold
+                        color: theme.foreground
+                        elide: Text.ElideRight
+                    }
+
+                    Text {
+                        visible: !root.miniMode && backend.currentCategory.length > 0
+                        Layout.fillWidth: true
+                        text: backend.currentCategory
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontCaption
+                        color: theme.mutedText
+                        elide: Text.ElideRight
+                    }
+                }
+
+                PillBadge {
+                    visible: !root.miniMode && backend.videoResolution.length > 0
+                    text: backend.videoResolution
+                    variant: "mono"
+                }
+
+                IconButton {
+                    visible: !root.miniMode
+                    iconName: backend.currentFavorite ? "star-filled" : "star"
+                    iconSize: 15
+                    buttonSize: 30
+                    circular: true
+                    active: backend.currentFavorite
+                    tooltip: qsTr("Toggle favorite")
+                    onClicked: backend.toggleFavorite(backend.currentChannelId)
+                }
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // Top-right quick utility pill (hidden in mini mode, replaced by restore button)
+        GlassPanel {
+            visible: !root.miniMode
+            backdropSource: root.backdropSource
+            implicitWidth: topActionsRow.implicitWidth + 12
+            implicitHeight: 42
+            cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 21) : 10
+
+            RowLayout {
+                id: topActionsRow
+                anchors.centerIn: parent
+                spacing: 2
+
+                IconButton {
+                    iconName: "sparkles"
+                    iconSize: 15
+                    buttonSize: 32
+                    circular: true
+                    active: backend.ambientMode
+                    tooltip: qsTr("Ambient glow (B)")
+                    onClicked: backend.ambientMode = !backend.ambientMode
+                }
+
+                IconButton {
+                    iconName: "activity"
+                    iconSize: 15
+                    buttonSize: 32
+                    circular: true
+                    active: root.statsOpen
+                    tooltip: qsTr("Stream stats (I)")
+                    onClicked: root.toggleStatsRequested()
+                }
+
+                IconButton {
+                    iconName: "command"
+                    iconSize: 15
+                    buttonSize: 32
+                    circular: true
+                    tooltip: qsTr("Command palette (Ctrl+K)")
+                    onClicked: root.openCommandPaletteRequested()
+                }
+
+                IconButton {
+                    iconName: "settings"
+                    iconSize: 15
+                    buttonSize: 32
+                    circular: true
+                    tooltip: qsTr("Channel settings (S)")
+                    onClicked: root.openSettingsRequested()
+                }
+            }
+        }
+
+        // Mini-mode expand button
+        GlassPanel {
+            visible: root.miniMode
+            backdropSource: root.backdropSource
+            implicitWidth: 36
+            implicitHeight: 36
+            cornerRadius: 18
+
+            IconButton {
+                anchors.centerIn: parent
+                iconName: "fullscreen"
+                iconSize: 15
+                buttonSize: 30
+                circular: true
+                tooltip: qsTr("Exit mini player (P)")
+                onClicked: root.toggleMiniModeRequested()
+            }
+        }
+    }
+
+    // BOTTOM FLOATING GLASS TRANSPORT DOCK
+    GlassPanel {
+        id: transportDock
+        backdropSource: root.backdropSource
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.miniMode ? 10 : 20
+        implicitWidth: Math.min(dockRow.implicitWidth + 20, parent.width - 24)
+        implicitHeight: root.miniMode ? 44 : 54
+        cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 27) : 12
+
+        RowLayout {
+            id: dockRow
+            anchors.centerIn: parent
+            spacing: root.miniMode ? 4 : 6
+            LayoutMirroring.enabled: root.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            IconButton {
+                visible: !root.miniMode
+                iconName: "guide"
+                iconSize: 16
+                buttonSize: 36
+                circular: true
+                active: root.drawerOpen
+                tooltip: qsTr("Toggle channel guide (G)")
+                onClicked: root.toggleGuideRequested()
+            }
+
+            Rectangle {
+                visible: !root.miniMode
+                implicitWidth: 1
+                implicitHeight: 20
+                color: theme.hairline
+            }
+
+            IconButton {
+                iconName: "skip-back"
+                iconSize: 15
+                buttonSize: root.miniMode ? 32 : 36
+                circular: true
+                tooltip: qsTr("Previous channel (PgUp)")
+                onClicked: backend.previousChannel()
+            }
+
+            IconButton {
+                objectName: "playPauseButton"
+                iconName: root.isPlaying ? "pause" : "play"
+                iconSize: root.miniMode ? 15 : 17
+                buttonSize: root.miniMode ? 34 : 40
+                circular: true
+                prominent: true
+                tooltip: qsTr("Play or pause (Space)")
+                onClicked: root.togglePlayPauseRequested()
+            }
+
+            IconButton {
+                iconName: "skip-forward"
+                iconSize: 15
+                buttonSize: root.miniMode ? 32 : 36
+                circular: true
+                tooltip: qsTr("Next channel (PgDn)")
+                onClicked: backend.nextChannel()
+            }
+
+            Rectangle {
+                implicitWidth: 1
+                implicitHeight: 20
+                color: theme.hairline
+            }
+
+            IconButton {
+                iconName: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
+                iconSize: 16
+                buttonSize: root.miniMode ? 32 : 36
+                circular: true
+                active: backend.muted
+                tooltip: qsTr("Mute or unmute (M)")
+                onClicked: backend.muted = !backend.muted
+            }
+
+            // Custom sleek volume slider (zero Material chrome)
+            Basic.Slider {
+                id: volSlider
+                visible: !root.miniMode
+                from: 0.0
+                to: 1.0
+                value: backend.muted ? 0.0 : backend.volume
+                implicitWidth: 82
+                implicitHeight: 28
+                onMoved: {
+                    if (backend.muted && value > 0.01)
+                        backend.muted = false
+                    backend.volume = value
+                }
+
+                background: Rectangle {
+                    x: volSlider.leftPadding
+                    y: volSlider.topPadding + volSlider.availableHeight / 2 - height / 2
+                    width: volSlider.availableWidth
+                    height: 4
+                    radius: 2
+                    color: theme.surfaceRaised
+
+                    Rectangle {
+                        width: volSlider.visualPosition * parent.width
+                        height: parent.height
+                        radius: 2
+                        color: theme.accent
+                    }
+                }
+
+                handle: Rectangle {
+                    x: volSlider.leftPadding + volSlider.visualPosition * (volSlider.availableWidth - width)
+                    y: volSlider.topPadding + volSlider.availableHeight / 2 - height / 2
+                    width: 12
+                    height: 12
+                    radius: 6
+                    color: theme.foreground
+                    border.width: 1
+                    border.color: theme.canvas
+                }
+            }
+
+            Rectangle {
+                visible: !root.miniMode
+                implicitWidth: 1
+                implicitHeight: 20
+                color: theme.hairline
+            }
+
+            IconButton {
+                visible: !root.miniMode
+                iconName: "refresh"
+                iconSize: 15
+                buttonSize: 34
+                circular: true
+                tooltip: qsTr("Reload stream (R)")
+                onClicked: backend.reloadCurrent()
+            }
+
+            IconButton {
+                visible: !root.miniMode
+                iconName: "pip"
+                iconSize: 15
+                buttonSize: 34
+                circular: true
+                active: root.miniMode
+                tooltip: qsTr("Mini player (P)")
+                onClicked: root.toggleMiniModeRequested()
+            }
+
+            IconButton {
+                visible: !root.miniMode
+                iconName: root.fullscreen ? "minimize" : "fullscreen"
+                iconSize: 15
+                buttonSize: 34
+                circular: true
+                active: root.fullscreen
+                tooltip: qsTr("Toggle fullscreen (F)")
+                onClicked: root.toggleFullscreenRequested()
+            }
+
+            IconButton {
+                visible: !root.miniMode
+                iconName: "keyboard"
+                iconSize: 15
+                buttonSize: 34
+                circular: true
+                tooltip: qsTr("Keyboard shortcuts (?)")
+                onClicked: root.openShortcutsRequested()
+            }
+        }
+    }
+}

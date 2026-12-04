@@ -1,0 +1,238 @@
+import QtQuick
+import QtQuick.Controls.Basic as Basic
+import QtQuick.Layouts
+import OmarchyUI
+
+// Raycast / Linear-style keyboard-first Command Palette (Ctrl+K) for instant
+// channel tuning and player actions.
+Basic.Popup {
+    id: root
+
+    property bool rightToLeft: false
+
+    signal executeAction(string actionId, string payload)
+
+    modal: true
+    focus: true
+    closePolicy: Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside
+    anchors.centerIn: parent
+    width: Math.min(540, parent ? parent.width - 40 : 540)
+    padding: 0
+
+    Basic.Overlay.modal: Rectangle {
+        color: theme.light ? "#48000000" : "#80000000"
+    }
+
+    enter: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: Tokens.durationFast; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "scale"; from: 0.96; to: 1.0; duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
+        }
+    }
+
+    exit: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: Tokens.durationMicro }
+            NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: Tokens.durationMicro }
+        }
+    }
+
+    property string query: ""
+    property var items: []
+
+    function rebuildItems() {
+        const q = query.trim().toLowerCase()
+        const out = []
+
+        // Channels first
+        const chs = backend.channels
+        for (let i = 0; i < chs.length; ++i) {
+            const c = chs[i]
+            const hay = (c.title + " " + c.subtitle + " " + c.category + " " + c.badge).toLowerCase()
+            if (q.length === 0 || hay.indexOf(q) >= 0) {
+                out.push({
+                    title: c.title,
+                    subtitle: c.category + (c.live ? " · LIVE" : ""),
+                    icon: c.live ? "radio" : "film",
+                    shortcut: i === 0 ? "Enter" : "",
+                    actionId: "tune",
+                    payload: String(i)
+                })
+            }
+        }
+
+        // Built-in commands
+        const cmds = [
+            { title: qsTr("Toggle channel guide"), subtitle: qsTr("Navigation"), icon: "guide", shortcut: "G", actionId: "guide" },
+            { title: qsTr("Toggle ambient glow"), subtitle: qsTr("Display"), icon: "sparkles", shortcut: "B", actionId: "ambient" },
+            { title: qsTr("Toggle stream telemetry"), subtitle: qsTr("Diagnostics"), icon: "activity", shortcut: "I", actionId: "stats" },
+            { title: qsTr("Toggle mini player"), subtitle: qsTr("Window"), icon: "pip", shortcut: "P", actionId: "mini" },
+            { title: qsTr("Toggle fullscreen"), subtitle: qsTr("Window"), icon: "fullscreen", shortcut: "F", actionId: "fullscreen" },
+            { title: qsTr("Reload stream"), subtitle: qsTr("Playback"), icon: "refresh", shortcut: "R", actionId: "reload" },
+            { title: qsTr("Add M3U playlist"), subtitle: qsTr("Channels"), icon: "plus", shortcut: "A", actionId: "addM3u" },
+            { title: qsTr("Channel settings"), subtitle: qsTr("Preferences"), icon: "settings", shortcut: "S", actionId: "settings" },
+            { title: qsTr("Keyboard shortcuts"), subtitle: qsTr("Help"), icon: "keyboard", shortcut: "?", actionId: "shortcuts" }
+        ]
+        for (let j = 0; j < cmds.length; ++j) {
+            const cmd = cmds[j]
+            const hay = (cmd.title + " " + cmd.subtitle + " " + cmd.shortcut).toLowerCase()
+            if (q.length === 0 || hay.indexOf(q) >= 0) {
+                out.push({
+                    title: cmd.title,
+                    subtitle: cmd.subtitle,
+                    icon: cmd.icon,
+                    shortcut: cmd.shortcut,
+                    actionId: cmd.actionId,
+                    payload: ""
+                })
+            }
+        }
+
+        items = out
+        resultList.currentIndex = out.length > 0 ? 0 : -1
+    }
+
+    function runCurrent() {
+        if (resultList.currentIndex < 0 || resultList.currentIndex >= items.length)
+            return
+        const chosen = items[resultList.currentIndex]
+        root.close()
+        root.executeAction(chosen.actionId, chosen.payload)
+    }
+
+    onOpened: {
+        query = ""
+        searchInput.text = ""
+        rebuildItems()
+        searchInput.focusInput()
+    }
+
+    background: GlassPanel {
+        fillColor: theme.glassFillStrong
+        borderColor: theme.glassBorder
+        cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 0
+        LayoutMirroring.enabled: root.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        Item {
+            Layout.fillWidth: true
+            Layout.margins: Tokens.spaceMd
+            implicitHeight: 40
+
+            SearchField {
+                id: searchInput
+                anchors.fill: parent
+                iconName: "command"
+                placeholderText: qsTr("Jump to a channel or command...")
+                onTextChanged: {
+                    root.query = text
+                    root.rebuildItems()
+                }
+                onAccepted: root.runCurrent()
+
+                Keys.onDownPressed: {
+                    if (resultList.count > 0)
+                        resultList.currentIndex = (resultList.currentIndex + 1) % resultList.count
+                }
+                Keys.onUpPressed: {
+                    if (resultList.count > 0)
+                        resultList.currentIndex = resultList.currentIndex <= 0 ? resultList.count - 1 : resultList.currentIndex - 1
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: theme.hairline
+        }
+
+        ListView {
+            id: resultList
+            Layout.fillWidth: true
+            implicitHeight: Math.min(340, Math.max(88, count * 46 + 16))
+            clip: true
+            topMargin: 8
+            bottomMargin: 8
+            leftMargin: 8
+            rightMargin: 8
+            spacing: 3
+            model: root.items
+
+            delegate: Rectangle {
+                required property int index
+                required property var modelData
+                readonly property bool selected: resultList.currentIndex === index
+
+                width: resultList.width - 16
+                height: 44
+                radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                color: selected ? theme.accentSoft : (rowMouse.containsMouse ? theme.surface2 : "transparent")
+                border.width: selected ? 1 : 0
+                border.color: theme.accentGlow
+
+                MouseArea {
+                    id: rowMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onEntered: resultList.currentIndex = index
+                    onClicked: root.runCurrent()
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: Tokens.spaceSm
+
+                    Icon {
+                        name: modelData.icon
+                        size: 15
+                        color: selected ? theme.accent : theme.secondaryText
+                    }
+
+                    Text {
+                        text: modelData.title
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBody
+                        font.weight: selected ? Font.DemiBold : Font.Normal
+                        color: theme.foreground
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        text: modelData.subtitle
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontCaption
+                        color: theme.mutedText
+                    }
+
+                    Rectangle {
+                        visible: modelData.shortcut.length > 0
+                        implicitWidth: scText.implicitWidth + 12
+                        implicitHeight: 22
+                        radius: 4
+                        color: theme.surface2
+                        border.width: 1
+                        border.color: theme.hairline
+
+                        Text {
+                            id: scText
+                            anchors.centerIn: parent
+                            text: modelData.shortcut
+                            font.family: Tokens.monoFamily
+                            font.pixelSize: 10
+                            color: theme.secondaryText
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
