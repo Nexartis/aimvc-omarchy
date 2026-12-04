@@ -79,7 +79,7 @@ AgentConsentRecord ConsentStore::write(AgentConsentRecord record) const {
 
 AgentConsentRecord ConsentStore::grant(const QString &defaultMode, bool scopeAcp, bool scopeMcp, bool scopeTelemetry,
                                        bool scopeSafeWrites, const QString &preferredHarness,
-                                       bool mcpRegistered) const {
+                                       bool mcpRegistered, const QString &preferredModel) const {
     AgentConsentRecord rec = read();
     rec.decision = QStringLiteral("granted");
     rec.defaultMode = defaultMode.isEmpty() ? QStringLiteral("codrive") : defaultMode;
@@ -89,6 +89,8 @@ AgentConsentRecord ConsentStore::grant(const QString &defaultMode, bool scopeAcp
     rec.scopeSafeLocalWrites = scopeSafeWrites;
     if (!preferredHarness.isEmpty())
         rec.preferredHarness = preferredHarness;
+    if (!preferredModel.isEmpty())
+        rec.preferredModel = preferredModel;
     rec.mcpRegistered = mcpRegistered;
     return write(rec);
 }

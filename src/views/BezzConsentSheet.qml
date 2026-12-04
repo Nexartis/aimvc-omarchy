@@ -2,24 +2,29 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// Scoped Omarchy OS Agent Permission Grant sheet (mirrors dj-squircle-studio's
-// AgentConsentCard): zero API keys, explicit scopes, instant Local-Only or Revoke.
+// Scoped Omarchy OS Agent Permission Grant & Agent/Model Selector sheet.
+// Follows ~/.config/omarchy/defaults/agent by default or lets the operator pin
+// any installed harness (Antigravity/Gemini, Claude, Codex, OpenCode, Pi, Local).
 ModalSheet {
     id: root
 
     title: bezz.consentGranted ? qsTr("Omarchy OS Agent Connected") : qsTr("Connect Bezz to Your Omarchy OS Agent?")
-    subtitle: qsTr("Reuses your authenticated OS agent over ACP + local MCP with zero API keys")
+    subtitle: qsTr("Follows your Omarchy default agent or any installed harness with zero API keys")
     iconName: "shield"
-    sheetWidth: 520
+    sheetWidth: 540
 
     property bool scopeAcp: true
     property bool scopeMcp: true
     property bool scopeTelemetry: true
     property bool scopeSafeWrites: true
     property string selectedMode: "codrive"
+    property string selectedHarness: "auto"
+    property string selectedModel: ""
 
     onOpened: {
         bezz.refreshHost()
+        selectedHarness = bezz.preferredHarness || "auto"
+        selectedModel = bezz.activeModelId || ""
         if (bezz.consentGranted) {
             selectedMode = bezz.consent.defaultMode || "codrive"
             scopeAcp = Boolean(bezz.consent.scopeOsAgentAcp)
@@ -41,7 +46,7 @@ ModalSheet {
 
         PillBadge {
             visible: (bezz.hostInfo.defaultAgent || "").length > 0
-            text: bezz.hostInfo.defaultAgent || ""
+            text: "OS: " + (bezz.hostInfo.defaultAgent || "")
             variant: "mono"
         }
 
@@ -60,10 +65,136 @@ ModalSheet {
         Item { Layout.fillWidth: true }
     }
 
+    // Agent harness picker (Follow OS Default or explicit installed harness)
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 6
+
+        Text {
+            text: qsTr("Agent harness")
+            font.family: Tokens.sansFamily
+            font.pixelSize: Tokens.fontBodySmall
+            font.weight: Font.Medium
+            color: theme.secondaryText
+        }
+
+        Flickable {
+            Layout.fillWidth: true
+            implicitHeight: 32
+            contentWidth: harnessRow.implicitWidth
+            contentHeight: 32
+            clip: true
+
+            Row {
+                id: harnessRow
+                spacing: 6
+
+                Repeater {
+                    model: bezz.availableHarnesses
+
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool active: root.selectedHarness === modelData.id
+
+                        height: 30
+                        width: hLbl.implicitWidth + 22
+                        radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                        color: active ? theme.accent : (hArea.containsMouse ? theme.surfaceRaised : theme.surface2)
+                        border.width: active ? 0 : 1
+                        border.color: theme.hairline
+
+                        Text {
+                            id: hLbl
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontCaption
+                            font.weight: active ? Font.DemiBold : Font.Medium
+                            color: active ? theme.accentForeground : theme.secondaryText
+                        }
+
+                        MouseArea {
+                            id: hArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.selectedHarness = modelData.id
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional live model picker (populated from ACP availableModels or omarchy-local-ai)
+    ColumnLayout {
+        visible: bezz.availableModels.length > 0
+        Layout.fillWidth: true
+        spacing: 6
+
+        Text {
+            text: qsTr("Preferred model")
+            font.family: Tokens.sansFamily
+            font.pixelSize: Tokens.fontBodySmall
+            font.weight: Font.Medium
+            color: theme.secondaryText
+        }
+
+        Flickable {
+            Layout.fillWidth: true
+            implicitHeight: 30
+            contentWidth: modelRow.implicitWidth
+            contentHeight: 30
+            clip: true
+
+            Row {
+                id: modelRow
+                spacing: 6
+
+                Repeater {
+                    model: bezz.availableModels
+
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool active: root.selectedModel === modelData.modelId
+
+                        height: 28
+                        width: mLbl.implicitWidth + 20
+                        radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                        color: active ? theme.accentSoft : (mArea.containsMouse ? theme.surfaceRaised : theme.surface2)
+                        border.width: 1
+                        border.color: active ? theme.accent : theme.hairline
+
+                        Text {
+                            id: mLbl
+                            anchors.centerIn: parent
+                            text: modelData.name || modelData.modelId
+                            font.family: Tokens.monoFamily
+                            font.pixelSize: 11
+                            font.weight: active ? Font.DemiBold : Font.Normal
+                            color: active ? theme.accent : theme.secondaryText
+                        }
+
+                        MouseArea {
+                            id: mArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.selectedModel = modelData.modelId
+                                bezz.setPreferredModel(modelData.modelId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ToggleRow {
         Layout.fillWidth: true
-        title: qsTr("In-app Co-Drive via OS Agent (ACP)")
-        description: qsTr("Connect to your Omarchy agent (`agy acp`) using your existing OS subscription")
+        title: qsTr("In-app Co-Drive via OS Agent")
+        description: qsTr("Run Bezz with your selected Omarchy agent (ACP or headless CLI)")
         checked: root.scopeAcp
         onToggled: function(v) { root.scopeAcp = v }
     }
@@ -186,7 +317,8 @@ ModalSheet {
             text: bezz.consentGranted ? qsTr("Update Grant") : qsTr("Connect Agent")
             onClicked: {
                 bezz.grantOsAgent(root.selectedMode, root.scopeAcp, root.scopeMcp,
-                                  root.scopeTelemetry, root.scopeSafeWrites)
+                                  root.scopeTelemetry, root.scopeSafeWrites,
+                                  root.selectedHarness, root.selectedModel)
                 root.close()
             }
         }

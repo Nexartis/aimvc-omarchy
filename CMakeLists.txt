@@ -45,6 +45,8 @@ add_library(omarchy_agent_os STATIC
   src/agent/consent_store.cpp
   src/agent/acp_client.h
   src/agent/acp_client.cpp
+  src/agent/cli_agent_client.h
+  src/agent/cli_agent_client.cpp
   src/agent/mcp_loopback.h
   src/agent/mcp_loopback.cpp
 )

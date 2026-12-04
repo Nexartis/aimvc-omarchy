@@ -72,7 +72,7 @@ Item {
                     implicitHeight: 8
                     radius: 4
                     color: bezz.wheelHeld ? theme.warningColor
-                         : (bezz.acpConnected ? theme.successColor : theme.accent)
+                         : (bezz.osAgentActive ? theme.successColor : theme.accent)
                 }
 
                 Icon {
@@ -90,10 +90,8 @@ Item {
                 }
 
                 PillBadge {
-                    text: bezz.acpConnected
-                              ? (bezz.hostInfo.defaultAgent || "ACP")
-                              : qsTr("Local")
-                    variant: bezz.acpConnected ? "accent" : "mono"
+                    text: bezz.effectiveHarnessBadge
+                    variant: bezz.osAgentActive ? "accent" : "mono"
                 }
 
                 PillBadge {

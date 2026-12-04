@@ -19,13 +19,17 @@ public:
     ~AcpClient() override;
 
     bool isConnected() const { return m_connected; }
+    QString activeHarness() const { return m_activeHarness; }
     QString agentName() const { return m_agentName; }
     QString agentVersion() const { return m_agentVersion; }
     QString tierName() const { return m_tierName; }
     QString modelId() const { return m_modelId; }
+    QVariantList availableModels() const { return m_availableModels; }
 
-    void connectAsync(const QString &workspaceDir, const QString &selfExePath, const QString &liveOrigin,
-                      const QString &bearerToken, bool mcpAlreadyRegistered, bool mockMode = false);
+    void connectAsync(const QString &harness, const QString &workspaceDir, const QString &selfExePath,
+                      const QString &liveOrigin, const QString &bearerToken, bool mcpAlreadyRegistered,
+                      const QString &preferredModel = {}, bool mockMode = false);
+    void setModel(const QString &modelId);
     void disconnectClient();
     void sendPrompt(const QString &systemContext, const QString &userMessage);
 
@@ -59,9 +63,11 @@ private:
     bool m_connected = false;
     bool m_mockMode = false;
     QString m_sessionId;
+    QString m_activeHarness;
     QString m_agentName;
     QString m_agentVersion;
     QString m_tierName;
     QString m_modelId;
+    QVariantList m_availableModels;
     QString m_accumulatedText;
 };

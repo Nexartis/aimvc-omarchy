@@ -62,30 +62,41 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
     return false;
 }
 
-void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExePath, const QString &liveOrigin,
-                             const QString &bearerToken, bool mcpAlreadyRegistered, bool mockMode) {
-    if (m_connected)
+void AcpClient::connectAsync(const QString &harness, const QString &workspaceDir, const QString &selfExePath,
+                             const QString &liveOrigin, const QString &bearerToken, bool mcpAlreadyRegistered,
+                             const QString &preferredModel, bool mockMode) {
+    const QString targetHarness = harness.trimmed().isEmpty() ? QStringLiteral("agy") : harness.trimmed().toLower();
+    if (m_connected && m_activeHarness == targetHarness) {
+        if (!preferredModel.isEmpty() && preferredModel != m_modelId)
+            setModel(preferredModel);
         return;
+    }
 
     m_mockMode = mockMode || qEnvironmentVariable(m_identity.envMockVar.toUtf8().constData()) == QStringLiteral("1");
     if (m_mockMode) {
         m_connected = true;
+        m_activeHarness = targetHarness;
         m_sessionId = QStringLiteral("mock-acp-session");
         m_agentName = QStringLiteral("Antigravity ACP (Mock)");
         m_agentVersion = QStringLiteral("1.5.22");
         m_tierName = QStringLiteral("Omarchy OS");
-        m_modelId = QStringLiteral("gemini-flash");
+        m_availableModels = {
+            QVariantMap{{QStringLiteral("modelId"), QStringLiteral("gemini-flash")}, {QStringLiteral("name"), QStringLiteral("Gemini Flash")}},
+            QVariantMap{{QStringLiteral("modelId"), QStringLiteral("gemini-pro")}, {QStringLiteral("name"), QStringLiteral("Gemini Pro")}},
+        };
+        m_modelId = preferredModel.isEmpty() ? QStringLiteral("gemini-flash") : preferredModel;
         emit connectedChanged();
         return;
     }
 
-    const QString agyBin = QStandardPaths::findExecutable(QStringLiteral("agy"));
-    if (agyBin.isEmpty()) {
-        emit promptFailed(QStringLiteral("agy CLI not found on PATH"));
+    const QString binPath = QStandardPaths::findExecutable(targetHarness);
+    if (binPath.isEmpty()) {
+        emit promptFailed(targetHarness + QStringLiteral(" CLI not found on PATH"));
         return;
     }
 
     disconnectClient();
+    m_activeHarness = targetHarness;
     QDir().mkpath(workspaceDir);
 
     m_proc = new QProcess(this);
@@ -110,10 +121,10 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
         }
     });
 
-    m_proc->start(agyBin, {QStringLiteral("acp")});
+    m_proc->start(binPath, {QStringLiteral("acp")});
     if (!m_proc->waitForStarted(3000)) {
         disconnectClient();
-        emit promptFailed(QStringLiteral("Failed to start agy acp"));
+        emit promptFailed(QStringLiteral("Failed to start %1 acp").arg(targetHarness));
         return;
     }
 
@@ -122,7 +133,7 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
     initParams.insert(QStringLiteral("clientCapabilities"), QJsonObject{});
 
     sendRpc(QStringLiteral("initialize"), initParams,
-            [this, workspaceDir, selfExePath, liveOrigin, bearerToken, mcpAlreadyRegistered](
+            [this, workspaceDir, selfExePath, liveOrigin, bearerToken, mcpAlreadyRegistered, preferredModel](
                 bool ok, const QJsonValue &res, const QString &err) {
                 if (!ok) {
                     disconnectClient();
@@ -131,7 +142,7 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
                 }
                 const QJsonObject obj = res.toObject();
                 const QJsonObject info = obj.value(QStringLiteral("agentInfo")).toObject();
-                m_agentName = info.value(QStringLiteral("name")).toString(QStringLiteral("Antigravity ACP"));
+                m_agentName = info.value(QStringLiteral("name")).toString(QStringLiteral("ACP Agent"));
                 m_agentVersion = info.value(QStringLiteral("version")).toString(QStringLiteral("1.0"));
 
                 QJsonArray mcpServers;
@@ -162,7 +173,7 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
                 sessParams.insert(QStringLiteral("mcpServers"), mcpServers);
 
                 sendRpc(QStringLiteral("session/new"), sessParams,
-                        [this](bool sOk, const QJsonValue &sRes, const QString &sErr) {
+                        [this, preferredModel](bool sOk, const QJsonValue &sRes, const QString &sErr) {
                             if (!sOk) {
                                 disconnectClient();
                                 emit promptFailed(QStringLiteral("ACP session/new failed: ") + sErr);
@@ -177,6 +188,19 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
                             }
                             const QJsonObject models = sObj.value(QStringLiteral("models")).toObject();
                             m_modelId = models.value(QStringLiteral("currentModelId")).toString();
+                            m_availableModels.clear();
+                            const QJsonArray avail = models.value(QStringLiteral("availableModels")).toArray();
+                            for (int i = 0; i < avail.size() && i < 16; ++i) {
+                                const QJsonObject m = avail.at(i).toObject();
+                                const QString mid = m.value(QStringLiteral("modelId")).toString();
+                                const QString mname = m.value(QStringLiteral("name")).toString(mid);
+                                if (!mid.isEmpty()) {
+                                    m_availableModels.append(QVariantMap{
+                                        {QStringLiteral("modelId"), mid},
+                                        {QStringLiteral("name"), mname},
+                                    });
+                                }
+                            }
                             const QJsonObject meta = sObj.value(QStringLiteral("_meta")).toObject();
                             m_tierName = meta.value(QStringLiteral("antigravity"))
                                              .toObject()
@@ -194,11 +218,51 @@ void AcpClient::connectAsync(const QString &workspaceDir, const QString &selfExe
                                     [](bool, const QJsonValue &, const QString &) {}, 3000);
 
                             m_connected = true;
+                            if (!preferredModel.isEmpty() && preferredModel != m_modelId)
+                                setModel(preferredModel);
                             emit connectedChanged();
                         },
                         25000);
             },
             15000);
+}
+
+void AcpClient::setModel(const QString &modelId) {
+    const QString target = modelId.trimmed();
+    if (target.isEmpty() || !m_connected)
+        return;
+    if (m_mockMode) {
+        m_modelId = target;
+        emit connectedChanged();
+        return;
+    }
+    if (m_sessionId.isEmpty())
+        return;
+
+    sendRpc(QStringLiteral("session/set_model"),
+            QJsonObject{{QStringLiteral("sessionId"), m_sessionId}, {QStringLiteral("modelId"), target}},
+            [this, target](bool ok, const QJsonValue &, const QString &) {
+                if (ok) {
+                    m_modelId = target;
+                    emit connectedChanged();
+                } else {
+                    // Best-effort fallback for ACP servers using config options.
+                    sendRpc(QStringLiteral("session/set_config_option"),
+                            QJsonObject{
+                                {QStringLiteral("sessionId"), m_sessionId},
+                                {QStringLiteral("configId"), QStringLiteral("model")},
+                                {QStringLiteral("value"), target},
+                            },
+                            [this, target](bool ok2, const QJsonValue &, const QString &) {
+                                if (ok2) {
+                                    m_modelId = target;
+                                    emit connectedChanged();
+                                }
+                            },
+                            4000);
+                }
+            },
+            5000);
 }
 
 void AcpClient::disconnectClient() {

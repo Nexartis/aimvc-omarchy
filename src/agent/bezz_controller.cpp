@@ -40,22 +40,27 @@ QStringList detectRequestedConnectors(const QString &prompt) {
         out << QStringLiteral("archive");
     if (low.contains(QStringLiteral("local")) || low.contains(QStringLiteral("my videos")))
         out << QStringLiteral("local");
-    return out; // empty => all enabled connectors
+    return out;
 }
 
 } // namespace
 
 BezzController::BezzController(Backend *backend, const QString &stateDir, const QString &dataDir, bool mockHost,
-                               bool startServer, QObject *parent)
+                               bool startServer, const QString &omarchyDefaultsDir, QObject *parent)
     : QObject(parent),
       m_backend(backend),
       m_dataDir(dataDir.isEmpty() ? defaultDataDir() : dataDir),
       m_mockHost(mockHost),
+      m_osAgentWatcher(omarchyDefaultsDir),
       m_consentStore(backend ? backend->configDir() : QDir::tempPath()),
-      m_mcp(AppIdentity{}, stateDir, m_dataDir) {
+      m_mcp(m_identity, stateDir, m_dataDir),
+      m_acp(m_identity),
+      m_cli(m_identity) {
     m_consent = m_consentStore.read();
     m_drivingMode = m_consent.defaultMode.isEmpty() ? QStringLiteral("codrive") : m_consent.defaultMode;
-    m_hostInfo = OmarchyHostProbe::probe(m_mockHost);
+    m_hostInfo = OmarchyHostProbe::probe(m_identity, m_mockHost);
+    if (!m_mockHost && !m_osAgentWatcher.defaultAgent().isEmpty())
+        m_hostInfo.defaultAgent = m_osAgentWatcher.defaultAgent();
 
     m_mcp.setTools(mcpToolSpecs());
     m_mcp.setAsyncToolHandler(
@@ -65,7 +70,21 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     if (startServer)
         m_mcp.start();
 
-    connect(&m_acp, &AcpClient::connectedChanged, this, &BezzController::statusChanged);
+    // Live OS default agent watcher (~/.config/omarchy/defaults/agent).
+    connect(&m_osAgentWatcher, &OmarchyAgentWatcher::changed, this, [this] {
+        if (!m_osAgentWatcher.defaultAgent().isEmpty())
+            m_hostInfo.defaultAgent = m_osAgentWatcher.defaultAgent();
+        m_hostInfo.defaultLocalModel = m_osAgentWatcher.defaultLocalModel();
+        emit hostChanged();
+        emit agentSelectionChanged();
+        if (preferredHarness() == QStringLiteral("auto") && m_consent.isGranted() && m_consent.scopeOsAgentAcp)
+            connectSelectedTransport();
+    });
+
+    connect(&m_acp, &AcpClient::connectedChanged, this, [this] {
+        emit statusChanged();
+        emit agentSelectionChanged();
+    });
     connect(&m_acp, &AcpClient::chunkReceived, this, [this](const QString &delta) {
         m_streamingText += delta;
         emit chatChanged();
@@ -91,6 +110,20 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
         emit chatChanged();
     });
 
+    connect(&m_cli, &HeadlessCliClient::completed, this, [this](const QString &fullText) {
+        m_busy = false;
+        m_activeToolLabel.clear();
+        if (!fullText.isEmpty())
+            appendChat(QStringLiteral("bezz"), fullText);
+        emit chatChanged();
+    });
+    connect(&m_cli, &HeadlessCliClient::failed, this, [this](const QString &error) {
+        m_busy = false;
+        m_activeToolLabel.clear();
+        appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
+        emit chatChanged();
+    });
+
     if (m_backend) {
         connect(m_backend, &Backend::operatorManualAction, this, [this] {
             if (m_agentActedRecently && !m_wheelHeld) {
@@ -104,11 +137,8 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     appendChat(QStringLiteral("bezz"),
                tr("Hi, I'm Bezz — your OmarchyTV curator. Ask me to find shows, mix YouTube + Internet Archive into a custom smart channel, or see what's live."));
 
-    // Auto-connect ACP if operator previously granted os_agent_acp scope.
-    if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost) {
-        m_acp.connectAsync(m_dataDir + QStringLiteral("/agent-workspace"), QCoreApplication::applicationFilePath(),
-                           m_mcp.origin(), m_mcp.bearerToken(), m_hostInfo.mcpRegistered, m_mockHost);
-    }
+    if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost)
+        connectSelectedTransport();
 }
 
 QString BezzController::deriveSmartChannelTitle(const QString &prompt) {
@@ -124,6 +154,95 @@ QString BezzController::deriveSmartChannelTitle(const QString &prompt) {
     if (title.size() > 38)
         title = title.left(38).trimmed();
     return title;
+}
+
+QString BezzController::preferredHarness() const {
+    const QString pref = m_consent.preferredHarness.trimmed().toLower();
+    return pref.isEmpty() ? QStringLiteral("auto") : pref;
+}
+
+QString BezzController::effectiveHarness() const {
+    if (!m_consent.isGranted() || !m_consent.scopeOsAgentAcp)
+        return QStringLiteral("curator");
+    const QString pref = preferredHarness();
+    if (pref == QStringLiteral("curator"))
+        return QStringLiteral("curator");
+    if (pref != QStringLiteral("auto"))
+        return pref;
+    if (!m_hostInfo.defaultAgent.isEmpty())
+        return m_hostInfo.defaultAgent;
+    if (!m_hostInfo.installedAgents.isEmpty())
+        return m_hostInfo.installedAgents.first();
+    return QStringLiteral("curator");
+}
+
+bool BezzController::osAgentActive() const {
+    const QString eff = effectiveHarness();
+    if (eff == QStringLiteral("curator"))
+        return false;
+    const QString transport = OmarchyHostProbe::harnessTransport(eff);
+    if (transport == QStringLiteral("acp"))
+        return m_acp.isConnected();
+    return transport == QStringLiteral("cli");
+}
+
+QString BezzController::effectiveHarnessBadge() const {
+    const QString eff = effectiveHarness();
+    if (eff == QStringLiteral("curator"))
+        return tr("Local");
+    const QString transport = OmarchyHostProbe::harnessTransport(eff);
+    if (transport == QStringLiteral("acp") && !m_acp.isConnected())
+        return eff + QStringLiteral(" …");
+    const QString model = activeModelId();
+    if (!model.isEmpty()) {
+        QString shortModel = model.section(QLatin1Char('/'), -1);
+        if (shortModel.size() > 16)
+            shortModel = shortModel.left(16);
+        return eff + QStringLiteral(" · ") + shortModel;
+    }
+    return eff;
+}
+
+QVariantList BezzController::availableHarnesses() const {
+    QVariantList out;
+    const QString osDef = m_hostInfo.defaultAgent.isEmpty() ? QStringLiteral("none") : m_hostInfo.defaultAgent;
+    out.append(QVariantMap{
+        {QStringLiteral("id"), QStringLiteral("auto")},
+        {QStringLiteral("label"), tr("OS Default (%1)").arg(osDef)},
+        {QStringLiteral("transport"), OmarchyHostProbe::harnessTransport(m_hostInfo.defaultAgent)},
+    });
+    for (const HarnessDescriptor &h : m_hostInfo.harnesses) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), h.id},
+            {QStringLiteral("label"), h.label},
+            {QStringLiteral("transport"), h.transport},
+        });
+    }
+    out.append(QVariantMap{
+        {QStringLiteral("id"), QStringLiteral("curator")},
+        {QStringLiteral("label"), tr("Local Curator (No LLM)")},
+        {QStringLiteral("transport"), QStringLiteral("curator")},
+    });
+    return out;
+}
+
+QVariantList BezzController::availableModels() const {
+    if (m_acp.isConnected() && !m_acp.availableModels().isEmpty())
+        return m_acp.availableModels();
+    QVariantList local;
+    for (const QString &m : m_hostInfo.localModels) {
+        local.append(QVariantMap{
+            {QStringLiteral("modelId"), m},
+            {QStringLiteral("name"), m},
+        });
+    }
+    return local;
+}
+
+QString BezzController::activeModelId() const {
+    if (m_acp.isConnected() && !m_acp.modelId().isEmpty())
+        return m_acp.modelId();
+    return m_consent.preferredModel;
 }
 
 bool BezzController::youtubeEnabled() const {
@@ -173,51 +292,96 @@ void BezzController::setDrivingMode(const QString &mode) {
 }
 
 void BezzController::refreshHost() {
-    m_hostInfo = OmarchyHostProbe::probe(m_mockHost);
+    m_hostInfo = OmarchyHostProbe::probe(m_identity, m_mockHost);
+    if (!m_mockHost && !m_osAgentWatcher.defaultAgent().isEmpty())
+        m_hostInfo.defaultAgent = m_osAgentWatcher.defaultAgent();
     emit hostChanged();
+    emit agentSelectionChanged();
+}
+
+void BezzController::setPreferredHarness(const QString &harnessId) {
+    const QString cleaned = harnessId.trimmed().toLower();
+    const QString target = cleaned.isEmpty() ? QStringLiteral("auto") : cleaned;
+    m_consent.preferredHarness = target;
+    m_consent = m_consentStore.write(m_consent);
+    if (m_consent.isGranted() && m_consent.scopeOsAgentAcp)
+        connectSelectedTransport();
+    emit consentChanged();
+    emit agentSelectionChanged();
+    emit statusChanged();
+}
+
+void BezzController::setPreferredModel(const QString &modelId) {
+    const QString cleaned = modelId.trimmed();
+    m_consent.preferredModel = cleaned;
+    m_consent = m_consentStore.write(m_consent);
+    if (m_acp.isConnected() && !cleaned.isEmpty())
+        m_acp.setModel(cleaned);
+    emit consentChanged();
+    emit statusChanged();
+    emit agentSelectionChanged();
+}
+
+void BezzController::connectSelectedTransport() {
+    const QString eff = effectiveHarness();
+    const QString transport = OmarchyHostProbe::harnessTransport(eff);
+    if (transport == QStringLiteral("acp")) {
+        m_acp.connectAsync(eff, m_dataDir + QStringLiteral("/agent-workspace"), QCoreApplication::applicationFilePath(),
+                           m_mcp.origin(), m_mcp.bearerToken(), m_hostInfo.mcpRegistered,
+                           m_consent.preferredModel, m_mockHost);
+    } else {
+        m_acp.disconnectClient();
+    }
 }
 
 void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, bool scopeMcp,
-                                  bool scopeTelemetry, bool scopeSafeWrites) {
+                                  bool scopeTelemetry, bool scopeSafeWrites,
+                                  const QString &harnessChoice, const QString &modelChoice) {
     bool mcpReg = m_hostInfo.mcpRegistered;
     if (scopeMcp && m_hostInfo.mcpCliAvailable) {
-        const auto reg = OmarchyHostProbe::registerMcpServer(QCoreApplication::applicationFilePath(), m_mockHost);
+        const auto reg = OmarchyHostProbe::registerMcpServer(QCoreApplication::applicationFilePath(), m_identity, m_mockHost);
         mcpReg = reg.first;
     }
 
+    const QString chosenHarness = harnessChoice.trimmed().isEmpty() ? preferredHarness() : harnessChoice.trimmed().toLower();
     m_consent = m_consentStore.grant(defaultMode, scopeAcp, scopeMcp, scopeTelemetry, scopeSafeWrites,
-                                     m_hostInfo.defaultAgent, mcpReg);
+                                     chosenHarness, mcpReg, modelChoice.trimmed());
     m_drivingMode = m_consent.defaultMode;
     m_hostInfo.mcpRegistered = mcpReg;
 
-    if (scopeAcp) {
-        m_acp.connectAsync(m_dataDir + QStringLiteral("/agent-workspace"), QCoreApplication::applicationFilePath(),
-                           m_mcp.origin(), m_mcp.bearerToken(), mcpReg, m_mockHost);
-    }
+    if (scopeAcp)
+        connectSelectedTransport();
+    else
+        m_acp.disconnectClient();
 
     emit consentChanged();
     emit hostChanged();
     emit modeChanged();
     emit statusChanged();
+    emit agentSelectionChanged();
     if (m_backend)
-        m_backend->showToast(tr("Bezz connected to Omarchy OS Agent"), QStringLiteral("success"));
+        m_backend->showToast(tr("Bezz connected to %1").arg(OmarchyHostProbe::harnessDisplayName(effectiveHarness())),
+                             QStringLiteral("success"));
 }
 
 void BezzController::setLocalOnly() {
     m_acp.disconnectClient();
+    m_cli.cancel();
     m_consent = m_consentStore.setLocalOnly();
     m_drivingMode = QStringLiteral("codrive");
     emit consentChanged();
     emit modeChanged();
     emit statusChanged();
+    emit agentSelectionChanged();
     if (m_backend)
         m_backend->showToast(tr("Bezz set to local curator mode"));
 }
 
 void BezzController::revokeOsAgent() {
     m_acp.disconnectClient();
+    m_cli.cancel();
     if (m_hostInfo.mcpRegistered)
-        OmarchyHostProbe::unregisterMcpServer(m_mockHost);
+        OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
     m_hostInfo.mcpRegistered = false;
     m_consent = m_consentStore.revoke();
     m_drivingMode = QStringLiteral("observe");
@@ -225,6 +389,7 @@ void BezzController::revokeOsAgent() {
     emit hostChanged();
     emit modeChanged();
     emit statusChanged();
+    emit agentSelectionChanged();
     if (m_backend)
         m_backend->showToast(tr("OS agent permissions revoked"));
 }
@@ -261,21 +426,32 @@ void BezzController::sendMessage(const QString &text) {
     emit modeChanged();
     appendChat(QStringLiteral("operator"), prompt);
 
-    // If OS Agent ACP is granted & connected, co-drive via ACP; otherwise run
-    // the built-in deterministic local curator immediately with zero friction!
-    if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && m_acp.isConnected()) {
-        dispatchAcpTurn(prompt);
-    } else {
+    if (osAgentActive())
+        dispatchOsAgentTurn(prompt);
+    else
         runLocalCurator(prompt);
-    }
 }
 
-void BezzController::dispatchAcpTurn(const QString &prompt) {
+void BezzController::dispatchOsAgentTurn(const QString &prompt) {
+    const QString eff = effectiveHarness();
+    const QString transport = OmarchyHostProbe::harnessTransport(eff);
+
     m_busy = true;
     m_streamingText.clear();
-    m_activeToolLabel = tr("Thinking with Omarchy OS Agent...");
+    m_activeToolLabel = tr("Thinking with %1...").arg(OmarchyHostProbe::harnessDisplayName(eff));
     emit chatChanged();
-    m_acp.sendPrompt(buildSystemContext(), prompt);
+
+    if (transport == QStringLiteral("acp") && m_acp.isConnected()) {
+        m_acp.sendPrompt(buildSystemContext(), prompt);
+    } else if (transport == QStringLiteral("cli")) {
+        m_cli.runPrompt(eff, activeModelId(), m_dataDir + QStringLiteral("/agent-workspace"),
+                        QCoreApplication::applicationFilePath(), m_mcp.origin(), m_mcp.bearerToken(),
+                        buildSystemContext(), prompt);
+    } else {
+        m_busy = false;
+        m_activeToolLabel.clear();
+        runLocalCurator(prompt);
+    }
 }
 
 QString BezzController::buildSystemContext() const {
@@ -296,7 +472,6 @@ void BezzController::runLocalCurator(const QString &prompt) {
 
     const QString low = prompt.toLower();
 
-    // Quick local intent 1: "what's live" / "music video"
     if (low.contains(QStringLiteral("what's live")) || low.contains(QStringLiteral("whats live"))
         || low.contains(QStringLiteral("live right now")) || low.contains(QStringLiteral("music video channel"))) {
         QVariantList liveItems;
@@ -323,7 +498,6 @@ void BezzController::runLocalCurator(const QString &prompt) {
         return;
     }
 
-    // Quick local intent 2: Search connectors & build a playable Smart Channel card!
     QString query = extractSearchQuery(prompt);
     if (low.contains(QStringLiteral("surprise me")))
         query = QStringLiteral("synthwave visual concert documentary 4k");
@@ -352,7 +526,6 @@ void BezzController::runLocalCurator(const QString &prompt) {
                 return;
             }
 
-            // Filter out recently watched items if we have plenty of fresh results.
             const QStringList recent = m_backend->watchHistory().mid(0, 20);
             QList<MediaItem> curated;
             for (const MediaItem &item : items) {
@@ -453,7 +626,6 @@ void BezzController::saveSmartChannelFromCard(int chatSeq, const QString &title,
     sc.connectors = conns.values();
     const QString id = m_backend->saveSmartChannel(sc);
 
-    // Update the originating chat card's savedChannelId so the UI flips to "Tune In".
     for (int i = 0; i < m_chatEntries.size(); ++i) {
         QVariantMap entry = m_chatEntries.at(i).toMap();
         if (entry.value(QStringLiteral("seq")).toInt() == chatSeq) {
@@ -576,6 +748,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("ok"), true},
             {QStringLiteral("drivingMode"), m_drivingMode},
             {QStringLiteral("wheelHeld"), m_wheelHeld},
+            {QStringLiteral("effectiveHarness"), effectiveHarness()},
+            {QStringLiteral("activeModelId"), activeModelId()},
             {QStringLiteral("currentChannelId"), m_backend->currentChannelId()},
             {QStringLiteral("currentTitle"), m_backend->currentTitle()},
             {QStringLiteral("playing"), m_backend->playing()},

@@ -8,6 +8,7 @@
 #include <QVariantMap>
 
 #include "agent/acp_client.h"
+#include "agent/cli_agent_client.h"
 #include "agent/consent_store.h"
 #include "agent/mcp_loopback.h"
 #include "agent/omarchy_host_probe.h"
@@ -16,17 +17,24 @@
 class Backend;
 
 // Bezz — Native OmarchyTV AI Curator & Co-Drive Agent Controller.
-// Unifies Omarchy Agent OS (ACP + Loopback MCP + Scoped Consent + Co-Drive)
-// with open/configurable content connectors (YouTube, Internet Archive, IPTV,
-// Local Media) and a Smart Playlist / Virtual Linear Channel builder.
+// Supports "Follow Omarchy OS Default" (watching ~/.config/omarchy/defaults/agent
+// live), explicit per-app harness override (agy, opencode, claude, codex, pi,
+// local, or deterministic Local Curator), and live model selection.
 class BezzController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap hostInfo READ hostInfo NOTIFY hostChanged)
     Q_PROPERTY(QVariantMap consent READ consent NOTIFY consentChanged)
     Q_PROPERTY(bool consentGranted READ consentGranted NOTIFY consentChanged)
     Q_PROPERTY(bool acpConnected READ acpConnected NOTIFY statusChanged)
+    Q_PROPERTY(bool osAgentActive READ osAgentActive NOTIFY statusChanged)
     Q_PROPERTY(bool mcpRunning READ mcpRunning NOTIFY statusChanged)
     Q_PROPERTY(QString mcpOrigin READ mcpOrigin NOTIFY statusChanged)
+    Q_PROPERTY(QString preferredHarness READ preferredHarness NOTIFY agentSelectionChanged)
+    Q_PROPERTY(QString effectiveHarness READ effectiveHarness NOTIFY agentSelectionChanged)
+    Q_PROPERTY(QString effectiveHarnessBadge READ effectiveHarnessBadge NOTIFY agentSelectionChanged)
+    Q_PROPERTY(QVariantList availableHarnesses READ availableHarnesses NOTIFY hostChanged)
+    Q_PROPERTY(QVariantList availableModels READ availableModels NOTIFY statusChanged)
+    Q_PROPERTY(QString activeModelId READ activeModelId NOTIFY statusChanged)
     Q_PROPERTY(QString drivingMode READ drivingMode WRITE setDrivingMode NOTIFY modeChanged)
     Q_PROPERTY(bool wheelHeld READ wheelHeld NOTIFY modeChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY chatChanged)
@@ -39,14 +47,22 @@ class BezzController : public QObject {
 
 public:
     explicit BezzController(Backend *backend, const QString &stateDir = {}, const QString &dataDir = {},
-                            bool mockHost = false, bool startServer = true, QObject *parent = nullptr);
+                            bool mockHost = false, bool startServer = true, const QString &omarchyDefaultsDir = {},
+                            QObject *parent = nullptr);
 
     QVariantMap hostInfo() const { return m_hostInfo.toVariantMap(); }
     QVariantMap consent() const { return m_consent.toVariantMap(); }
     bool consentGranted() const { return m_consent.isGranted(); }
     bool acpConnected() const { return m_acp.isConnected(); }
+    bool osAgentActive() const;
     bool mcpRunning() const { return m_mcp.isListening(); }
     QString mcpOrigin() const { return m_mcp.origin(); }
+    QString preferredHarness() const;
+    QString effectiveHarness() const;
+    QString effectiveHarnessBadge() const;
+    QVariantList availableHarnesses() const;
+    QVariantList availableModels() const;
+    QString activeModelId() const;
     QString drivingMode() const { return m_drivingMode; }
     bool wheelHeld() const { return m_wheelHeld; }
     bool busy() const { return m_busy; }
@@ -64,8 +80,11 @@ public:
     void setDrivingMode(const QString &mode);
 
     Q_INVOKABLE void refreshHost();
+    Q_INVOKABLE void setPreferredHarness(const QString &harnessId);
+    Q_INVOKABLE void setPreferredModel(const QString &modelId);
     Q_INVOKABLE void grantOsAgent(const QString &defaultMode, bool scopeAcp, bool scopeMcp,
-                                  bool scopeTelemetry, bool scopeSafeWrites);
+                                  bool scopeTelemetry, bool scopeSafeWrites,
+                                  const QString &harnessChoice = {}, const QString &modelChoice = {});
     Q_INVOKABLE void setLocalOnly();
     Q_INVOKABLE void revokeOsAgent();
     Q_INVOKABLE void takeWheel();
@@ -79,39 +98,41 @@ public:
     Q_INVOKABLE void tuneChannelId(const QString &channelId);
     Q_INVOKABLE void removeSmartChannel(const QString &channelId);
 
-    // Direct MCP tool dispatchers (async for live server without nested event loops,
-    // plus sync convenience wrapper for non-search unit tests).
     void invokeMcpToolAsync(const QString &toolName, const QJsonObject &args,
                             McpLoopbackServer::ToolResponder respond);
     QJsonObject invokeMcpTool(const QString &toolName, const QJsonObject &args);
     static QJsonArray mcpToolSpecs();
 
-    // Pure intent helper exposed for tests.
     static QString deriveSmartChannelTitle(const QString &prompt);
 
 signals:
     void hostChanged();
     void consentChanged();
     void statusChanged();
+    void agentSelectionChanged();
     void modeChanged();
     void chatChanged();
     void connectorsChanged();
 
 private:
+    void connectSelectedTransport();
     void appendChat(const QString &sender, const QString &text, const QVariantMap &card = {});
     void runLocalCurator(const QString &prompt);
-    void dispatchAcpTurn(const QString &prompt);
+    void dispatchOsAgentTurn(const QString &prompt);
     QString buildSystemContext() const;
     bool allowSafeWrite() const;
 
+    AppIdentity m_identity;
     Backend *m_backend = nullptr;
     QString m_dataDir;
     bool m_mockHost = false;
     OmarchyHostInfo m_hostInfo;
+    OmarchyAgentWatcher m_osAgentWatcher;
     ConsentStore m_consentStore;
     AgentConsentRecord m_consent;
     McpLoopbackServer m_mcp;
     AcpClient m_acp;
+    HeadlessCliClient m_cli;
 
     QString m_drivingMode = QStringLiteral("codrive");
     bool m_wheelHeld = false;

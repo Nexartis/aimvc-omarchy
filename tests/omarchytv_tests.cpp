@@ -21,6 +21,7 @@
 
 #include "agent/acp_client.h"
 #include "agent/bezz_controller.h"
+#include "agent/cli_agent_client.h"
 #include "agent/consent_store.h"
 #include "agent/mcp_loopback.h"
 #include "agent/omarchy_host_probe.h"
@@ -355,18 +356,62 @@ private slots:
         QCOMPARE(store.revoke().decision, QString("revoked"));
 
         // Host probe mock mode & smart channel title derivation.
-        const auto host = OmarchyHostProbe::probe(true);
+        const auto host = OmarchyHostProbe::probe(AppIdentity{}, true);
         QVERIFY(host.isOmarchy);
         QCOMPARE(host.defaultAgent, QString("agy"));
         QCOMPARE(BezzController::deriveSmartChannelTitle("Build me a synthwave visual channel"),
                  QString("Synthwave Visual"));
 
+        // Live OS default agent watcher (~/.config/omarchy/defaults/agent).
+        QTemporaryDir defaultsDir;
+        QVERIFY(write(defaultsDir.filePath("agent"), "agy\n"));
+        OmarchyAgentWatcher watcher(defaultsDir.path());
+        QCOMPARE(watcher.defaultAgent(), QString("agy"));
+        QVERIFY(write(defaultsDir.filePath("agent"), "claude\n"));
+        QTRY_COMPARE(watcher.defaultAgent(), QString("claude"));
+
+        // Headless CLI transport command-builder for non-ACP harnesses (with `--` safety).
+        const auto claudeSpec = HeadlessCliClient::buildCommandSpec("claude", "sonnet", "/tmp/m.json", "sys", "--weird");
+        QVERIFY(claudeSpec.valid);
+        QCOMPARE(claudeSpec.program, QString("claude"));
+        QVERIFY(claudeSpec.args.contains("--mcp-config"));
+        QCOMPARE(claudeSpec.args.at(claudeSpec.args.size() - 2), QString("--"));
+        QCOMPARE(claudeSpec.args.last(), QString("--weird"));
+
+        const auto piSpec = HeadlessCliClient::buildCommandSpec("pi", "", "", "sys", "hello");
+        QVERIFY(piSpec.valid);
+        QCOMPARE(piSpec.program, QString("pi"));
+        QVERIFY(piSpec.args.contains("-p"));
+
+        const auto codexSpec = HeadlessCliClient::buildCommandSpec("codex", "o4", "", "sys", "hello");
+        QVERIFY(codexSpec.valid);
+        QCOMPARE(codexSpec.program, QString("codex"));
+        QVERIFY(codexSpec.args.contains("exec"));
+
         // Real async loopback MCP HTTP JSON-RPC server + Bearer auth + CSRF Origin check + Bezz gates.
         QTemporaryDir cfgDir, stateDir, dataDir;
         Backend backend(cfgDir.path());
-        BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, true);
+        BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, true, defaultsDir.path());
         QVERIFY(bezz.mcpRunning());
         QVERIFY(!bezz.mcpOrigin().isEmpty());
+
+        // Multi-harness & model selection persistence.
+        QCOMPARE(bezz.preferredHarness(), QString("auto"));
+        QVERIFY(bezz.availableHarnesses().size() >= 3);
+        bezz.grantOsAgent("codrive", true, false, true, true, "agy", "gemini-pro");
+        QVERIFY(bezz.acpConnected());
+        QCOMPARE(bezz.effectiveHarness(), QString("agy"));
+        QCOMPARE(bezz.activeModelId(), QString("gemini-pro"));
+        QVERIFY(bezz.availableModels().size() >= 2);
+        bezz.setPreferredModel("gemini-flash");
+        QCOMPARE(bezz.activeModelId(), QString("gemini-flash"));
+        bezz.setPreferredHarness("pi");
+        QCOMPARE(bezz.effectiveHarness(), QString("pi"));
+        QVERIFY(bezz.osAgentActive());
+        bezz.setPreferredHarness("curator");
+        QCOMPARE(bezz.effectiveHarness(), QString("curator"));
+        QVERIFY(!bezz.osAgentActive());
+        bezz.setPreferredHarness("auto");
 
         // Connector toggle persistence across restarts.
         QVERIFY(bezz.youtubeEnabled());
