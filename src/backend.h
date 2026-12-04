@@ -15,6 +15,7 @@
 #include "connectors/content_connector.h"
 #include "platform/device_identity.h"
 #include "playlist_items_model.h"
+#include "preroll_catalog.h"
 
 struct SessionResult {
     bool ok = false;
@@ -49,6 +50,12 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
     Q_PROPERTY(bool homeMode READ homeMode WRITE setHomeMode NOTIFY homeModeChanged)
+    Q_PROPERTY(QUrl currentPrerollUrl READ currentPrerollUrl NOTIFY prerollChanged)
+    Q_PROPERTY(QString currentPrerollTitle READ currentPrerollTitle NOTIFY prerollChanged)
+    Q_PROPERTY(QString currentPrerollCaption READ currentPrerollCaption NOTIFY prerollChanged)
+    Q_PROPERTY(int prerollCount READ prerollCount NOTIFY prerollChanged)
+    Q_PROPERTY(QVariantList prerollClips READ prerollClips NOTIFY prerollChanged)
+    Q_PROPERTY(QString prerollDirectory READ prerollDirectory CONSTANT)
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 mediaPositionMs READ mediaPositionMs NOTIFY timelineChanged)
     Q_PROPERTY(qint64 mediaDurationMs READ mediaDurationMs NOTIFY timelineChanged)
@@ -151,6 +158,12 @@ public:
     bool playbackRequested() const { return m_playbackRequested; }
     bool homeMode() const { return m_homeMode; }
     void setHomeMode(bool on);
+    QUrl currentPrerollUrl() const { return m_preroll.current().fileUrl; }
+    QString currentPrerollTitle() const { return m_preroll.current().title; }
+    QString currentPrerollCaption() const { return m_preroll.current().caption; }
+    int prerollCount() const { return m_preroll.count(); }
+    QVariantList prerollClips() const { return m_preroll.toVariantList(); }
+    QString prerollDirectory() const { return m_preroll.userDirectory(); }
     bool playing() const { return m_playing; }
     qint64 mediaPositionMs() const { return m_mediaPositionMs; }
     qint64 mediaDurationMs() const { return m_mediaDurationMs; }
@@ -275,6 +288,8 @@ public:
     Q_INVOKABLE void stopPlayback();
     Q_INVOKABLE void returnHome();
     Q_INVOKABLE void resumePlayer();
+    Q_INVOKABLE void nextPreroll(const QString &mood = {});
+    Q_INVOKABLE void reloadPrerollCatalog();
     Q_INVOKABLE void reportPlaybackError(const QString &detail);
     Q_INVOKABLE void updateMediaTelemetry(const QString &resolution, const QString &videoCodec,
                                           const QString &audioCodec, double bufferProgress);
@@ -309,6 +324,7 @@ signals:
     void smartTrackChanged();
     void streamChanged();
     void homeModeChanged();
+    void prerollChanged();
     void playbackStateChanged();
     void timelineChanged();
     void positionSynced(qint64 positionMs, bool wasSeeked);
@@ -400,6 +416,7 @@ private:
     QUrl m_activeStreamUrl;
     bool m_playbackRequested = false;
     bool m_homeMode = true;
+    PrerollCatalog m_preroll;
     bool m_playing = false;
     qint64 m_mediaPositionMs = 0;
     qint64 m_mediaDurationMs = 0;

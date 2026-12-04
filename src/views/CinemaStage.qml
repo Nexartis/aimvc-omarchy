@@ -20,8 +20,13 @@ Item {
     property bool fullscreenMode: false
     property bool isPlaying: false
     property bool isBuffering: false
+    property bool mainVideoReady: false
     property int subtitleCount: 0
     property int activeSubtitleIndex: -1
+
+    readonly property bool showPrerollLoop: backend.playbackRequested
+                                            && backend.currentPrerollUrl.toString().length > 0
+                                            && (!root.mainVideoReady || backend.loading || root.isBuffering || backend.errorText.length > 0)
 
     signal watchFirstRequested()
     signal toggleCompactShellRequested()
@@ -263,6 +268,7 @@ Item {
                     }
 
                     onSourceChanged: {
+                        root.mainVideoReady = false
                         root.subtitleCount = 0
                         root.activeSubtitleIndex = -1
                         backend.updateMediaTimeline(0, 0, false, false)
@@ -273,8 +279,11 @@ Item {
                         const playingNow = (playbackState === MediaPlayer.PlayingState)
                         root.isPlaying = playingNow
                         backend.playing = playingNow
-                        if (playingNow)
+                        if (playingNow) {
                             stallWatchdog.stop()
+                            if (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia)
+                                root.mainVideoReady = true
+                        }
                     }
                     onPositionChanged: function(pos) {
                         backend.updateMediaTimeline(pos, duration, seekable, false)
@@ -298,6 +307,12 @@ Item {
                                               || mediaStatus === MediaPlayer.StalledMedia
                                               || mediaStatus === MediaPlayer.LoadingMedia)
                         root.isBuffering = bufferingNow && !backend.loading && backend.errorText.length === 0
+                        if (playbackState === MediaPlayer.PlayingState
+                            && (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia)) {
+                            root.mainVideoReady = true
+                        } else if (mediaStatus === MediaPlayer.LoadingMedia || mediaStatus === MediaPlayer.NoMedia) {
+                            root.mainVideoReady = false
+                        }
                         if (stalled && playbackState === MediaPlayer.PlayingState)
                             stallWatchdog.restart()
                         else
@@ -319,6 +334,7 @@ Item {
                     }
                     Component.onDestruction: {
                         stallWatchdog.stop()
+                        root.mainVideoReady = false
                         root.isPlaying = false
                         root.isBuffering = false
                         root.subtitleCount = 0
@@ -432,10 +448,81 @@ Item {
             }
         }
 
+        // Instant Local Pre-Roll & Bezz Broadcast Bumper Video Layer!
+        // Plays a local H.264 Bezz loop (checking watch, walking lunar beat, cueing booth decks)
+        // instantaneously whenever connecting, resolving, switching, buffering, or retrying —
+        // zero boring spinning loaders, and pauses automatically once live frames crossfade in!
+        Loader {
+            id: prerollLoader
+            anchors.fill: parent
+            z: 2
+            active: backend.playbackRequested && backend.currentPrerollUrl.toString().length > 0
+            opacity: root.showPrerollLoop ? 1.0 : 0.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+
+            sourceComponent: Item {
+                anchors.fill: parent
+
+                MediaPlayer {
+                    id: prerollPlayer
+                    source: backend.currentPrerollUrl
+                    loops: MediaPlayer.Infinite
+                    videoOutput: prerollVideoOutput
+
+                    function syncPlay() {
+                        if (root.showPrerollLoop && source.toString().length > 0)
+                            play()
+                        else
+                            pause()
+                    }
+
+                    onSourceChanged: syncPlay()
+                    Component.onCompleted: syncPlay()
+                }
+
+                Connections {
+                    target: root
+                    function onShowPrerollLoopChanged() {
+                        prerollPlayer.syncPlay()
+                    }
+                }
+
+                Item {
+                    id: prerollMask
+                    anchors.fill: parent
+                    visible: false
+                    layer.enabled: root.videoInHome
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 12
+                        color: "#ffffff"
+                    }
+                }
+
+                Item {
+                    anchors.fill: parent
+                    layer.enabled: root.videoInHome
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: prerollMask
+                    }
+
+                    VideoOutput {
+                        id: prerollVideoOutput
+                        anchors.fill: parent
+                        fillMode: VideoOutput.PreserveAspectCrop
+                    }
+                }
+            }
+        }
+
         // Sleek floating player bezel & inline controls (Home Lunar TV + Compact Detached Player!).
         Rectangle {
             id: playerBezel
             anchors.fill: parent
+            z: 4
             radius: root.videoInHome ? 12 : 0
             color: "transparent"
             border.width: root.videoInHome ? (tvHover.hovered ? 2 : 1.5) : 0
@@ -1075,50 +1162,84 @@ Item {
         }
     }
 
-    // Loading / mid-stream buffering glass pill overlay
+    // Subtle Broadcast Bumper Chyron (replaces boring spinning loaders while Bezz loops!).
     GlassPanel {
-        anchors.centerIn: root.videoInHome ? videoFrame : parent
+        id: bumperChyron
+        objectName: "prerollBumperChyron"
+        anchors.left: (root.videoInHome ? videoFrame : parent).left
+        anchors.bottom: (root.videoInHome ? videoFrame : parent).bottom
+        anchors.leftMargin: 12
+        anchors.bottomMargin: root.videoInHome ? 52 : 22
         z: 10
-        visible: (backend.loading || root.isBuffering) && backend.errorText.length === 0
-        implicitWidth: Math.min(loadingRow.implicitWidth + 44, (root.videoInHome ? videoFrame.width : parent.width) - 24)
-        implicitHeight: Tokens.px(root.videoInHome ? 44 : 54)
+        visible: (root.showPrerollLoop || backend.loading || root.isBuffering) && backend.errorText.length === 0
+        implicitWidth: Math.min(loadingRow.implicitWidth + 28, (root.videoInHome ? videoFrame.width : parent.width) - 24)
+        implicitHeight: Tokens.px(36)
         fillColor: theme.glassFillStrong
-        borderColor: theme.glassBorder
-        cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
+        borderColor: theme.accentGlow
+        cornerRadius: 18
 
         RowLayout {
             id: loadingRow
             anchors.centerIn: parent
-            spacing: Tokens.spaceMd
+            spacing: 8
 
-            Icon {
-                name: "refresh"
-                size: 18
-                color: theme.accent
+            // Mini animated 3-bar VJ equalizer (replaces static spinner!)
+            Row {
+                spacing: 2
+                Layout.alignment: Qt.AlignVCenter
 
-                RotationAnimator on rotation {
-                    from: 0
-                    to: 360
-                    duration: 1100
-                    loops: Animation.Infinite
-                    running: backend.loading || root.isBuffering
+                Repeater {
+                    model: [
+                        { minH: 4, maxH: 13, dur: 360 },
+                        { minH: 6, maxH: 15, dur: 290 },
+                        { minH: 4, maxH: 11, dur: 410 }
+                    ]
+
+                    Rectangle {
+                        required property var modelData
+                        width: 2.5
+                        height: modelData.minH
+                        radius: 1.25
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: theme.accent
+
+                        SequentialAnimation on height {
+                            running: bumperChyron.visible
+                            loops: Animation.Infinite
+                            NumberAnimation { from: modelData.minH; to: modelData.maxH; duration: modelData.dur; easing.type: Easing.InOutSine }
+                            NumberAnimation { from: modelData.maxH; to: modelData.minH; duration: modelData.dur; easing.type: Easing.InOutSine }
+                        }
+                    }
                 }
             }
 
             Text {
-                Layout.maximumWidth: Math.max(100, (root.videoInHome ? videoFrame.width : root.width) - 96)
+                Layout.maximumWidth: Math.max(120, (root.videoInHome ? videoFrame.width : root.width) - 92)
                 text: {
-                    if (backend.loading)
-                        return backend.statusText.length > 0 ? backend.statusText : qsTr("Connecting to channel...")
-                    const pct = Math.round(backend.bufferProgress * 100)
-                    return pct > 0 && pct < 100 ? qsTr("Buffering %1%...").arg(pct) : qsTr("Buffering stream...")
+                    const caption = backend.currentPrerollCaption
+                    if (backend.loading) {
+                        const st = backend.statusText.length > 0 ? backend.statusText : qsTr("Connecting to channel...")
+                        return caption.length > 0 ? (caption + " · " + st) : st
+                    }
+                    if (root.isBuffering) {
+                        const pct = Math.round(backend.bufferProgress * 100)
+                        const buf = pct > 0 && pct < 100 ? qsTr("Buffering %1%...").arg(pct) : qsTr("Buffering stream...")
+                        return caption.length > 0 ? (caption + " · " + buf) : buf
+                    }
+                    return caption.length > 0 ? caption : qsTr("Tuning broadcast...")
                 }
                 font.family: Tokens.sansFamily
-                font.pixelSize: root.videoInHome ? Tokens.fontBody : Tokens.fontSubtitle
+                font.pixelSize: Tokens.fontCaption
                 font.weight: Font.Medium
                 color: theme.foreground
                 elide: Text.ElideRight
             }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: backend.nextPreroll("")
         }
     }
 

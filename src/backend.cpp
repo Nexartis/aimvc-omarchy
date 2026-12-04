@@ -1251,6 +1251,7 @@ void Backend::playAdHocMediaItem(const MediaItem &item) {
     m_adHocTitle = item.title;
     m_adHocSubtitle = item.creator;
     m_playbackRequested = true;
+    nextPreroll(QStringLiteral("connecting"));
     // Unified single-Home-page experience: channels start right inside the Home page player
     // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
@@ -1349,6 +1350,7 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     m_adHocTitle.clear();
     m_adHocSubtitle.clear();
     m_playbackRequested = true;
+    nextPreroll(QStringLiteral("connecting"));
     // Unified single-Home-page experience: channels start right inside the Home page player
     // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
@@ -1643,7 +1645,20 @@ void Backend::resumePlayer() {
         tuneChannel(m_currentIndex >= 0 ? m_currentIndex : 0);
 }
 
+void Backend::nextPreroll(const QString &mood) {
+    if (m_preroll.isEmpty())
+        m_preroll.reload();
+    m_preroll.pickNext(mood);
+    emit prerollChanged();
+}
+
+void Backend::reloadPrerollCatalog() {
+    m_preroll.reload();
+    emit prerollChanged();
+}
+
 void Backend::reportPlaybackError(const QString &detail) {
+    nextPreroll(QStringLiteral("retry"));
     if (m_currentIndex >= 0 && m_currentIndex < m_channels.size()
         && m_channels.at(m_currentIndex).kind == QStringLiteral("mvc")
         && (!m_hasBootstrapped || m_lastBootstrapTimer.elapsed() >= kRebootstrapCooldownMs)) {

@@ -34,6 +34,7 @@
 #include "platform/desktop_window_controller.h"
 #include "playlist_codec.h"
 #include "playlist_items_model.h"
+#include "preroll_catalog.h"
 #include "platform/fs_util.h"
 #include "platform/device_identity.h"
 #include "platform/fractal_backdrop.h"
@@ -1638,6 +1639,44 @@ private slots:
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_other_bezz_get_state"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "other__bezz_get_state"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"title", "aimvc__bezz_get_state"}}));
+    }
+
+    void prerollCatalogDiscoveryAndRotation() {
+        QTemporaryDir userDir, bundledDir;
+        QVERIFY(write(bundledDir.filePath("bezz-clock.mp4"), "fake-mp4-1"));
+        QVERIFY(write(bundledDir.filePath("bezz-walk.mp4"), "fake-mp4-2"));
+        QVERIFY(write(bundledDir.filePath("preroll-catalog.json"),
+                      "{\"version\":1,\"clips\":["
+                      "{\"id\":\"clock\",\"title\":\"Bezz Clock\",\"caption\":\"Checking watch\",\"file\":\"bezz-clock.mp4\",\"moods\":[\"retry\",\"loading\"]},"
+                      "{\"id\":\"walk\",\"title\":\"Bezz Walk\",\"caption\":\"Walking beat\",\"file\":\"bezz-walk.mp4\",\"moods\":[\"connecting\",\"loading\"]},"
+                      "{\"id\":\"evil\",\"title\":\"Traversal\",\"file\":\"../escape.mp4\",\"moods\":[\"loading\"]}"
+                      "]}"));
+        // Drop a loose custom operator clip into the user preroll directory.
+        QVERIFY(write(userDir.filePath("custom-bezz-dance.mp4"), "fake-mp4-custom"));
+
+        PrerollCatalog cat(userDir.path(), bundledDir.path());
+        QCOMPARE(cat.count(), 3);
+        // Custom clip discovered first with humanized title.
+        QCOMPARE(cat.clips().first().id, QString("custom-bezz-dance"));
+        QVERIFY(cat.clips().first().custom);
+        QCOMPARE(cat.clips().first().title, QString("Custom Bezz Dance"));
+
+        // Mood filtering + non-repeating rotation.
+        const PrerollClip a = cat.pickNext("loading");
+        const PrerollClip b = cat.pickNext("loading");
+        QVERIFY(!a.id.isEmpty());
+        QVERIFY(!b.id.isEmpty());
+        QVERIFY(a.id != b.id);
+        QVERIFY(a.fileUrl.isLocalFile());
+
+        // Real bundled assets/preroll directory ships all 3 animated Bezz loops.
+        const QString repoPreroll = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../assets/preroll");
+        if (QFileInfo::exists(repoPreroll)) {
+            QTemporaryDir emptyUser;
+            PrerollCatalog bundled(emptyUser.path(), repoPreroll);
+            QVERIFY(bundled.count() >= 3);
+            QVERIFY(bundled.current().fileUrl.isLocalFile());
+        }
     }
 };
 

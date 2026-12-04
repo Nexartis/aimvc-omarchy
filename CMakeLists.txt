@@ -69,6 +69,8 @@ add_library(aimvc_core STATIC
   src/playlist_codec.cpp
   src/playlist_items_model.h
   src/playlist_items_model.cpp
+  src/preroll_catalog.h
+  src/preroll_catalog.cpp
   src/backend.h
   src/backend.cpp
   src/connectors/content_connector.h
@@ -111,3 +113,4 @@ install(FILES share/aimvc.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applicati
 install(FILES share/aimvc.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)
+install(DIRECTORY assets/preroll DESTINATION ${CMAKE_INSTALL_DATADIR}/aimvc)
