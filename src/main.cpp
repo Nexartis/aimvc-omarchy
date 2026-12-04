@@ -245,9 +245,16 @@ int main(int argc, char *argv[]) {
     else if (!initialChannel.isEmpty())
         backend.handleIpcCommand(QStringLiteral("tune:") + initialChannel);
     else if (!lookMode && backend.autoTuneOnLaunch())
-        backend.tuneSkinDefault(skin.defaultChannelId(), skin.defaultItemId(), skin.defaultTitle(),
-                                skin.defaultCreator(), skin.defaultSourceUri(), skin.defaultConnector(),
-                                skin.defaultDurationSec(), /*isAutoLaunch=*/true);
+        // Default launch autoplay: DHH × Lex Fridman Podcast #501 (toggleable off via Settings -> autoTuneOnLaunch).
+        backend.tuneSkinDefault(
+            QStringLiteral("smart-best-of-dhh-unfiltered-interviews"),
+            QStringLiteral("yt-NYFGCESmikA"),
+            QStringLiteral("DHH: Future of Programming, AI, Agentic Engineering, Vibe Coding & Linux | Lex Fridman Podcast #501"),
+            QStringLiteral("Lex Fridman"),
+            QStringLiteral("https://www.youtube.com/watch?v=NYFGCESmikA"),
+            QStringLiteral("youtube"),
+            18951,
+            /*isAutoLaunch=*/true);
 
     syncPlatform();
 

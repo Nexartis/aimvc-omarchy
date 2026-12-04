@@ -79,6 +79,14 @@ SkinDescriptor SkinManager::builtinFallbackSkin() {
     d.backdropHeight = 1080;
     d.brandMarkUrl = QUrl(QStringLiteral("qrc:/brand/aimvc-horizontal.svg"));
     d.emblemUrl = QUrl(QStringLiteral("qrc:/aimvc.svg"));
+    d.defaultChannelId = QStringLiteral("smart-best-of-dhh-unfiltered-interviews");
+    d.defaultItemId = QStringLiteral("yt-NYFGCESmikA");
+    d.defaultLabel = QStringLiteral("DHH × Lex Fridman #501 — Linux, AI & Agentic Engineering");
+    d.defaultTitle = QStringLiteral("DHH: Future of Programming, AI, Agentic Engineering, Vibe Coding & Linux | Lex Fridman Podcast #501");
+    d.defaultCreator = QStringLiteral("Lex Fridman");
+    d.defaultSourceUri = QStringLiteral("https://www.youtube.com/watch?v=NYFGCESmikA");
+    d.defaultConnector = QStringLiteral("youtube");
+    d.defaultDurationSec = 18951;
     return d;
 }
 

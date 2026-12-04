@@ -787,19 +787,33 @@ Item {
 
             HoverHandler {
                 id: tvHover
+                onHoveredChanged: {
+                    if (hovered)
+                        playerHoverGrace.stop()
+                    else
+                        playerHoverGrace.restart()
+                }
             }
+
+            Timer {
+                id: playerHoverGrace
+                interval: 220
+                repeat: false
+            }
+
+            readonly property bool showPlayerControls: tvHover.hovered || playerHoverGrace.running
 
             // Soft cinema gradient overlay on hover for crisp readability of inline player controls.
             Rectangle {
                 anchors.fill: parent
                 radius: root.videoInHome ? 12 : 0
-                opacity: tvHover.hovered ? 1.0 : 0.0
+                opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.52) }
-                    GradientStop { position: 0.32; color: "transparent" }
+                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.56) }
+                    GradientStop { position: 0.30; color: "transparent" }
                     GradientStop { position: 0.62; color: "transparent" }
-                    GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.78) }
+                    GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.80) }
                 }
             }
 
@@ -822,18 +836,18 @@ Item {
                 onDoubleClicked: root.toggleFullscreenRequested()
             }
 
-            // Top-left NOW PLAYING micro-pill
+            // Top-left NOW PLAYING micro-pill (appears on hover)
             Rectangle {
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.margins: 10
-                implicitWidth: Math.min(tvBadgeRow.implicitWidth + 16, parent.width - 64)
-                implicitHeight: 26
-                radius: 13
-                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.76)
+                implicitWidth: Math.min(tvBadgeRow.implicitWidth + 16, parent.width - 116)
+                implicitHeight: 28
+                radius: 14
+                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.80)
                 border.width: 1
                 border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
-                opacity: tvHover.hovered ? 1.0 : 0.0
+                opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
 
@@ -841,7 +855,7 @@ Item {
                     id: tvBadgeRow
                     anchors.fill: parent
                     anchors.leftMargin: 8
-                    anchors.rightMargin: 8
+                    anchors.rightMargin: 6
                     spacing: 6
 
                     Rectangle {
@@ -869,23 +883,76 @@ Item {
                         color: theme.foreground
                         elide: Text.ElideRight
                     }
+
+                    IconButton {
+                        visible: backend.currentChannelId.length > 0
+                        iconName: backend.currentFavorite ? "star-filled" : "star"
+                        iconSize: 12
+                        buttonSize: 22
+                        circular: true
+                        active: backend.currentFavorite
+                        tooltip: qsTr("Toggle favorite")
+                        onClicked: backend.toggleFavorite(backend.currentChannelId)
+                    }
                 }
             }
 
-            // Bottom inline player control bar (VoD scrub bar + Play/Pause, Skip, Mute, Cast, Minimize/Expand UI, Fullscreen)
+            // Top-right quick actions pill (Edit Playlist + Cast — appears on hover)
+            Rectangle {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 10
+                implicitWidth: tvTopRightRow.implicitWidth + 8
+                implicitHeight: 30
+                radius: 15
+                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.80)
+                border.width: 1
+                border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
+                opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
+                visible: opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
+
+                RowLayout {
+                    id: tvTopRightRow
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    IconButton {
+                        visible: backend.currentIsSmart
+                        iconName: "edit-3"
+                        iconSize: 12
+                        buttonSize: 24
+                        circular: true
+                        tooltip: qsTr("Edit smart playlist (E)")
+                        onClicked: root.editPlaylistRequested(backend.currentChannelId)
+                    }
+
+                    IconButton {
+                        iconName: "cast"
+                        iconSize: 12
+                        buttonSize: 24
+                        circular: true
+                        active: castManager.casting
+                        tooltip: qsTr("Cast to TV or screen (C)")
+                        onClicked: root.openCastRequested()
+                    }
+                }
+            }
+
+            // Bottom inline player control bar (VoD scrub bar + Prev, Play/Pause, Next, Volume, Minimize/Expand UI, Fullscreen)
             ColumnLayout {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: 10
                 spacing: 6
-                opacity: tvHover.hovered ? 1.0 : 0.0
+                opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
 
                 // Compact VoD timeline scrubber right inside the floating player!
                 RowLayout {
-                    visible: tvHover.hovered && backend.mediaSeekable && backend.mediaDurationMs > 0 && !backend.currentLive
+                    visible: playerBezel.showPlayerControls && backend.mediaSeekable && backend.mediaDurationMs > 0 && !backend.currentLive
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -952,6 +1019,16 @@ Item {
                             id: tvLeftRow
                             anchors.centerIn: parent
                             spacing: 2
+
+                            IconButton {
+                                visible: backend.currentIsSmart
+                                iconName: "skip-back"
+                                iconSize: 13
+                                buttonSize: 28
+                                circular: true
+                                tooltip: qsTr("Previous track (Shift+P)")
+                                onClicked: backend.previousSmartTrack()
+                            }
 
                             IconButton {
                                 iconName: root.isPlaying ? "pause" : "play"

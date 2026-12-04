@@ -89,7 +89,7 @@ Basic.ApplicationWindow {
             return false
         if (drawerOpen)
             return true
-        return stageHover.hovered && (hudActive || !backend.autoHideHud)
+        return (stageHover.hovered || hud.controlsHovered) && (hudActive || hud.controlsHovered || !backend.autoHideHud)
     }
 
     function returnHome() {
@@ -268,15 +268,16 @@ Basic.ApplicationWindow {
 
     Timer {
         id: hudHideTimer
-        interval: 2400
+        interval: 2800
         onTriggered: {
-            if (backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && backend.autoHideHud && !win.drawerOpen && !win.modalOpen)
+            if (backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && backend.autoHideHud
+                    && !win.drawerOpen && !win.modalOpen && !hud.controlsHovered)
                 win.hudActive = false
         }
     }
 
     // Stage-bounded pointer tracking: all cinema overlays stay strictly hidden unless
-    // the mouse is over the video stage, and hide immediately when leaving the stage.
+    // the mouse is over the video stage, and stay locked visible while hovering HUD controls.
     Item {
         x: stage.x
         y: stage.y
@@ -289,7 +290,7 @@ Basic.ApplicationWindow {
             onHoveredChanged: {
                 if (hovered) {
                     win.pokeHud()
-                } else {
+                } else if (!hud.controlsHovered) {
                     hudHideTimer.stop()
                     win.hudActive = false
                 }
@@ -1400,8 +1401,8 @@ Basic.ApplicationWindow {
 
         ToggleRow {
             Layout.fillWidth: true
-            title: qsTr("Auto-play theme default video on launch")
-            description: qsTr("Start the active skin's default channel or featured video when opening the app")
+            title: qsTr("Auto-play default video on launch")
+            description: qsTr("Start the featured DHH × Lex Fridman episode automatically when opening AIMVC")
             checked: backend.autoTuneOnLaunch
             onToggled: function(val) { backend.autoTuneOnLaunch = val }
         }

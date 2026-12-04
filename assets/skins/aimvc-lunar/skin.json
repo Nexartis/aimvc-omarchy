@@ -62,7 +62,13 @@
     }
   },
   "defaultPlayback": {
-    "channelId": "mvc-live",
-    "label": "The AI Music Video Channel (24/7 Live)"
+    "channelId": "smart-best-of-dhh-unfiltered-interviews",
+    "itemId": "yt-NYFGCESmikA",
+    "label": "DHH × Lex Fridman #501 — Linux, AI & Agentic Engineering",
+    "title": "DHH: Future of Programming, AI, Agentic Engineering, Vibe Coding & Linux | Lex Fridman Podcast #501",
+    "creator": "Lex Fridman",
+    "sourceUri": "https://www.youtube.com/watch?v=NYFGCESmikA",
+    "connector": "youtube",
+    "durationSec": 18951
   }
 }

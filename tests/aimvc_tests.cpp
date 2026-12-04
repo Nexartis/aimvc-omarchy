@@ -1834,12 +1834,22 @@ private slots:
         QCOMPARE(b.restoreDefaultSmartChannels(), 1);
         QCOMPARE(b.smartChannelCount(), 7);
 
-        // 3. Per-theme defaultPlayback metadata: AIMVC Lunar -> mvc-live; Solunaria -> Bauhaus Bela Lugosi's Dead!
+        // 3. Per-theme defaultPlayback metadata: AIMVC Lunar -> DHH × Lex Fridman #501; Solunaria -> Bauhaus Bela Lugosi's Dead!
         QTemporaryDir userSkinsDir;
         const QString repoSkins = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../assets/skins");
         SkinManager sm(userSkinsDir.path(), repoSkins);
         QCOMPARE(sm.activeSkinId(), QString("aimvc-lunar"));
-        QCOMPARE(sm.defaultChannelId(), QString("mvc-live"));
+        QCOMPARE(sm.defaultChannelId(), QString("smart-best-of-dhh-unfiltered-interviews"));
+        QCOMPARE(sm.defaultItemId(), QString("yt-NYFGCESmikA"));
+        QVERIFY(sm.defaultLabel().contains(QStringLiteral("DHH"), Qt::CaseInsensitive));
+        QVERIFY(sm.defaultSourceUri().contains(QStringLiteral("NYFGCESmikA")));
+
+        // Tuning AIMVC Lunar's launch default positions the DHH playlist cursor right onto Lex Fridman #501!
+        b.tuneSkinDefault(sm.defaultChannelId(), sm.defaultItemId(), sm.defaultTitle(),
+                          sm.defaultCreator(), sm.defaultSourceUri(), sm.defaultConnector(),
+                          sm.defaultDurationSec(), /*isAutoLaunch=*/true);
+        QCOMPARE(b.currentChannelId(), QString("smart-best-of-dhh-unfiltered-interviews"));
+        QVERIFY(b.currentSmartTrackTitle().contains(QStringLiteral("Lex Fridman"), Qt::CaseInsensitive));
 
         QVERIFY(sm.setActiveSkinId("solunaria"));
         QCOMPARE(sm.defaultChannelId(), QString("smart-late-80s-industrial-goth-classics"));

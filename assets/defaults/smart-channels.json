@@ -260,6 +260,18 @@
                 "channelRef": "",
                 "connector": "youtube",
                 "creator": "Lex Fridman",
+                "durationSec": 18951,
+                "id": "yt-NYFGCESmikA",
+                "live": false,
+                "playableUrl": "",
+                "sourceUri": "https://www.youtube.com/watch?v=NYFGCESmikA",
+                "thumbnailUrl": "https://i.ytimg.com/vi/NYFGCESmikA/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAJRkdNCoU4NQqP_DaExJAD4wd8cw",
+                "title": "DHH: Future of Programming, AI, Agentic Engineering, Vibe Coding & Linux | Lex Fridman Podcast #501"
+            },
+            {
+                "channelRef": "",
+                "connector": "youtube",
+                "creator": "Lex Fridman",
                 "durationSec": 22128,
                 "id": "yt-vagyIcmIGOQ",
                 "live": false,
@@ -327,18 +339,6 @@
                 "sourceUri": "https://www.youtube.com/watch?v=ktZLpjCanvg",
                 "thumbnailUrl": "https://i.ytimg.com/vi/ktZLpjCanvg/hq720.jpg?sqp=-oaymwE2CNAFEJQDSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhyIFkoLzAP&rs=AOn4CLD3WpXqayWVJzzmvy68NWMAo3-Sqw",
                 "title": "Interview: David Heinemeier Hansson (DHH) on Rails performance and speed"
-            },
-            {
-                "channelRef": "",
-                "connector": "youtube",
-                "creator": "YouTube",
-                "durationSec": 18951,
-                "id": "yt-NYFGCESmikA",
-                "live": false,
-                "playableUrl": "",
-                "sourceUri": "https://www.youtube.com/watch?v=NYFGCESmikA",
-                "thumbnailUrl": "https://i.ytimg.com/vi/NYFGCESmikA/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAJRkdNCoU4NQqP_DaExJAD4wd8cw",
-                "title": "DHH: Future of Programming, AI, Agentic Engineering, Vibe Coding & Linux | Lex Fridman Podcast #501"
             },
             {
                 "channelRef": "https://phpc.tv/api/v1/video-channels/nunomaduro/videos",

@@ -53,6 +53,9 @@ Item {
     readonly property bool compactWidth: root.width < 640
     readonly property bool veryCompact: root.width < 520
     readonly property bool dockCanOffset: root.width >= 960
+    readonly property bool controlsHovered: topChannelHover.hovered || topActionsHover.hovered
+                                            || scrubberHover.hovered || dockHover.hovered
+                                            || seekSlider.pressed
 
     opacity: hudVisible ? 1.0 : 0.0
     visible: opacity > 0.01
@@ -99,6 +102,8 @@ Item {
             implicitWidth: Math.min(channelPillRow.implicitWidth + 24, root.width * (root.veryCompact ? 0.62 : 0.56))
             implicitHeight: root.miniMode ? 36 : 44
             cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 22) : 22
+
+            HoverHandler { id: topChannelHover }
 
             RowLayout {
                 id: channelPillRow
@@ -201,6 +206,8 @@ Item {
             implicitHeight: 42
             cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 21) : 10
 
+            HoverHandler { id: topActionsHover }
+
             RowLayout {
                 id: topActionsRow
                 anchors.centerIn: parent
@@ -289,6 +296,8 @@ Item {
         implicitWidth: Math.min(Math.max(transportDock.implicitWidth, 420), parent.width - 36)
         implicitHeight: 34
         cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 17) : 10
+
+        HoverHandler { id: scrubberHover }
 
         RowLayout {
             anchors.fill: parent
@@ -394,6 +403,8 @@ Item {
         implicitWidth: Math.min(dockRow.implicitWidth + 20, parent.width - 24)
         implicitHeight: root.miniMode ? 44 : 54
         cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 27) : 12
+
+        HoverHandler { id: dockHover }
 
         Behavior on anchors.horizontalCenterOffset {
             NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
