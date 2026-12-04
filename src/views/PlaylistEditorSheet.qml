@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import OmarchyUI
 
@@ -22,6 +23,44 @@ ModalSheet {
     property int selectedRow: -1
     property int draggingRow: -1
     property string draggingTitle: ""
+    readonly property bool editingMetaText: titleInput.activeFocusField || folderInput.activeFocusField
+
+    Shortcut {
+        sequence: "Up"
+        enabled: root.opened && !root.editingMetaText && backend.editorModel.count > 0
+        onActivated: root.selectedRow = Math.max(0, root.selectedRow - 1)
+    }
+    Shortcut {
+        sequence: "Down"
+        enabled: root.opened && !root.editingMetaText && backend.editorModel.count > 0
+        onActivated: root.selectedRow = Math.min(backend.editorModel.count - 1, root.selectedRow + 1)
+    }
+    Shortcut {
+        sequence: "Alt+Up"
+        enabled: root.opened && !root.editingMetaText && root.selectedRow > 0
+        onActivated: {
+            const target = root.selectedRow - 1
+            backend.editorMoveItem(root.selectedRow, target)
+            root.selectedRow = target
+        }
+    }
+    Shortcut {
+        sequence: "Alt+Down"
+        enabled: root.opened && !root.editingMetaText && root.selectedRow >= 0 && root.selectedRow < backend.editorModel.count - 1
+        onActivated: {
+            const target = root.selectedRow + 1
+            backend.editorMoveItem(root.selectedRow, target)
+            root.selectedRow = target
+        }
+    }
+    Shortcut {
+        sequence: "Delete"
+        enabled: root.opened && !root.editingMetaText && root.selectedRow >= 0 && root.selectedRow < backend.editorModel.count
+        onActivated: {
+            backend.editorRemoveItem(root.selectedRow)
+            root.selectedRow = Math.min(root.selectedRow, backend.editorModel.count - 1)
+        }
+    }
 
     onOpened: {
         titleInput.text = backend.editorTitle
@@ -44,10 +83,12 @@ ModalSheet {
         backend.updatePlaylistMeta(backend.editorChannelId, titleInput.text, folderInput.text, mode)
     }
 
-    // Metadata editor row (Title + Folder + PlayMode)
-    RowLayout {
+    // Metadata editor row (wraps gracefully on narrow Hyprland tiles)
+    GridLayout {
         Layout.fillWidth: true
-        spacing: Tokens.spaceSm
+        columns: root.width < 520 ? 1 : 3
+        columnSpacing: Tokens.spaceSm
+        rowSpacing: Tokens.spaceSm
 
         SearchField {
             id: titleInput
@@ -60,7 +101,8 @@ ModalSheet {
 
         SearchField {
             id: folderInput
-            Layout.preferredWidth: 158
+            Layout.fillWidth: root.width < 520
+            Layout.preferredWidth: root.width < 520 ? -1 : 158
             iconName: "folder"
             placeholderText: qsTr("Folder")
             onEditingFinished: root.commitMeta()
@@ -194,11 +236,11 @@ ModalSheet {
         }
     }
 
-    // Track list container with drag-and-drop reordering
+    // Track list container with drag-and-drop reordering (responsive height for short tiles)
     Item {
         id: listContainer
         Layout.fillWidth: true
-        Layout.preferredHeight: 330
+        Layout.preferredHeight: Math.max(120, Math.min(320, root.maxSheetHeight - 315))
 
         Rectangle {
             anchors.fill: parent
@@ -216,6 +258,10 @@ ModalSheet {
             clip: true
             spacing: 4
             model: backend.editorModel
+
+            Basic.ScrollBar.vertical: Basic.ScrollBar {
+                policy: Basic.ScrollBar.AsNeeded
+            }
 
             displaced: Transition {
                 NumberAnimation { properties: "y"; duration: 150; easing.type: Easing.OutCubic }

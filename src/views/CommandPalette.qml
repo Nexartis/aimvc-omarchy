@@ -16,7 +16,8 @@ Basic.Popup {
     focus: true
     closePolicy: Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside
     anchors.centerIn: parent
-    width: Math.min(540, parent ? parent.width - 40 : 540)
+    width: Math.min(540, parent ? Math.max(300, parent.width - 28) : 540)
+    readonly property int maxPaletteHeight: parent ? Math.max(220, parent.height - 40) : 440
     padding: 0
 
     Basic.Overlay.modal: Rectangle {
@@ -64,7 +65,8 @@ Basic.Popup {
         // Built-in commands
         const cmds = [
             { title: qsTr("Ask Bezz AI curator"), subtitle: qsTr("Co-Drive"), icon: "bot", shortcut: "J", actionId: "bezz" },
-            { title: qsTr("Bezz OS Agent permissions"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "", actionId: "bezzGrant" },
+            { title: qsTr("New playlist"), subtitle: qsTr("Playlist Studio"), icon: "folder", shortcut: "", actionId: "newPlaylist" },
+            { title: qsTr("Bezz OS Agent permissions"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "Shift+J", actionId: "bezzGrant" },
             { title: qsTr("Toggle channel guide"), subtitle: qsTr("Navigation"), icon: "guide", shortcut: "G", actionId: "guide" },
             { title: qsTr("Toggle ambient glow"), subtitle: qsTr("Display"), icon: "sparkles", shortcut: "B", actionId: "ambient" },
             { title: qsTr("Toggle stream telemetry"), subtitle: qsTr("Diagnostics"), icon: "activity", shortcut: "I", actionId: "stats" },
@@ -75,6 +77,15 @@ Basic.Popup {
             { title: qsTr("Channel settings"), subtitle: qsTr("Preferences"), icon: "settings", shortcut: "S", actionId: "settings" },
             { title: qsTr("Keyboard shortcuts"), subtitle: qsTr("Help"), icon: "keyboard", shortcut: "?", actionId: "shortcuts" }
         ]
+        if (backend.currentIsSmart) {
+            cmds.unshift(
+                { title: qsTr("Edit smart playlist"), subtitle: qsTr("Playlist Studio"), icon: "edit-3", shortcut: "E", actionId: "editActivePlaylist" },
+                { title: qsTr("Share or export playlist"), subtitle: qsTr("Playlist Studio"), icon: "share-2", shortcut: "", actionId: "shareActivePlaylist" }
+            )
+        }
+        if (backend.canUndoPlaylist) {
+            cmds.unshift({ title: qsTr("Undo: %1 (Ctrl+Z)").arg(backend.undoLabel), subtitle: qsTr("Playlist Studio"), icon: "undo-2", shortcut: "Ctrl+Z", actionId: "undoPlaylist" })
+        }
         for (let j = 0; j < cmds.length; ++j) {
             const cmd = cmds[j]
             const hay = (cmd.title + " " + cmd.subtitle + " " + cmd.shortcut).toLowerCase()
@@ -167,7 +178,7 @@ Basic.Popup {
         ListView {
             id: resultList
             Layout.fillWidth: true
-            implicitHeight: Math.min(340, Math.max(88, count * 46 + 16))
+            implicitHeight: Math.min(Math.max(120, root.maxPaletteHeight - 72), Math.max(88, count * 46 + 16))
             clip: true
             topMargin: 8
             bottomMargin: 8

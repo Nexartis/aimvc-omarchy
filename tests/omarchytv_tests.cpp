@@ -978,6 +978,34 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!shareSheet->property("visible").toBool());
 
+        // Responsive Hyprland tiling & compact resize checks (560x420 quarter-tile).
+        window->resize(560, 420);
+        QTRY_COMPARE(window->width(), 560);
+        QTRY_COMPARE(window->height(), 420);
+
+        // Mutual drawer exclusion on narrow tiles: opening Bezz closes Guide cleanly.
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTest::keyClick(window, Qt::Key_J);
+        QTRY_VERIFY(window->property("bezzOpen").toBool());
+        QTRY_VERIFY(!window->property("drawerOpen").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("bezzOpen").toBool());
+
+        // Modal sheets clamp height cleanly inside short 420px tiles (zero off-screen clipping).
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(settings->property("opened").toBool());
+        QVERIFY(settings->property("height").toDouble() <= window->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!settings->property("visible").toBool());
+
+        QVERIFY(backend.openPlaylistEditor(plId));
+        QMetaObject::invokeMethod(editorSheet, "open");
+        QTRY_VERIFY(editorSheet->property("opened").toBool());
+        QVERIFY(editorSheet->property("height").toDouble() <= window->height());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!editorSheet->property("visible").toBool());
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

@@ -9,22 +9,38 @@ Basic.ApplicationWindow {
     id: win
     width: 1180
     height: 700
-    minimumWidth: miniMode ? 360 : 680
-    minimumHeight: miniMode ? 202 : 440
+    minimumWidth: miniMode ? 360 : 440
+    minimumHeight: miniMode ? 202 : 340
     visible: true
     title: backend.currentTitle.length > 0 ? (backend.currentTitle + " — OmarchyTV") : "OmarchyTV"
     color: theme.canvas
     flags: miniMode ? (Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint) : Qt.Window
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    readonly property bool singleDrawerMode: width < 900
 
     property bool drawerOpen: false
     property bool bezzOpen: false
     property bool statsOpen: false
     property bool miniMode: false
     property bool hudActive: true
+    property bool zapOsdVisible: false
+    property bool volOsdVisible: false
     property int savedWidth: 1180
     property int savedHeight: 700
+
+    onDrawerOpenChanged: {
+        if (drawerOpen && singleDrawerMode)
+            bezzOpen = false
+    }
+    onBezzOpenChanged: {
+        if (bezzOpen && singleDrawerMode)
+            drawerOpen = false
+    }
+    onSingleDrawerModeChanged: {
+        if (singleDrawerMode && drawerOpen && bezzOpen)
+            drawerOpen = false
+    }
 
     readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened
                                       || commandPalette.opened || bezzConsentSheet.opened
@@ -110,6 +126,18 @@ Basic.ApplicationWindow {
             bezzOpen = true
             bezzRail.focusPrompt()
             bezz.sendMessage(payload)
+        } else if (actionId === "newPlaylist") {
+            const newId = backend.createPlaylist(qsTr("My Playlist"))
+            if (newId.length > 0 && backend.openPlaylistEditor(newId))
+                playlistEditorSheet.open()
+        } else if (actionId === "editActivePlaylist") {
+            if (backend.currentIsSmart && backend.openPlaylistEditor(backend.currentChannelId))
+                playlistEditorSheet.open()
+        } else if (actionId === "shareActivePlaylist") {
+            if (backend.currentIsSmart)
+                sharePlaylistSheet.openForChannel(backend.currentChannelId)
+        } else if (actionId === "undoPlaylist") {
+            backend.undoLastPlaylistChange()
         } else if (actionId === "ambient") {
             backend.ambientMode = !backend.ambientMode
         } else if (actionId === "stats") {
@@ -147,12 +175,30 @@ Basic.ApplicationWindow {
                          ? Qt.BlankCursor : Qt.ArrowCursor
     }
 
-    // Open Safe Import Preview whenever an omarchytv:// link or dropped file is parsed.
+    // Open Safe Import Preview & flash retro-modern Channel Zap OSD on channel switch.
     Connections {
         target: backend
         function onImportPreviewReady() {
             importPlaylistSheet.open()
         }
+        function onCurrentChannelChanged() {
+            if (backend.playbackRequested && backend.currentTitle.length > 0 && !win.miniMode) {
+                win.zapOsdVisible = true
+                zapOsdTimer.restart()
+            }
+        }
+    }
+
+    Timer {
+        id: zapOsdTimer
+        interval: 2200
+        onTriggered: win.zapOsdVisible = false
+    }
+
+    Timer {
+        id: volOsdTimer
+        interval: 1300
+        onTriggered: win.volOsdVisible = false
     }
 
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
@@ -245,6 +291,14 @@ Basic.ApplicationWindow {
             backend.tuneChannel(idx)
             win.pokeHud()
         }
+        onEditPlaylistRequested: function(channelId) {
+            if (backend.openPlaylistEditor(channelId))
+                playlistEditorSheet.open()
+        }
+        onVolumeWheelAdjusted: {
+            win.volOsdVisible = true
+            volOsdTimer.restart()
+        }
         onStageClicked: {
             if (win.drawerOpen)
                 win.drawerOpen = false
@@ -278,6 +332,146 @@ Basic.ApplicationWindow {
         onOpenCommandPaletteRequested: commandPalette.open()
         onOpenSettingsRequested: settingsSheet.open()
         onOpenShortcutsRequested: helpSheet.open()
+        onEditActivePlaylistRequested: {
+            if (backend.currentIsSmart && backend.openPlaylistEditor(backend.currentChannelId))
+                playlistEditorSheet.open()
+        }
+    }
+
+    // 2b. Retro-modern TV Channel Zap OSD banner (flashes briefly when surfing channels).
+    GlassPanel {
+        id: zapOsd
+        backdropSource: stage
+        anchors.top: parent.top
+        anchors.left: win.rightToLeft ? undefined : parent.left
+        anchors.right: win.rightToLeft ? parent.right : undefined
+        anchors.topMargin: 72
+        anchors.leftMargin: 18
+        anchors.rightMargin: 18
+        implicitWidth: Math.min(zapRow.implicitWidth + 28, Math.max(220, parent.width - 36))
+        implicitHeight: 54
+        fillColor: theme.glassFillStrong
+        borderColor: theme.accentGlow
+        cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 12
+        opacity: (win.zapOsdVisible && !win.modalOpen && !win.drawerOpen && !win.miniMode) ? 1.0 : 0.0
+        visible: opacity > 0.01
+        z: 18
+        transform: Translate {
+            x: win.zapOsdVisible ? 0 : (win.rightToLeft ? 18 : -18)
+            Behavior on x { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
+        }
+        Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
+
+        RowLayout {
+            id: zapRow
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            spacing: Tokens.spaceSm
+
+            Rectangle {
+                implicitWidth: chNumLbl.implicitWidth + 14
+                implicitHeight: 28
+                radius: 6
+                color: theme.accent
+
+                Text {
+                    id: chNumLbl
+                    anchors.centerIn: parent
+                    text: backend.currentIndex >= 0
+                          ? ("CH " + String(backend.currentIndex + 1).padStart(2, "0"))
+                          : "BEZZ"
+                    font.family: Tokens.monoFamily
+                    font.pixelSize: 11
+                    font.weight: Font.Bold
+                    color: theme.accentForeground
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                Text {
+                    Layout.fillWidth: true
+                    text: backend.currentTitle
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontBody
+                    font.weight: Font.Bold
+                    color: theme.foreground
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
+                          ? (backend.currentSmartTrackPosition + " · " + backend.currentSmartTrackTitle)
+                          : backend.currentSubtitle
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: 11
+                    color: theme.mutedText
+                    elide: Text.ElideRight
+                }
+            }
+
+            PillBadge {
+                text: backend.currentLive ? "LIVE" : backend.currentBadge
+                variant: backend.currentLive ? "live" : "subtle"
+                pulsing: false
+            }
+        }
+    }
+
+    // 2c. Mouse-wheel Volume OSD pill (brief feedback when scrolling over video).
+    GlassPanel {
+        backdropSource: stage
+        anchors.centerIn: parent
+        implicitWidth: 196
+        implicitHeight: 44
+        fillColor: theme.glassFillStrong
+        borderColor: theme.glassBorder
+        cornerRadius: 22
+        opacity: (win.volOsdVisible && !win.modalOpen) ? 1.0 : 0.0
+        visible: opacity > 0.01
+        z: 19
+        Behavior on opacity { NumberAnimation { duration: Tokens.durationMicro } }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
+            spacing: 10
+
+            Icon {
+                name: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
+                size: 16
+                color: theme.accent
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 5
+                radius: 3
+                color: theme.surfaceRaised
+
+                Rectangle {
+                    width: parent.width * (backend.muted ? 0.0 : backend.volume)
+                    height: parent.height
+                    radius: 3
+                    color: theme.accent
+                }
+            }
+
+            Text {
+                Layout.preferredWidth: 34
+                horizontalAlignment: Text.AlignRight
+                text: Math.round((backend.muted ? 0.0 : backend.volume) * 100) + "%"
+                font.family: Tokens.monoFamily
+                font.pixelSize: 11
+                font.weight: Font.Bold
+                color: theme.foreground
+            }
+        }
     }
 
     // 3. Minimal top-right action strip on idle landing hero.
@@ -565,118 +759,99 @@ Basic.ApplicationWindow {
                 backend.mvcOrigin = originInput.text
         }
 
-        Flickable {
-            id: settingsFlick
+        ToggleRow {
+            objectName: "mvcToggle"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(360, settingsCol.implicitHeight)
-            contentWidth: settingsFlick.width - 10
-            contentHeight: settingsCol.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            Basic.ScrollBar.vertical: Basic.ScrollBar {
-                policy: Basic.ScrollBar.AsNeeded
-            }
+            title: qsTr("Enable The AI Music Video Channel")
+            description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
+            checked: backend.musicVideoChannelEnabled
+            onToggled: function(val) { backend.musicVideoChannelEnabled = val }
+        }
 
-            ColumnLayout {
-                id: settingsCol
-                width: settingsFlick.width - 10
-                spacing: Tokens.spaceSm
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Ambient cinema glow")
+            description: qsTr("Softly bleed video edge colors into the canvas backdrop")
+            checked: backend.ambientMode
+            onToggled: function(val) { backend.ambientMode = val }
+        }
 
-                ToggleRow {
-                    objectName: "mvcToggle"
-                    Layout.fillWidth: true
-                    title: qsTr("Enable The AI Music Video Channel")
-                    description: qsTr("24/7 live HLS channel via stateless OmarchyTV partner door")
-                    checked: backend.musicVideoChannelEnabled
-                    onToggled: function(val) { backend.musicVideoChannelEnabled = val }
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Auto-hide playback controls")
+            description: qsTr("Fade floating HUD and cursor away after inactivity")
+            checked: backend.autoHideHud
+            onToggled: function(val) { backend.autoHideHud = val }
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("Ambient cinema glow")
-                    description: qsTr("Softly bleed video edge colors into the canvas backdrop")
-                    checked: backend.ambientMode
-                    onToggled: function(val) { backend.ambientMode = val }
-                }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 1
+            color: theme.hairline
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("Auto-hide playback controls")
-                    description: qsTr("Fade floating HUD and cursor away after inactivity")
-                    checked: backend.autoHideHud
-                    onToggled: function(val) { backend.autoHideHud = val }
-                }
+        Text {
+            text: qsTr("Open-stream connectors (Bezz discovery)")
+            font.family: Tokens.sansFamily
+            font.pixelSize: Tokens.fontBodySmall
+            font.weight: Font.DemiBold
+            color: theme.secondaryText
+        }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 1
-                    color: theme.hairline
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("YouTube (yt-dlp + Atom RSS)")
+            description: qsTr("Search YouTube and resolve fresh playback URLs just-in-time")
+            checked: bezz.youtubeEnabled
+            onToggled: function(val) { bezz.youtubeEnabled = val }
+        }
 
-                Text {
-                    text: qsTr("Open-stream connectors (Bezz discovery)")
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontBodySmall
-                    font.weight: Font.DemiBold
-                    color: theme.secondaryText
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("PeerTube / SepiaSearch (Fediverse)")
+            description: qsTr("Keyless federated search streaming direct HLS master.m3u8")
+            checked: bezz.peertubeEnabled
+            onToggled: function(val) { bezz.peertubeEnabled = val }
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("YouTube (yt-dlp + Atom RSS)")
-                    description: qsTr("Search YouTube and resolve fresh playback URLs just-in-time")
-                    checked: bezz.youtubeEnabled
-                    onToggled: function(val) { bezz.youtubeEnabled = val }
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Internet Archive (archive.org)")
+            description: qsTr("Public-domain cinema, sci-fi, concerts, and archival collections")
+            checked: bezz.archiveEnabled
+            onToggled: function(val) { bezz.archiveEnabled = val }
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("PeerTube / SepiaSearch (Fediverse)")
-                    description: qsTr("Keyless federated search streaming direct HLS master.m3u8")
-                    checked: bezz.peertubeEnabled
-                    onToggled: function(val) { bezz.peertubeEnabled = val }
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("NASA Image & Video Library")
+            description: qsTr("Public-domain 1080p/4K spacewalks, launches, and Earth views")
+            checked: bezz.nasaEnabled
+            onToggled: function(val) { bezz.nasaEnabled = val }
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("Internet Archive (archive.org)")
-                    description: qsTr("Public-domain cinema, sci-fi, concerts, and archival collections")
-                    checked: bezz.archiveEnabled
-                    onToggled: function(val) { bezz.archiveEnabled = val }
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("media.ccc.de (Open Tech Talks)")
+            description: qsTr("Keyless Linux, security, and Chaos Communication Congress talks")
+            checked: bezz.cccEnabled
+            onToggled: function(val) { bezz.cccEnabled = val }
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("NASA Image & Video Library")
-                    description: qsTr("Public-domain 1080p/4K spacewalks, launches, and Earth views")
-                    checked: bezz.nasaEnabled
-                    onToggled: function(val) { bezz.nasaEnabled = val }
-                }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("iptv-org (Legal Free-to-Air Live TV)")
+            description: qsTr("Locally cached directory of public legal live HLS broadcasts")
+            checked: bezz.iptvOrgEnabled
+            onToggled: function(val) { bezz.iptvOrgEnabled = val }
+        }
 
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("media.ccc.de (Open Tech Talks)")
-                    description: qsTr("Keyless Linux, security, and Chaos Communication Congress talks")
-                    checked: bezz.cccEnabled
-                    onToggled: function(val) { bezz.cccEnabled = val }
-                }
-
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("iptv-org (Legal Free-to-Air Live TV)")
-                    description: qsTr("Locally cached directory of public legal live HLS broadcasts")
-                    checked: bezz.iptvOrgEnabled
-                    onToggled: function(val) { bezz.iptvOrgEnabled = val }
-                }
-
-                ToggleRow {
-                    Layout.fillWidth: true
-                    title: qsTr("Local media library (~/Videos)")
-                    description: qsTr("Allow Bezz to include local video files from your home folder")
-                    checked: bezz.localMediaEnabled
-                    onToggled: function(val) { bezz.localMediaEnabled = val }
-                }
-            }
+        ToggleRow {
+            Layout.fillWidth: true
+            title: qsTr("Local media library (~/Videos)")
+            description: qsTr("Allow Bezz to include local video files from your home folder")
+            checked: bezz.localMediaEnabled
+            onToggled: function(val) { bezz.localMediaEnabled = val }
         }
 
         Rectangle {
@@ -742,7 +917,7 @@ Basic.ApplicationWindow {
 
         GridLayout {
             Layout.fillWidth: true
-            columns: 2
+            columns: helpSheet.width < 460 ? 1 : 2
             columnSpacing: Tokens.spaceLg
             rowSpacing: Tokens.spaceSm
 

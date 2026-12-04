@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 
-// Non-blocking floating toast notification pill.
+// Non-blocking floating toast notification pill (clamped cleanly on narrow tiles).
 Item {
     id: root
 
@@ -10,7 +10,9 @@ Item {
     property int sequence: 0
     property bool shown: false
 
-    implicitWidth: toastRow.implicitWidth + 32
+    readonly property int maxWidth: parent ? Math.max(220, parent.width - 28) : 520
+
+    implicitWidth: Math.min(toastRow.implicitWidth + 32, maxWidth)
     implicitHeight: 38
     visible: opacity > 0.01
     opacity: shown ? 1.0 : 0.0
@@ -52,7 +54,9 @@ Item {
 
         RowLayout {
             id: toastRow
-            anchors.centerIn: parent
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
             spacing: Tokens.spaceSm
 
             Rectangle {
@@ -64,11 +68,13 @@ Item {
             }
 
             Text {
+                Layout.fillWidth: true
                 text: root.message
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall
                 font.weight: Font.Medium
                 color: theme.foreground
+                elide: Text.ElideRight
             }
         }
     }

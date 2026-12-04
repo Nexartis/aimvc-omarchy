@@ -94,10 +94,10 @@ ModalSheet {
         }
     }
 
-    // Track preview list
+    // Track preview list (height adapts smoothly to short tiled windows)
     Rectangle {
         Layout.fillWidth: true
-        Layout.preferredHeight: 240
+        Layout.preferredHeight: Math.max(120, Math.min(240, root.maxSheetHeight - 280))
         radius: theme.controlRadius > 0 ? theme.controlRadius : 8
         color: theme.surface1
         border.width: 1

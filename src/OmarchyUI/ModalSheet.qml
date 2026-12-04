@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 
-// Animated frosted-glass modal dialog sheet with consistent header and scrim.
+// Animated frosted-glass modal dialog sheet with pinned header, responsive
+// height clamping for Hyprland tiling, and automatic vertical scrolling.
 Basic.Popup {
     id: root
 
@@ -14,12 +15,19 @@ Basic.Popup {
 
     default property alias body: bodyColumn.data
 
+    readonly property int maxSheetHeight: parent ? Math.max(260, parent.height - 28) : 640
+    readonly property int headerBlockHeight: headerRow.implicitHeight + Tokens.spaceLg + Tokens.spaceMd + 1
+    readonly property int naturalHeight: headerBlockHeight + bodyColumn.implicitHeight + Tokens.spaceLg * 2
+
     modal: true
     focus: true
     closePolicy: Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside
     anchors.centerIn: parent
-    width: Math.min(sheetWidth, parent ? parent.width - 40 : sheetWidth)
+    width: Math.min(sheetWidth, parent ? Math.max(300, parent.width - 28) : sheetWidth)
+    height: Math.min(naturalHeight, maxSheetHeight)
     padding: 0
+
+    onOpened: bodyFlick.contentY = 0
 
     Basic.Overlay.modal: Rectangle {
         color: theme.light ? "#48000000" : "#80000000"
@@ -50,8 +58,9 @@ Basic.Popup {
         LayoutMirroring.enabled: root.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        // Sheet header
+        // Pinned sheet header
         RowLayout {
+            id: headerRow
             Layout.fillWidth: true
             Layout.margins: Tokens.spaceLg
             Layout.bottomMargin: Tokens.spaceMd
@@ -114,11 +123,29 @@ Basic.Popup {
             color: theme.hairline
         }
 
-        ColumnLayout {
-            id: bodyColumn
+        // Responsive scrollable body container
+        Flickable {
+            id: bodyFlick
             Layout.fillWidth: true
-            Layout.margins: Tokens.spaceLg
-            spacing: Tokens.spaceMd
+            Layout.fillHeight: true
+            contentWidth: bodyFlick.width
+            contentHeight: bodyColumn.implicitHeight + Tokens.spaceLg * 2
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height + 2
+
+            Basic.ScrollBar.vertical: Basic.ScrollBar {
+                policy: bodyFlick.contentHeight > bodyFlick.height + 2
+                        ? Basic.ScrollBar.AsNeeded : Basic.ScrollBar.AlwaysOff
+            }
+
+            ColumnLayout {
+                id: bodyColumn
+                x: Tokens.spaceLg
+                y: Tokens.spaceLg
+                width: Math.max(0, bodyFlick.width - Tokens.spaceLg * 2)
+                spacing: Tokens.spaceMd
+            }
         }
     }
 }

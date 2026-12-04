@@ -34,8 +34,8 @@ ModalSheet {
         }
     }
 
-    // Detected host capability pills
-    RowLayout {
+    // Detected host capability pills (wraps gracefully on narrow tiles)
+    Flow {
         Layout.fillWidth: true
         spacing: 6
 
@@ -61,8 +61,6 @@ ModalSheet {
             text: bezz.hostInfo.dictationBackend || ""
             variant: "mono"
         }
-
-        Item { Layout.fillWidth: true }
     }
 
     // Agent harness picker (Follow OS Default or explicit installed harness)
@@ -285,7 +283,7 @@ ModalSheet {
         }
     }
 
-    RowLayout {
+    Flow {
         Layout.fillWidth: true
         Layout.topMargin: Tokens.spaceSm
         spacing: Tokens.spaceSm
@@ -308,8 +306,6 @@ ModalSheet {
                 root.close()
             }
         }
-
-        Item { Layout.fillWidth: true }
 
         ActionButton {
             variant: "primary"

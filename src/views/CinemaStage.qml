@@ -19,6 +19,8 @@ Item {
     signal openCommandPaletteRequested()
     signal openSettingsRequested()
     signal tuneIndexRequested(int index)
+    signal editPlaylistRequested(string channelId)
+    signal volumeWheelAdjusted()
     signal stageClicked()
     signal stageDoubleClicked()
 
@@ -190,7 +192,7 @@ Item {
         }
     }
 
-    // Click / double-click surface for HUD toggle & fullscreen.
+    // Click / double-click + smooth scroll-wheel volume surfing surface.
     MouseArea {
         anchors.fill: parent
         enabled: backend.playbackRequested
@@ -199,16 +201,38 @@ Item {
         onDoubleClicked: root.stageDoubleClicked()
     }
 
-    // Editorial Cinema Landing Hero (shown before first channel is tuned).
-    Item {
+    WheelHandler {
+        enabled: backend.playbackRequested
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: function(event) {
+            const dy = event.angleDelta.y
+            if (Math.abs(dy) < 15)
+                return
+            const step = dy > 0 ? 0.05 : -0.05
+            if (backend.muted && step > 0)
+                backend.muted = false
+            backend.volume = Math.max(0.0, Math.min(1.0, backend.volume + step))
+            root.volumeWheelAdjusted()
+        }
+    }
+
+    // Editorial Cinema Landing Hero (scrolls gracefully on short/narrow Hyprland tiles).
+    Flickable {
         id: heroOverlay
         anchors.fill: parent
         visible: !backend.playbackRequested && !root.miniMode
+        contentWidth: heroOverlay.width
+        contentHeight: Math.max(heroOverlay.height, heroCol.implicitHeight + 96)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height + 2
 
         ColumnLayout {
-            anchors.centerIn: parent
-            width: Math.min(720, parent.width - 64)
-            spacing: Tokens.spaceXl
+            id: heroCol
+            x: (heroOverlay.width - width) / 2
+            y: Math.max(64, (heroOverlay.height - implicitHeight) / 2)
+            width: Math.min(720, Math.max(280, heroOverlay.width - 40))
+            spacing: heroOverlay.height < 520 ? Tokens.spaceMd : Tokens.spaceXl
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
 
@@ -317,7 +341,7 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         Layout.topMargin: Tokens.spaceSm
                         spacing: Tokens.spaceSm
@@ -359,10 +383,12 @@ Item {
                 }
             }
 
-            // Quick channel cards strip
-            RowLayout {
+            // Responsive quick channel cards grid (3 cols wide -> 2 cols mid -> 1 col narrow)
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: Tokens.spaceMd
+                columns: heroCol.width < 460 ? 1 : (heroCol.width < 620 ? 2 : 3)
+                columnSpacing: Tokens.spaceMd
+                rowSpacing: Tokens.spaceSm
                 visible: backend.totalChannelCount > 1
 
                 Repeater {
@@ -378,9 +404,11 @@ Item {
                         color: cardMouse.containsMouse ? theme.surfaceRaised : theme.surface1
                         border.width: 1
                         border.color: cardMouse.containsMouse ? theme.accentGlow : theme.hairline
+                        scale: cardMouse.pressed ? 0.98 : (cardMouse.containsMouse ? 1.012 : 1.0)
 
                         Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
                         Behavior on border.color { ColorAnimation { duration: Tokens.durationMicro } }
+                        Behavior on scale { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
 
                         MouseArea {
                             id: cardMouse
@@ -388,6 +416,10 @@ Item {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: root.tuneIndexRequested(index)
+                            onDoubleClicked: {
+                                if (ch.kind === "smart")
+                                    root.editPlaylistRequested(ch.id)
+                            }
                         }
 
                         RowLayout {
@@ -403,7 +435,7 @@ Item {
 
                                 Icon {
                                     anchors.centerIn: parent
-                                    name: ch.live ? "radio" : "film"
+                                    name: ch.live ? "radio" : (ch.kind === "smart" ? "layers" : "film")
                                     size: 16
                                     color: ch.live ? theme.accent : theme.secondaryText
                                 }

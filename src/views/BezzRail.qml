@@ -95,7 +95,7 @@ Item {
                 }
 
                 PillBadge {
-                    visible: bezz.mcpRunning
+                    visible: bezz.mcpRunning && root.width >= 350
                     text: "MCP"
                     variant: "mono"
                 }
@@ -233,9 +233,10 @@ Item {
                     Repeater {
                         model: [
                             { label: qsTr("What's live?"), prompt: "What's live right now?" },
-                            { label: qsTr("Synthwave channel"), prompt: "Build a synthwave live visuals YouTube channel" },
-                            { label: qsTr("Classic sci-fi"), prompt: "Find classic sci-fi movies on Internet Archive" },
-                            { label: qsTr("Tech talks"), prompt: "Build a Linux and Apple Silicon tech talks channel" }
+                            { label: qsTr("NASA 4K Space"), prompt: "Build a NASA 4K spacewalks and Earth views channel" },
+                            { label: qsTr("CCC Linux talks"), prompt: "Build a Linux and Wayland talks channel from CCC" },
+                            { label: qsTr("PeerTube Synthwave"), prompt: "Build a synthwave live visuals channel on PeerTube and YouTube" },
+                            { label: qsTr("Classic sci-fi"), prompt: "Find classic sci-fi movies on Internet Archive" }
                         ]
 
                         Rectangle {
@@ -577,9 +578,14 @@ Item {
                     Item { Layout.fillWidth: true }
 
                     Text {
-                        text: qsTr("YT %1 · Archive %2")
-                                  .arg(bezz.youtubeEnabled ? "ON" : "OFF")
-                                  .arg(bezz.archiveEnabled ? "ON" : "OFF")
+                        readonly property int activeSources: (bezz.youtubeEnabled ? 1 : 0)
+                                                             + (bezz.peertubeEnabled ? 1 : 0)
+                                                             + (bezz.archiveEnabled ? 1 : 0)
+                                                             + (bezz.nasaEnabled ? 1 : 0)
+                                                             + (bezz.cccEnabled ? 1 : 0)
+                                                             + (bezz.iptvOrgEnabled ? 1 : 0)
+                                                             + (bezz.localMediaEnabled ? 1 : 0)
+                        text: qsTr("%1/7 sources").arg(activeSources)
                         font.family: Tokens.monoFamily
                         font.pixelSize: 10
                         color: theme.mutedText

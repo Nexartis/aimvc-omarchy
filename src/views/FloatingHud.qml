@@ -27,6 +27,11 @@ Item {
     signal openCommandPaletteRequested()
     signal openSettingsRequested()
     signal openShortcutsRequested()
+    signal editActivePlaylistRequested()
+
+    readonly property bool compactWidth: root.width < 640
+    readonly property bool veryCompact: root.width < 520
+    readonly property bool dockCanOffset: root.width >= 960
 
     opacity: hudVisible ? 1.0 : 0.0
     visible: opacity > 0.01
@@ -70,7 +75,7 @@ Item {
         GlassPanel {
             visible: backend.playbackRequested && backend.currentTitle.length > 0
             backdropSource: root.backdropSource
-            implicitWidth: Math.min(channelPillRow.implicitWidth + 28, root.width * 0.56)
+            implicitWidth: Math.min(channelPillRow.implicitWidth + 28, root.width * (root.veryCompact ? 0.58 : 0.54))
             implicitHeight: root.miniMode ? 34 : 44
             cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 22) : 10
 
@@ -114,9 +119,19 @@ Item {
                 }
 
                 PillBadge {
-                    visible: !root.miniMode && backend.videoResolution.length > 0
+                    visible: !root.miniMode && !root.compactWidth && backend.videoResolution.length > 0
                     text: backend.videoResolution
                     variant: "mono"
+                }
+
+                IconButton {
+                    visible: !root.miniMode && !root.veryCompact && backend.currentIsSmart
+                    iconName: "edit-3"
+                    iconSize: 14
+                    buttonSize: 28
+                    circular: true
+                    tooltip: qsTr("Edit smart playlist (E)")
+                    onClicked: root.editActivePlaylistRequested()
                 }
 
                 IconButton {
@@ -158,6 +173,7 @@ Item {
                 }
 
                 IconButton {
+                    visible: !root.veryCompact
                     iconName: "sparkles"
                     iconSize: 15
                     buttonSize: 32
@@ -168,6 +184,7 @@ Item {
                 }
 
                 IconButton {
+                    visible: !root.veryCompact
                     iconName: "activity"
                     iconSize: 15
                     buttonSize: 32
@@ -220,10 +237,11 @@ Item {
     // BOTTOM FLOATING GLASS TRANSPORT DOCK
     GlassPanel {
         id: transportDock
+        visible: !((root.drawerOpen || root.bezzOpen) && root.width < 760)
         backdropSource: root.backdropSource
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.horizontalCenterOffset: {
-            if (root.miniMode)
+            if (root.miniMode || !root.dockCanOffset)
                 return 0
             if (root.bezzOpen && !root.drawerOpen)
                 return root.rightToLeft ? 196 : -196
@@ -322,10 +340,10 @@ Item {
                 onClicked: backend.muted = !backend.muted
             }
 
-            // Custom sleek volume slider (zero Material chrome)
+            // Custom sleek volume slider (zero Material chrome; hides on narrow tiles where wheel-volume shines)
             Basic.Slider {
                 id: volSlider
-                visible: !root.miniMode
+                visible: !root.miniMode && !root.compactWidth
                 from: 0.0
                 to: 1.0
                 value: backend.muted ? 0.0 : backend.volume
@@ -373,7 +391,7 @@ Item {
             }
 
             IconButton {
-                visible: !root.miniMode
+                visible: !root.miniMode && !root.veryCompact
                 iconName: "refresh"
                 iconSize: 15
                 buttonSize: 34
@@ -405,7 +423,7 @@ Item {
             }
 
             IconButton {
-                visible: !root.miniMode
+                visible: !root.miniMode && !root.compactWidth
                 iconName: "keyboard"
                 iconSize: 15
                 buttonSize: 34
