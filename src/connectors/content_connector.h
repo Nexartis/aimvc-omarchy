@@ -93,9 +93,11 @@ public:
     void expandFromSeedsAsync(const QList<MediaItem> &seeds, const QString &fallbackQuery, int targetNewItems,
                               SearchCallback cb);
     void resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb);
+    void invalidateCachedUrl(const QString &sourceUri);
     void probeStreamAsync(const QString &url, ProbeCallback cb);
 
     // Pure deterministic parsers exposed for offline unit testing.
+    static QStringList youtubeResolveArgs(const QString &sourceUri, int maxResolution, int tier);
     static QList<MediaItem> parseYtDlpFlatJsonLines(const QByteArray &ndjson);
     static QList<MediaItem> parseYoutubeAtomFeed(const QByteArray &xmlBytes);
     static QList<MediaItem> parseSepiaSearchJson(const QByteArray &jsonBytes);
@@ -118,6 +120,7 @@ private:
     };
 
     void searchIptvOrgAsync(const QString &query, int limit, std::function<void(const QList<MediaItem> &)> cb);
+    void resolveYoutubeTierAsync(const QString &ytDlpBin, const QString &sourceUri, int tier, ResolveCallback cb);
 
     QNetworkAccessManager m_network;
     QHash<QString, CachedUrl> m_urlCache;

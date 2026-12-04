@@ -897,7 +897,7 @@ QJsonArray BezzController::mcpToolSpecs() {
               {QStringLiteral("tune"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}},
              {QStringLiteral("title"), QStringLiteral("items")}),
         spec(QStringLiteral("bezz_playback_control"),
-             QStringLiteral("Control local playback: play, pause, play_pause, next_channel, prev_channel, skip_track, mute, unmute."),
+             QStringLiteral("Control local playback: play, pause, play_pause, next_channel, prev_channel, skip_track, prev_track, reload, stop, mute, unmute."),
              {{QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}},
              {QStringLiteral("action")}),
         spec(QStringLiteral("bezz_remove_channel"),
@@ -1017,7 +1017,22 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("activeModelId"), activeModelId()},
             {QStringLiteral("currentChannelId"), m_backend->currentChannelId()},
             {QStringLiteral("currentTitle"), m_backend->currentTitle()},
+            {QStringLiteral("currentIsSmart"), m_backend->currentIsSmart()},
+            {QStringLiteral("currentSmartTrackTitle"), m_backend->currentSmartTrackTitle()},
+            {QStringLiteral("currentSmartTrackPosition"), m_backend->currentSmartTrackPosition()},
+            {QStringLiteral("playbackRequested"), m_backend->playbackRequested()},
             {QStringLiteral("playing"), m_backend->playing()},
+            {QStringLiteral("loading"), m_backend->loading()},
+            {QStringLiteral("statusText"), m_backend->statusText()},
+            {QStringLiteral("errorText"), m_backend->errorText()},
+            {QStringLiteral("activeStreamHost"), m_backend->activeStreamUrl().host()},
+            {QStringLiteral("videoResolution"), m_backend->videoResolution()},
+            {QStringLiteral("videoCodec"), m_backend->videoCodec()},
+            {QStringLiteral("audioCodec"), m_backend->audioCodec()},
+            {QStringLiteral("bufferProgress"), m_backend->bufferProgress()},
+            {QStringLiteral("casting"), m_cast ? m_cast->casting() : false},
+            {QStringLiteral("activeCastDevice"), m_cast ? m_cast->activeDeviceName() : QString()},
+            {QStringLiteral("relayActive"), m_cast ? m_cast->relayActive() : false},
             {QStringLiteral("totalChannels"), m_backend->totalChannelCount()},
             {QStringLiteral("smartChannels"), m_backend->smartChannelCount()},
             {QStringLiteral("connectors"), QJsonObject::fromVariantMap(m_backend->connectors()->statusMap())},
@@ -1082,6 +1097,12 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             m_backend->previousChannel();
         else if (act == QStringLiteral("skip_track"))
             m_backend->skipSmartTrack();
+        else if (act == QStringLiteral("prev_track"))
+            m_backend->previousSmartTrack();
+        else if (act == QStringLiteral("reload"))
+            m_backend->reloadCurrent();
+        else if (act == QStringLiteral("stop"))
+            m_backend->stopPlayback();
         else if (act == QStringLiteral("mute"))
             m_backend->setMuted(true);
         else if (act == QStringLiteral("unmute"))

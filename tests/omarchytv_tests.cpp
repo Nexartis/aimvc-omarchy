@@ -999,6 +999,71 @@ private slots:
         QVERIFY(!cm.relayActive());
     }
 
+    void smartPlaylistPlaybackHardening() {
+        // 1. YouTube multi-tier resolver args: Tier 0 uses ad-gate-free web_embedded 1080p HLS; Tier 1 prefers m3u8 fallback.
+        const QStringList t0 = ConnectorManager::youtubeResolveArgs("https://www.youtube.com/watch?v=69lmLakvDdE", 1080, 0);
+        QVERIFY(t0.contains("youtube:player_client=web_embedded"));
+        QVERIFY(t0.contains("--no-playlist"));
+        QVERIFY(t0.contains("best[height<=1080]/best"));
+
+        const QStringList t1 = ConnectorManager::youtubeResolveArgs("https://www.youtube.com/watch?v=69lmLakvDdE", 1080, 1);
+        QVERIFY(!t1.contains("youtube:player_client=web_embedded"));
+        QVERIFY(t1.contains("best[protocol^=m3u8][height<=1080]/best[ext=mp4][height<=1080]/best[height<=1080]/best"));
+
+        // 2. Archive.org metadata picker keeps _512kb.mp4 / .webm as fallback instead of returning empty.
+        const QString lowMp4 = ConnectorManager::pickArchiveMp4FromMetadata(
+            "demo_item", "{\"files\":[{\"name\":\"clip_512kb.mp4\",\"format\":\"512Kb MPEG4\"}]}");
+        QCOMPARE(lowMp4, QString("https://archive.org/download/demo_item/clip_512kb.mp4"));
+
+        const QString webmFallback = ConnectorManager::pickArchiveMp4FromMetadata(
+            "demo_item", "{\"files\":[{\"name\":\"talk.webm\",\"format\":\"WebM\"}]}");
+        QCOMPARE(webmFallback, QString("https://archive.org/download/demo_item/talk.webm"));
+
+        // 3. Smart channel self-healing: 1st error retries current track, 2nd error auto-skips to next track.
+        QTemporaryDir cfgDir, stDir, dDir;
+        Backend be(cfgDir.path());
+        SmartChannel sc;
+        sc.title = "Resilient Mix";
+        MediaItem m1;
+        m1.id = "t1";
+        m1.connector = "iptv";
+        m1.title = "Broken Track";
+        m1.sourceUri = "https://example.invalid/broken.m3u8";
+        m1.playableUrl = "https://example.invalid/broken.m3u8";
+        MediaItem m2;
+        m2.id = "t2";
+        m2.connector = "iptv";
+        m2.title = "Healthy Track";
+        m2.sourceUri = "https://example.com/healthy.m3u8";
+        m2.playableUrl = "https://example.com/healthy.m3u8";
+        sc.items = {m1, m2};
+        const QString scId = be.saveSmartChannel(sc);
+        QVERIFY(be.tuneChannelById(scId));
+        QCOMPARE(be.currentSmartTrackTitle(), QString("Broken Track"));
+
+        // 1st error -> retries track 1 with fresh resolution (no error overlay yet).
+        be.reportPlaybackError("Could not open file");
+        QCOMPARE(be.currentSmartTrackTitle(), QString("Broken Track"));
+        QVERIFY(be.errorText().isEmpty());
+
+        // 2nd error -> auto-skips cleanly to track 2!
+        be.reportPlaybackError("Could not open file");
+        QCOMPARE(be.currentSmartTrackTitle(), QString("Healthy Track"));
+        QCOMPARE(be.activeStreamUrl(), QUrl("https://example.com/healthy.m3u8"));
+        QVERIFY(be.errorText().isEmpty());
+
+        // 4. Enriched Bezz MCP telemetry includes live playback diagnostics.
+        BezzController bezz(&be, stDir.path(), dDir.path(), true, false);
+        const QJsonObject st = bezz.invokeMcpTool("bezz_get_state", {});
+        QVERIFY(st.value("ok").toBool());
+        QVERIFY(st.value("currentIsSmart").toBool());
+        QCOMPARE(st.value("currentSmartTrackTitle").toString(), QString("Healthy Track"));
+        QCOMPARE(st.value("currentSmartTrackPosition").toString(), QString("2/2"));
+        QCOMPARE(st.value("activeStreamHost").toString(), QString("example.com"));
+        QVERIFY(st.contains("errorText"));
+        QVERIFY(st.contains("videoResolution"));
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

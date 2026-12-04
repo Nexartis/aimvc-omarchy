@@ -308,6 +308,7 @@
   "Resolving %1...": "Resolving %1...",
   "Resume": "Resume",
   "Retry": "Retry",
+  "Retrying %1...": "Retrying %1...",
   "Revoke": "Revoke",
   "Run Bezz with your selected Omarchy agent (ACP or headless CLI)": "Run Bezz with your selected Omarchy agent (ACP or headless CLI)",
   "Safe local channel building": "Safe local channel building",
@@ -356,6 +357,8 @@
     "other": "Shuffled %Ln items"
   },
   "Sign in once with your email to unlock 24/7 AI Music Video Channel": "Sign in once with your email to unlock 24/7 AI Music Video Channel",
+  "Skip track": "Skip track",
+  "Skipped unavailable track: %1": "Skipped unavailable track: %1",
   "Smart": "Smart",
   "Softly bleed video edge colors into the canvas backdrop": "Softly bleed video edge colors into the canvas backdrop",
   "Spinning hot on your **AIMVC & Personal Archive** lineup right now:": "Spinning hot on your **AIMVC & Personal Archive** lineup right now:",

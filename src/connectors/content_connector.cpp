@@ -429,18 +429,27 @@ QString ConnectorManager::pickArchiveMp4FromMetadata(const QString &identifier, 
         const QJsonObject f = v.toObject();
         const QString name = f.value(QStringLiteral("name")).toString();
         const QString format = f.value(QStringLiteral("format")).toString().toLower();
-        if (!name.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive) && !format.contains(QStringLiteral("mpeg4")))
+        const bool isMp4 = name.endsWith(QStringLiteral(".mp4"), Qt::CaseInsensitive)
+                           || format.contains(QStringLiteral("mpeg4"));
+        const bool isAltVideo = name.endsWith(QStringLiteral(".webm"), Qt::CaseInsensitive)
+                                || name.endsWith(QStringLiteral(".mkv"), Qt::CaseInsensitive)
+                                || name.endsWith(QStringLiteral(".mov"), Qt::CaseInsensitive)
+                                || name.endsWith(QStringLiteral(".ogv"), Qt::CaseInsensitive);
+        if (!isMp4 && !isAltVideo)
             continue;
+
+        int score = isMp4 ? 10 : 4;
         if (name.contains(QStringLiteral("_512kb"), Qt::CaseInsensitive))
-            continue;
-        int score = 10;
-        if (format.contains(QStringLiteral("h.264")) || format.contains(QStringLiteral("mpeg4")))
-            score += 20;
-        if (name.contains(QStringLiteral("720")) || name.contains(QStringLiteral("1080")))
-            score += 15;
-        const qint64 sz = f.value(QStringLiteral("size")).toString().toLongLong();
-        if (sz > 5 * 1024 * 1024)
-            score += 5;
+            score = 2; // Keep as last-resort fallback instead of failing completely
+        else {
+            if (format.contains(QStringLiteral("h.264")) || format.contains(QStringLiteral("mpeg4")))
+                score += 20;
+            if (name.contains(QStringLiteral("720")) || name.contains(QStringLiteral("1080")))
+                score += 15;
+            const qint64 sz = f.value(QStringLiteral("size")).toString().toLongLong();
+            if (sz > 5 * 1024 * 1024)
+                score += 5;
+        }
         if (score > bestScore) {
             bestScore = score;
             bestName = name;
@@ -1073,6 +1082,80 @@ void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const
     }
 }
 
+void ConnectorManager::invalidateCachedUrl(const QString &sourceUri) {
+    if (!sourceUri.isEmpty())
+        m_urlCache.remove(sourceUri);
+}
+
+QStringList ConnectorManager::youtubeResolveArgs(const QString &sourceUri, int maxResolution, int tier) {
+    // Tier 0 (Primary): `web_embedded` returns instant, ad-gate-free muxed H.264 + AAC HLS
+    // up to 1080p that Qt6 Multimedia & LAN Cast receivers play natively with zero 403 errors.
+    // Tier 1 (Fallback for embed-disabled videos): default client preferring m3u8 HLS first
+    // over progressive `itag=18` MP4.
+    if (tier == 0) {
+        const QString fmt = QStringLiteral("best[height<=%1]/best").arg(maxResolution);
+        return {QStringLiteral("--no-warnings"),
+                QStringLiteral("--no-playlist"),
+                QStringLiteral("--extractor-args"),
+                QStringLiteral("youtube:player_client=web_embedded"),
+                QStringLiteral("-g"),
+                QStringLiteral("-f"),
+                fmt,
+                QStringLiteral("--"),
+                sourceUri};
+    }
+    const QString fmt =
+        QStringLiteral("best[protocol^=m3u8][height<=%1]/best[ext=mp4][height<=%1]/best[height<=%1]/best")
+            .arg(maxResolution);
+    return {QStringLiteral("--no-warnings"),
+            QStringLiteral("--no-playlist"),
+            QStringLiteral("-g"),
+            QStringLiteral("-f"),
+            fmt,
+            QStringLiteral("--"),
+            sourceUri};
+}
+
+void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QString &sourceUri, int tier,
+                                               ResolveCallback cb) {
+    auto *proc = new QProcess(this);
+    auto *killTimer = new QTimer(proc);
+    killTimer->setSingleShot(true);
+    killTimer->setInterval(18000);
+    connect(killTimer, &QTimer::timeout, proc, [proc] {
+        if (proc->state() != QProcess::NotRunning)
+            proc->kill();
+    });
+
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc, killTimer, ytDlpBin, sourceUri, tier, cb](int code, QProcess::ExitStatus status) {
+                killTimer->stop();
+                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                proc->deleteLater();
+                const QString firstLine = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts).value(0).trimmed();
+                if (status == QProcess::NormalExit && code == 0 && firstLine.startsWith(QStringLiteral("http"))) {
+                    const QUrl resolved(firstLine);
+                    m_urlCache.insert(sourceUri, {resolved, QDateTime::currentMSecsSinceEpoch() + 20 * 60 * 1000});
+                    cb(true, resolved, {});
+                    return;
+                }
+                if (tier == 0) {
+                    // Embed-disabled or region-specific fallback: retry with default client.
+                    resolveYoutubeTierAsync(ytDlpBin, sourceUri, 1, cb);
+                    return;
+                }
+                cb(false, {}, err.isEmpty() ? QStringLiteral("Could not resolve YouTube stream") : err.left(180));
+            });
+    connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, cb](QProcess::ProcessError) {
+        killTimer->stop();
+        proc->deleteLater();
+        cb(false, {}, QStringLiteral("yt-dlp process failed"));
+    });
+    killTimer->start();
+    proc->start(ytDlpBin, youtubeResolveArgs(sourceUri, m_maxResolution, tier));
+}
+
 void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb) {
     if (!item.playableUrl.isEmpty()
         && (item.playableUrl.startsWith(QStringLiteral("file://"))
@@ -1134,7 +1217,8 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
         return;
     }
 
-    // 3. YouTube just-in-time single-stream resolution via yt-dlp
+    // 3. YouTube just-in-time single-stream resolution via multi-tier yt-dlp
+    //    (Tier 0: web_embedded 1080p H.264+AAC HLS; Tier 1: default HLS/MP4 fallback).
     if (item.connector == QStringLiteral("youtube") || item.sourceUri.contains(QStringLiteral("youtube.com"))
         || item.sourceUri.contains(QStringLiteral("youtu.be"))) {
         if (!item.sourceUri.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
@@ -1147,39 +1231,7 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             cb(false, {}, QStringLiteral("yt-dlp not installed"));
             return;
         }
-        auto *proc = new QProcess(this);
-        auto *killTimer = new QTimer(proc);
-        killTimer->setSingleShot(true);
-        killTimer->setInterval(15000);
-        connect(killTimer, &QTimer::timeout, proc, [proc] {
-            if (proc->state() != QProcess::NotRunning)
-                proc->kill();
-        });
-        const QString fmt = QStringLiteral("best[ext=mp4][height<=%1]/best[height<=%1]/best").arg(m_maxResolution);
-        const QString key = item.sourceUri;
-        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, killTimer, key, cb](int code, QProcess::ExitStatus status) {
-                    killTimer->stop();
-                    const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
-                    const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-                    proc->deleteLater();
-                    const QString firstLine = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts).value(0).trimmed();
-                    if (status == QProcess::NormalExit && code == 0 && firstLine.startsWith(QStringLiteral("http"))) {
-                        const QUrl resolved(firstLine);
-                        m_urlCache.insert(key, {resolved, QDateTime::currentMSecsSinceEpoch() + 25 * 60 * 1000});
-                        cb(true, resolved, {});
-                    } else {
-                        cb(false, {}, err.isEmpty() ? QStringLiteral("Could not resolve YouTube stream") : err.left(180));
-                    }
-                });
-        connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, cb](QProcess::ProcessError) {
-            killTimer->stop();
-            proc->deleteLater();
-            cb(false, {}, QStringLiteral("yt-dlp process failed"));
-        });
-        killTimer->start();
-        proc->start(ytDlpBin, {QStringLiteral("-g"), QStringLiteral("--no-warnings"),
-                               QStringLiteral("-f"), fmt, QStringLiteral("--"), item.sourceUri});
+        resolveYoutubeTierAsync(ytDlpBin, item.sourceUri, 0, cb);
         return;
     }
 

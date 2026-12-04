@@ -668,6 +668,14 @@ Item {
                 }
 
                 ActionButton {
+                    visible: backend.currentIsSmart
+                    variant: "subtle"
+                    iconName: "skip-forward"
+                    text: qsTr("Skip track")
+                    onClicked: backend.skipSmartTrack()
+                }
+
+                ActionButton {
                     variant: "subtle"
                     iconName: "settings"
                     text: qsTr("Channel settings")

@@ -328,6 +328,7 @@ private:
     void bootstrapMvcSession(int targetIndex, bool isRetry);
     void tuneSmartChannelIndex(int targetIndex);
     void resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel);
+    bool tryRecoverSmartTrack(const QString &reason);
     void prefetchNextSmartItem(const SmartChannel &sc);
     void fetchM3uUrl(const QString &url);
     void fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback);
@@ -419,4 +420,7 @@ private:
     QElapsedTimer m_lastBootstrapTimer;
     bool m_hasBootstrapped = false;
     int m_requestGen = 0;
+    int m_smartRetryCount = 0;
+    int m_smartConsecutiveSkips = 0;
+    QString m_activeSmartSourceUri;
 };

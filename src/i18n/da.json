@@ -308,6 +308,7 @@
   "Resolving %1...": "Henter %1...",
   "Resume": "Genoptag",
   "Retry": "Prøv igen",
+  "Retrying %1...": "Prøver %1 igen...",
   "Revoke": "Tilbagekald",
   "Run Bezz with your selected Omarchy agent (ACP or headless CLI)": "Kør Bezz med din valgte Omarchy-agent (ACP eller headless CLI)",
   "Safe local channel building": "Sikker lokal kanalopbygning",
@@ -356,6 +357,8 @@
     "other": "Blandede %Ln indslag"
   },
   "Sign in once with your email to unlock 24/7 AI Music Video Channel": "Log ind én gang med din e-mail for at låse op for 24/7 AI Music Video Channel",
+  "Skip track": "Spring nummer over",
+  "Skipped unavailable track: %1": "Sprang utilgængeligt nummer over: %1",
   "Smart": "Smarte",
   "Softly bleed video edge colors into the canvas backdrop": "Lad videokantfarver gløde blødt i baggrunden",
   "Spinning hot on your **AIMVC & Personal Archive** lineup right now:": "Kører varmt på din **AIMVC & Personlige Arkiv**-oversigt lige nu:",

@@ -469,6 +469,10 @@ void Backend::setPlaying(bool playing) {
     if (m_playing == playing)
         return;
     m_playing = playing;
+    if (playing) {
+        m_smartRetryCount = 0;
+        m_smartConsecutiveSkips = 0;
+    }
     emit playbackStateChanged();
 }
 
@@ -1285,6 +1289,8 @@ void Backend::tuneChannel(int index, bool fromAgent) {
         return;
     }
     if (ch.kind == QStringLiteral("smart")) {
+        m_smartRetryCount = 0;
+        m_smartConsecutiveSkips = 0;
         tuneSmartChannelIndex(index);
         return;
     }
@@ -1335,7 +1341,8 @@ void Backend::tuneSmartChannelIndex(int targetIndex) {
 void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel) {
     m_loading = true;
     m_errorText.clear();
-    m_statusText = tr("Resolving %1...").arg(item.title);
+    m_activeSmartSourceUri = item.sourceUri;
+    m_statusText = m_smartRetryCount > 0 ? tr("Retrying %1...").arg(item.title) : tr("Resolving %1...").arg(item.title);
     m_sessionOriginActive = QUrl(item.sourceUri).host();
     m_sessionMode = sessionLabel;
     emit statusChanged();
@@ -1346,8 +1353,11 @@ void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &
         if (gen != m_requestGen)
             return;
         if (!ok || !url.isValid()) {
+            const QString reason = err.isEmpty() ? tr("Could not resolve media stream") : err;
+            if (tryRecoverSmartTrack(reason))
+                return;
             m_loading = false;
-            m_errorText = err.isEmpty() ? tr("Could not resolve media stream") : err;
+            m_errorText = reason;
             emit statusChanged();
             return;
         }
@@ -1361,6 +1371,46 @@ void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &
     });
 }
 
+bool Backend::tryRecoverSmartTrack(const QString &reason) {
+    if (!currentIsSmart())
+        return false;
+    SmartChannel *sc = findSmartChannelMut(currentChannelId());
+    if (!sc || sc->items.isEmpty())
+        return false;
+
+    const int n = static_cast<int>(sc->items.size());
+    sc->cursor = qBound(0, sc->cursor, n - 1);
+    const MediaItem failedItem = sc->items.at(sc->cursor);
+
+    // Always bust any stale cached stream URL on failure.
+    m_connectors.invalidateCachedUrl(failedItem.sourceUri);
+
+    // 1. Retry once with a fresh resolution in case the cached signed URL expired.
+    if (m_smartRetryCount < 1) {
+        ++m_smartRetryCount;
+        const int gen = ++m_requestGen;
+        m_activeStreamUrl = QUrl();
+        resolveAndPlayItem(failedItem, gen, QStringLiteral("Bezz Smart · ") + failedItem.connector.toUpper());
+        return true;
+    }
+
+    // 2. Auto-skip over dead/geo-blocked tracks (bounded so we never spin forever).
+    const int maxSkips = qMin(n - 1, 4);
+    if (n > 1 && m_smartConsecutiveSkips < maxSkips) {
+        ++m_smartConsecutiveSkips;
+        m_smartRetryCount = 0;
+        sc->cursor = (sc->cursor + 1) % n;
+        saveSmartChannels();
+        m_activeStreamUrl = QUrl();
+        showToast(tr("Skipped unavailable track: %1").arg(failedItem.title), QStringLiteral("info"));
+        tuneSmartChannelIndex(m_currentIndex);
+        return true;
+    }
+
+    Q_UNUSED(reason);
+    return false;
+}
+
 void Backend::prefetchNextSmartItem(const SmartChannel &sc) {
     if (sc.items.size() < 2)
         return;
@@ -1371,6 +1421,8 @@ void Backend::prefetchNextSmartItem(const SmartChannel &sc) {
 void Backend::skipSmartTrack() {
     if (!currentIsSmart())
         return;
+    m_smartRetryCount = 0;
+    m_smartConsecutiveSkips = 0;
     const QString id = currentChannelId();
     for (SmartChannel &sc : m_smartChannels) {
         if (sc.id == id && !sc.items.isEmpty()) {
@@ -1394,6 +1446,8 @@ void Backend::skipSmartTrack() {
 void Backend::previousSmartTrack() {
     if (!currentIsSmart())
         return;
+    m_smartRetryCount = 0;
+    m_smartConsecutiveSkips = 0;
     const QString id = currentChannelId();
     for (SmartChannel &sc : m_smartChannels) {
         if (sc.id == id && !sc.items.isEmpty()) {
@@ -1460,6 +1514,8 @@ void Backend::previousChannel() {
 
 void Backend::reloadCurrent() {
     if (m_currentIndex >= 0 && m_currentIndex < m_channels.size()) {
+        if (!m_activeSmartSourceUri.isEmpty())
+            m_connectors.invalidateCachedUrl(m_activeSmartSourceUri);
         showToast(tr("Reloading stream..."));
         tuneChannel(m_currentIndex);
     }
@@ -1485,6 +1541,8 @@ void Backend::reportPlaybackError(const QString &detail) {
         bootstrapMvcSession(m_currentIndex, true);
         return;
     }
+    if (tryRecoverSmartTrack(detail))
+        return;
     m_loading = false;
     m_playing = false;
     m_errorText = detail.isEmpty() ? tr("Playback error") : detail;
