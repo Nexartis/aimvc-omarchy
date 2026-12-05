@@ -45,7 +45,7 @@ Item {
     }
 
     property bool commentFocused: false
-    property Item activeCommentField: null
+    property SearchField activeCommentField: null
     readonly property bool searchFocused: root.open && (searchField.activeFocusField
                                                         || discoverSearchField.activeFocusField
                                                         || root.commentFocused)
