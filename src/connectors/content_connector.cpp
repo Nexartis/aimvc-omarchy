@@ -23,7 +23,7 @@
 
 namespace {
 
-constexpr const char *kUa = "AIMVC-Omarchy/0.5.0 (+https://github.com/Nexartis/aimvc-omarchy)";
+constexpr const char *kUa = "AIMVC-Omarchy/0.5.1 (+https://github.com/Nexartis/aimvc-omarchy)";
 
 bool isAllowedLocalMediaSuffix(const QString &suffix) {
     const QString s = suffix.toLower();

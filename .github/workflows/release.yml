@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.5.0)'
+        description: 'Release tag (e.g. v0.5.1)'
         required: false
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
           su builder -c 'bin/build'
           su builder -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'
           VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="0.5.0"
+          [ -z "$VER" ] && VER="0.5.1"
           STAGE="dist/aimvc-omarchy-${VER}-arch-x86_64"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
@@ -81,7 +81,7 @@ jobs:
       - name: Package release tarball
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="0.5.0"
+          [ -z "$VER" ] && VER="0.5.1"
           STAGE="dist/aimvc-omarchy-${VER}-linux-${{ matrix.arch }}"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts

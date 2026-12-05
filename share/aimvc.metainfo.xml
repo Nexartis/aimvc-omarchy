@@ -33,6 +33,11 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.5.1" date="2026-12-05">
+      <description>
+        <p>Launch polish release: 26 Bezz MCP tools with full crate management, hardened Wayland/Qt 6.12 hover and Zen Mode controls, split-sheet and upload thread-safety fixes, and SSRF/socket security hardening.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-05">
       <description>
         <p>Community Playlist Hub (Discover, ratings, comments), bulletproof Wayland hover controls, Hyprland tiled/floating restoration, full Bezz crate management, and security hardening.</p>

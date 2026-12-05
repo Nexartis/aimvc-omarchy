@@ -8,7 +8,7 @@
 struct AppIdentity {
     QString appId = QStringLiteral("aimvc");
     QString displayName = QStringLiteral("AI Music Video Channel");
-    QString version = QStringLiteral("0.5.0");
+    QString version = QStringLiteral("0.5.1");
     QString configFolder = QStringLiteral("aimvc");
     QString mcpServerName = QStringLiteral("aimvc");
     QString toolPrefix = QStringLiteral("bezz_");
