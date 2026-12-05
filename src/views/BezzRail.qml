@@ -2,11 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// Bezz — Right-side frosted-glass Omarchy Agent OS Co-Drive Rail.
-// Features an animated VJ audio-equalizer avatar, Observe/Co-Drive/Autopilot,
-// instant Take the Wheel, OS Grant badge, Surprise Me crate-digger, rich
-// StyledText replies, and interactive Playlist Cards with Watch, Save, Edit
-// (Playlist Studio), and Share actions.
+// Bezz — Clean, contextual AI VJ & crate-digging rail.
+// Configuration (harness, model, driving mode, OS grant, connectors) lives in Settings.
 Item {
     id: root
 
@@ -78,24 +75,29 @@ Item {
         borderColor: root.tiled ? "transparent" : theme.glassBorder
         cornerRadius: root.tiled ? 0 : (theme.cardRadius > 0 ? theme.cardRadius : 14)
 
+        // Absorb stray clicks on rail whitespace so they never fall through to CinemaStage.
+        MouseArea {
+            anchors.fill: parent
+        }
+
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: root.width < 340 ? Tokens.spaceMd : Tokens.spaceLg
-            spacing: Tokens.spaceMd
+            anchors.margins: (root.width < 340 || root.height < 280) ? Tokens.spaceSm : Tokens.spaceLg
+            spacing: root.height < 280 ? Tokens.spaceSm : Tokens.spaceMd
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Top Header Bar with animated 3-bar VJ Equalizer Avatar
+            // Clean Minimal Header: Animated EQ Avatar + "Bezz" + Contextual Utility Icons
             RowLayout {
                 Layout.fillWidth: true
                 Layout.maximumWidth: parent.width
-                spacing: 6
+                spacing: 8
 
                 // Animated VJ EQ Avatar badge
                 Rectangle {
                     id: eqAvatar
-                    implicitWidth: 28
-                    implicitHeight: 28
+                    implicitWidth: 26
+                    implicitHeight: 26
                     radius: 8
                     color: bezz.wheelHeld
                          ? Qt.rgba(theme.warningColor.r, theme.warningColor.g, theme.warningColor.b, 0.22)
@@ -109,51 +111,31 @@ Item {
                         anchors.centerIn: parent
                         running: root.open && bezz.busy
                         muted: bezz.wheelHeld
-                        barWidth: 3
+                        barWidth: 2.5
                         barColor: bezz.wheelHeld
                                   ? theme.warningColor
                                   : (bezz.busy ? theme.accentForeground : theme.accent)
                     }
                 }
 
-                ColumnLayout {
-                    spacing: 0
-
-                    Text {
-                        text: "Bezz"
-                        font.family: Tokens.sansFamily
-                        font.pixelSize: Tokens.fontTitle
-                        font.weight: Font.Bold
-                        color: theme.foreground
-                    }
-                }
-
-                PillBadge {
-                    visible: root.width >= 310
-                    Layout.minimumWidth: 0
-                    Layout.maximumWidth: root.width < 430 ? 112 : 146
-                    maxWidth: root.width < 430 ? 112 : 146
-                    text: bezz.effectiveHarnessBadge
-                    variant: bezz.osAgentActive ? "accent" : "mono"
-                }
-
-                PillBadge {
-                    visible: bezz.mcpRunning && root.width >= 440
-                    text: "MCP"
-                    variant: "mono"
+                Text {
+                    text: "Bezz"
+                    font.family: Tokens.sansFamily
+                    font.pixelSize: Tokens.fontTitle
+                    font.weight: Font.Bold
+                    color: theme.foreground
                 }
 
                 Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
-                ActionButton {
+                IconButton {
                     objectName: "bezzOsGrantBtn"
-                    variant: bezz.consentGranted ? "ghost" : "subtle"
+                    visible: !bezz.consentGranted
                     iconName: "shield"
                     iconSize: 13
-                    text: root.width >= 435 ? qsTr("OS Grant") : ""
-                    implicitHeight: 28
-                    leftPadding: root.width >= 435 ? 10 : 8
-                    rightPadding: root.width >= 435 ? 10 : 8
+                    buttonSize: 28
+                    circular: true
+                    tooltip: qsTr("Bezz OS Agent permissions")
                     onClicked: root.openConsentRequested()
                 }
 
@@ -178,192 +160,41 @@ Item {
                 }
             }
 
-            // Authority Mode Selector (Observe / Co-Drive / Autopilot) + Take the Wheel
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Tokens.spaceSm
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 32
-                    radius: theme.controlRadius > 0 ? theme.controlRadius : 8
-                    color: theme.surface2
-                    border.width: 1
-                    border.color: theme.hairline
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 3
-                        spacing: 3
-
-                        Repeater {
-                            model: [
-                                { key: "observe", label: qsTr("Observe") },
-                                { key: "codrive", label: qsTr("Co-Drive") },
-                                { key: "autopilot", label: qsTr("Autopilot") }
-                            ]
-
-                            Rectangle {
-                                required property var modelData
-                                readonly property bool active: bezz.drivingMode === modelData.key
-
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                radius: theme.controlRadius > 0 ? Math.max(4, theme.controlRadius - 2) : 6
-                                color: active ? theme.accent : "transparent"
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: modelData.label
-                                    font.family: Tokens.sansFamily
-                                    font.pixelSize: Tokens.fontCaption
-                                    font.weight: active ? Font.DemiBold : Font.Medium
-                                    color: active ? theme.accentForeground : theme.secondaryText
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: bezz.drivingMode = modelData.key
-                                }
-                            }
-                        }
-                    }
-                }
-
-                ActionButton {
-                    visible: bezz.wheelHeld
-                    variant: "primary"
-                    text: qsTr("Resume")
-                    implicitHeight: 32
-                    leftPadding: 10
-                    rightPadding: 10
-                    onClicked: bezz.resumeAgent()
-                }
-            }
-
-            // Take-the-wheel status banner
+            // Contextual Take-the-wheel banner (zero space unless operator took the wheel)
             Rectangle {
                 visible: bezz.wheelHeld
                 Layout.fillWidth: true
-                implicitHeight: 30
-                radius: theme.controlRadius > 0 ? theme.controlRadius : 6
-                color: Qt.rgba(theme.warningColor.r, theme.warningColor.g, theme.warningColor.b, 0.16)
+                implicitHeight: 34
+                radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+                color: Qt.rgba(theme.warningColor.r, theme.warningColor.g, theme.warningColor.b, 0.14)
                 border.width: 1
-                border.color: Qt.rgba(theme.warningColor.r, theme.warningColor.g, theme.warningColor.b, 0.45)
+                border.color: Qt.rgba(theme.warningColor.r, theme.warningColor.g, theme.warningColor.b, 0.42)
 
-                Text {
-                    anchors.centerIn: parent
-                    text: qsTr("Operator holds the wheel — Bezz is observing")
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontCaption
-                    font.weight: Font.Medium
-                    color: theme.warningColor
-                    elide: Text.ElideRight
-                    width: parent.width - 16
-                    horizontalAlignment: Text.AlignHCenter
-                }
-            }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 6
+                    spacing: 8
 
-            // Quick starter prompt chips + Surprise Me crate-digger
-            Flickable {
-                Layout.fillWidth: true
-                implicitHeight: 28
-                contentWidth: chipsRow.implicitWidth
-                contentHeight: 28
-                clip: true
-
-                Row {
-                    id: chipsRow
-                    spacing: 6
-
-                    // Featured Surprise Me crate-digger chip
-                    Rectangle {
-                        height: 26
-                        width: surpriseRow.implicitWidth + 18
-                        radius: theme.radius > 0 ? Math.min(theme.radius, 13) : 6
-                        color: surpriseArea.containsMouse ? theme.accent : theme.accentSoft
-                        border.width: 1
-                        border.color: theme.accent
-                        opacity: bezz.busy ? 0.55 : 1.0
-
-                        Row {
-                            id: surpriseRow
-                            anchors.centerIn: parent
-                            spacing: 5
-
-                            Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: "sparkles"
-                                size: 11
-                                color: surpriseArea.containsMouse ? theme.accentForeground : theme.accent
-                            }
-
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: qsTr("Surprise Me")
-                                font.family: Tokens.sansFamily
-                                font.pixelSize: Tokens.fontCaption
-                                font.weight: Font.DemiBold
-                                color: surpriseArea.containsMouse ? theme.accentForeground : theme.accent
-                            }
-                        }
-
-                        MouseArea {
-                            id: surpriseArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !bezz.busy
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: bezz.surpriseMe()
-                        }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("You have the wheel — Bezz paused")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontCaption
+                        font.weight: Font.Medium
+                        color: theme.warningColor
+                        elide: Text.ElideRight
                     }
 
-                    Repeater {
-                        model: [
-                            { label: qsTr("What's on AIMVC?"), prompt: "What's live right now on AIMVC?" },
-                            { label: qsTr("Archive NASA 4K"), prompt: "Build a NASA 4K spacewalks and Earth views VoD archive" },
-                            { label: qsTr("CCC Tech Archive"), prompt: "Build a Linux and Wayland talks archive from CCC" },
-                            { label: qsTr("PeerTube Synthwave"), prompt: "Build a synthwave live visuals archive on PeerTube and YouTube" },
-                            { label: qsTr("Classic Sci-Fi Vault"), prompt: "Find classic sci-fi movies on Internet Archive" }
-                        ]
-
-                        Rectangle {
-                            required property var modelData
-                            height: 26
-                            width: chipLbl.implicitWidth + 18
-                            radius: theme.radius > 0 ? Math.min(theme.radius, 13) : 6
-                            color: chipArea.containsMouse ? theme.surfaceRaised : theme.surface2
-                            border.width: 1
-                            border.color: theme.hairline
-                            opacity: bezz.busy ? 0.55 : 1.0
-
-                            Text {
-                                id: chipLbl
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                font.family: Tokens.sansFamily
-                                font.pixelSize: Tokens.fontCaption
-                                color: theme.secondaryText
-                            }
-
-                            MouseArea {
-                                id: chipArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !bezz.busy
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: bezz.sendMessage(modelData.prompt)
-                            }
-                        }
+                    ActionButton {
+                        variant: "primary"
+                        text: qsTr("Resume")
+                        implicitHeight: 24
+                        leftPadding: 10
+                        rightPadding: 10
+                        onClicked: bezz.resumeAgent()
                     }
                 }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 1
-                color: theme.hairline
             }
 
             // Conversation & Declarative Smart Channel Cards feed
@@ -390,10 +221,10 @@ Item {
                     width: feedList.width
                     spacing: 8
 
-                    // Message bubble with rich StyledText formatting
+                    // Clean conversational message bubble (zero noisy sender/clock metadata clutter)
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: msgCol.implicitHeight + 20
+                        implicitHeight: msgText.implicitHeight + 20
                         radius: theme.controlRadius > 0 ? theme.controlRadius : 10
                         color: msgDelegate.isUser ? theme.accentSoft
                              : (msgDelegate.isSystem ? theme.surface1 : theme.surface2)
@@ -413,43 +244,20 @@ Item {
                             opacity: 0.7
                         }
 
-                        ColumnLayout {
-                            id: msgCol
-                            anchors.fill: parent
+                        Text {
+                            id: msgText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
                             anchors.margins: 10
                             anchors.leftMargin: (!msgDelegate.isUser && !msgDelegate.isSystem) ? 14 : 10
-                            spacing: 4
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text {
-                                    text: msgDelegate.isUser ? qsTr("You")
-                                        : (msgDelegate.isSystem ? qsTr("System") : "Bezz")
-                                    font.family: Tokens.monoFamily
-                                    font.pixelSize: 10
-                                    font.weight: Font.Bold
-                                    color: msgDelegate.isUser ? theme.accent
-                                         : (msgDelegate.isSystem ? theme.warningColor : theme.accent)
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    text: msgDelegate.modelData.at || ""
-                                    font.family: Tokens.monoFamily
-                                    font.pixelSize: 10
-                                    color: theme.mutedText
-                                }
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: msgDelegate.modelData.richText || msgDelegate.modelData.text || ""
-                                textFormat: Text.StyledText
-                                font.family: Tokens.sansFamily
-                                font.pixelSize: Tokens.fontBodySmall
-                                lineHeight: 1.28
-                                color: theme.foreground
-                                wrapMode: Text.Wrap
-                            }
+                            text: msgDelegate.modelData.richText || msgDelegate.modelData.text || ""
+                            textFormat: Text.StyledText
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: Tokens.fontBodySmall
+                            lineHeight: 1.32
+                            color: msgDelegate.isSystem ? theme.secondaryText : theme.foreground
+                            wrapMode: Text.Wrap
                         }
                     }
 
@@ -486,6 +294,7 @@ Item {
                                     Text {
                                         Layout.fillWidth: true
                                         text: msgDelegate.card.title || ""
+                                        textFormat: Text.PlainText
                                         font.family: Tokens.sansFamily
                                         font.pixelSize: Tokens.fontBody
                                         font.weight: Font.DemiBold
@@ -498,6 +307,7 @@ Item {
                                                  || (msgDelegate.card.totalDurationLabel || "").length > 0
                                                  || Boolean(msgDelegate.card.savedChannelId)
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: {
                                             var parts = []
                                             if (msgDelegate.card.savedChannelId)
@@ -571,6 +381,7 @@ Item {
                                             Text {
                                                 Layout.fillWidth: true
                                                 text: modelData.title || ""
+                                                textFormat: Text.PlainText
                                                 font.family: Tokens.sansFamily
                                                 font.pixelSize: Tokens.fontBodySmall
                                                 font.weight: Font.Medium
@@ -582,6 +393,7 @@ Item {
                                                 Layout.fillWidth: true
                                                 text: (modelData.creator || "")
                                                       + (modelData.durationLabel ? (" · " + modelData.durationLabel) : "")
+                                                textFormat: Text.PlainText
                                                 font.family: Tokens.sansFamily
                                                 font.pixelSize: 10
                                                 color: theme.mutedText
@@ -736,7 +548,7 @@ Item {
                             to: 360
                             duration: 2400
                             loops: Animation.Infinite
-                            running: bezz.busy
+                            running: root.visible && bezz.busy
                         }
                     }
 
@@ -754,84 +566,38 @@ Item {
                 }
             }
 
-            // Prompt input bar + Dictation badge
-            ColumnLayout {
+            // Clean Prompt Input Bar
+            RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
 
-                RowLayout {
+                SearchField {
+                    id: promptField
                     Layout.fillWidth: true
-                    spacing: 6
-
-                    SearchField {
-                        id: promptField
-                        Layout.fillWidth: true
-                        iconName: "sparkles"
-                        placeholderText: qsTr("Drop a vibe, artist, or archive topic...")
-                        showClear: false
-                        onAccepted: {
-                            if (text.trim().length > 0 && !bezz.busy) {
-                                const msg = text
-                                text = ""
-                                bezz.sendMessage(msg)
-                            }
-                        }
-                    }
-
-                    IconButton {
-                        objectName: "bezzSendBtn"
-                        iconName: "send"
-                        iconSize: 15
-                        buttonSize: 38
-                        prominent: true
-                        enabled: promptField.text.trim().length > 0 && !bezz.busy
-                        tooltip: qsTr("Send to Bezz")
-                        onClicked: {
-                            const msg = promptField.text
-                            promptField.text = ""
+                    iconName: "sparkles"
+                    placeholderText: qsTr("Drop a vibe, artist, or archive topic...")
+                    showClear: false
+                    onAccepted: {
+                        if (text.trim().length > 0 && !bezz.busy) {
+                            const msg = text
+                            text = ""
                             bezz.sendMessage(msg)
                         }
                     }
                 }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    Icon {
-                        visible: (bezz.hostInfo.dictationBackend || "").length > 0
-                        name: "mic"
-                        size: 11
-                        color: theme.mutedText
-                    }
-
-                    Text {
-                        visible: (bezz.hostInfo.dictationBackend || "").length > 0
-                        Layout.fillWidth: true
-                        text: qsTr("Voice ready: %1").arg(bezz.hostInfo.dictationBackend || "")
-                        font.family: Tokens.monoFamily
-                        font.pixelSize: 10
-                        color: theme.mutedText
-                        elide: Text.ElideRight
-                    }
-
-                    Item {
-                        visible: (bezz.hostInfo.dictationBackend || "").length === 0
-                        Layout.fillWidth: true
-                    }
-
-                    Text {
-                        readonly property int activeSources: (bezz.youtubeEnabled ? 1 : 0)
-                                                             + (bezz.peertubeEnabled ? 1 : 0)
-                                                             + (bezz.archiveEnabled ? 1 : 0)
-                                                             + (bezz.nasaEnabled ? 1 : 0)
-                                                             + (bezz.cccEnabled ? 1 : 0)
-                                                             + (bezz.iptvOrgEnabled ? 1 : 0)
-                                                             + (bezz.localMediaEnabled ? 1 : 0)
-                        text: qsTr("%1/7 sources").arg(activeSources)
-                        font.family: Tokens.monoFamily
-                        font.pixelSize: 10
-                        color: theme.mutedText
+                IconButton {
+                    objectName: "bezzSendBtn"
+                    iconName: "send"
+                    iconSize: 15
+                    buttonSize: 38
+                    prominent: true
+                    enabled: promptField.text.trim().length > 0 && !bezz.busy
+                    tooltip: qsTr("Send to Bezz")
+                    onClicked: {
+                        const msg = promptField.text
+                        promptField.text = ""
+                        bezz.sendMessage(msg)
                     }
                 }
             }

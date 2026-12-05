@@ -9,7 +9,7 @@ GlassPanel {
     property bool shown: false
 
     implicitWidth: Math.min(Tokens.px(310), parent ? Math.max(220, parent.width - 36) : 310)
-    implicitHeight: statsCol.implicitHeight + 32
+    implicitHeight: statsCol.implicitHeight + Tokens.spaceLg * 2
     fillColor: theme.glassFillStrong
     borderColor: theme.glassBorder
     cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 12
@@ -67,6 +67,7 @@ GlassPanel {
             Text { text: qsTr("Channel"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: backend.currentTitle.length > 0 ? backend.currentTitle : "—"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
             }
@@ -111,7 +112,7 @@ GlassPanel {
                     radius: 3
                     color: theme.surfaceRaised
                     Rectangle {
-                        width: parent.width * backend.bufferProgress
+                        width: parent.width * Math.max(0.0, Math.min(1.0, backend.bufferProgress))
                         height: parent.height
                         radius: 3
                         color: theme.accent

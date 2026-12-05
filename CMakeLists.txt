@@ -11,6 +11,7 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Multimedia Qml Quick QuickControls2 DBus Test)
 find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
 
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
 
@@ -98,6 +99,7 @@ target_include_directories(aimvc_core PUBLIC src)
 target_link_libraries(aimvc_core PUBLIC
   omarchy_platform
   omarchy_agent_os
+  ZLIB::ZLIB
   Qt6::Multimedia
   Qt6::Qml
   Qt6::Quick

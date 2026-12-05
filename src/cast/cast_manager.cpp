@@ -210,7 +210,8 @@ void CastManager::startSsdpProbe() {
         while (sock->hasPendingDatagrams()) {
             QByteArray datagram;
             datagram.resize(static_cast<int>(sock->pendingDatagramSize()));
-            sock->readDatagram(datagram.data(), datagram.size());
+            QHostAddress senderAddr;
+            sock->readDatagram(datagram.data(), datagram.size(), &senderAddr);
 
             QString location;
             QString usn;
@@ -218,7 +219,7 @@ void CastManager::startSsdpProbe() {
             if (CastProtocols::parseSsdpResponse(datagram, &location, &usn, &server)) {
                 if (!m_seenSsdpLocations.contains(location)) {
                     m_seenSsdpLocations.insert(location);
-                    fetchUpnpDescription(location);
+                    fetchUpnpDescription(location, senderAddr);
                 }
             }
         }
@@ -235,12 +236,31 @@ void CastManager::startSsdpProbe() {
     m_ssdpTimeout.start(2200);
 }
 
-void CastManager::fetchUpnpDescription(const QString &locationUrl) {
+void CastManager::fetchUpnpDescription(const QString &locationUrl, const QHostAddress &senderAddr) {
     const QUrl url(locationUrl);
-    if (!url.isValid() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")))
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")))
         return;
 
+    // Anti-SSRF: require UPnP description host to be a private RFC1918 LAN IPv4 matching senderAddr.
+    QHostAddress hostIp;
+    if (!hostIp.setAddress(url.host()) || hostIp.protocol() != QAbstractSocket::IPv4Protocol
+        || hostIp.isLoopback() || hostIp.isLinkLocal())
+        return;
+    const quint32 ip = hostIp.toIPv4Address();
+    const bool isRfc1918 = ((ip & 0xFF000000u) == 0x0A000000u)
+                           || ((ip & 0xFFF00000u) == 0xAC100000u)
+                           || ((ip & 0xFFFF0000u) == 0xC0A80000u);
+    if (!isRfc1918)
+        return;
+    if (!senderAddr.isNull()) {
+        const QHostAddress senderV4(senderAddr.toIPv4Address());
+        if (senderV4 != hostIp)
+            return;
+    }
+
     QNetworkRequest req(url);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setTransferTimeout(2500);
     QNetworkReply *reply = m_network.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, url] {
@@ -248,7 +268,7 @@ void CastManager::fetchUpnpDescription(const QString &locationUrl) {
         if (reply->error() != QNetworkReply::NoError)
             return;
         CastDevice dev;
-        if (CastProtocols::parseUpnpDeviceDescription(reply->readAll(), url, &dev))
+        if (CastProtocols::parseUpnpDeviceDescription(reply->read(256 * 1024), url, &dev))
             upsertDevice(dev);
     });
 }
@@ -362,6 +382,7 @@ void CastManager::setStatus(const QString &msg) {
 }
 
 bool CastManager::startLanWebCast() {
+    ++m_castGen;
     teardownChromecast(false);
 
     if (!m_relay.isRunning() && !m_relay.start()) {
@@ -522,6 +543,7 @@ bool CastManager::castViaDlna(const CastDevice &dev, const QString &mediaUrl, co
         return false;
     }
 
+    const int gen = ++m_castGen;
     m_casting = true;
     m_activeDeviceId = dev.id;
     m_activeDeviceName = dev.name;
@@ -535,7 +557,9 @@ bool CastManager::castViaDlna(const CastDevice &dev, const QString &mediaUrl, co
 
     const QByteArray setUriSoap = CastProtocols::buildDlnaSetUriSoap(mediaUrl, title, isLive);
     sendDlnaSoapAction(dev.controlUrl, QStringLiteral("SetAVTransportURI"), setUriSoap,
-                       [this, dev](bool ok, int httpStatus) {
+                       [this, dev, gen](bool ok, int httpStatus) {
+                           if (gen != m_castGen)
+                               return;
                            if (!ok) {
                                m_activeState = QStringLiteral("idle");
                                m_casting = false;
@@ -547,7 +571,9 @@ bool CastManager::castViaDlna(const CastDevice &dev, const QString &mediaUrl, co
                                return;
                            }
                            sendDlnaSoapAction(dev.controlUrl, QStringLiteral("Play"), CastProtocols::buildDlnaPlaySoap(),
-                                              [this, dev](bool playOk, int) {
+                                              [this, dev, gen](bool playOk, int) {
+                                                  if (gen != m_castGen)
+                                                      return;
                                                   m_activeState = playOk ? QStringLiteral("playing") : QStringLiteral("idle");
                                                   m_casting = playOk;
                                                   setStatus(playOk ? tr("Casting to %1 via DLNA").arg(dev.name)
@@ -563,6 +589,7 @@ bool CastManager::castViaDlna(const CastDevice &dev, const QString &mediaUrl, co
 void CastManager::sendDlnaSoapAction(const QString &controlUrl, const QString &action, const QByteArray &soapXml,
                                      std::function<void(bool ok, int httpStatus)> onDone) {
     QNetworkRequest req{QUrl(controlUrl)};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setTransferTimeout(5000);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("text/xml; charset=\"utf-8\""));
     req.setRawHeader("SOAPACTION", QStringLiteral("\"urn:schemas-upnp-org:service:AVTransport:1#%1\"").arg(action).toUtf8());
@@ -578,6 +605,7 @@ void CastManager::sendDlnaSoapAction(const QString &controlUrl, const QString &a
 }
 
 bool CastManager::castViaChromecast(const CastDevice &dev, const QString &mediaUrl, const QString &title, bool isLive) {
+    ++m_castGen;
     teardownChromecast(false);
 
     m_casting = true;
@@ -765,6 +793,7 @@ void CastManager::teardownChromecast(bool sendStop) {
             sendCastV2Json(QString::fromLatin1(kCastReceiverId),
                            QStringLiteral("urn:x-cast:com.google.cast.tp.connection"), close);
         }
+        m_castSocket->disconnect(this);
         m_castSocket->disconnectFromHost();
         m_castSocket->deleteLater();
         m_castSocket = nullptr;
@@ -794,6 +823,7 @@ bool CastManager::castViaAirPlay(const CastDevice &dev, const QString &mediaUrl,
         return ok;
     }
 
+    const int gen = ++m_castGen;
     m_casting = true;
     m_activeDeviceId = dev.id;
     m_activeDeviceName = dev.name;
@@ -806,17 +836,23 @@ bool CastManager::castViaAirPlay(const CastDevice &dev, const QString &mediaUrl,
 
     const QUrl playUrl(QStringLiteral("http://%1:%2/play").arg(m_activeHost).arg(m_activePort));
     QNetworkRequest req(playUrl);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setTransferTimeout(4500);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("text/parameters"));
     req.setRawHeader("User-Agent", "MediaControl/1.0");
+    QString safeMediaUrl = mediaUrl;
+    safeMediaUrl.remove(QLatin1Char('\r'));
+    safeMediaUrl.remove(QLatin1Char('\n'));
     const QByteArray body =
-        QStringLiteral("Content-Location: %1\nStart-Position: 0.0\n").arg(mediaUrl).toUtf8();
+        QStringLiteral("Content-Location: %1\nStart-Position: 0.0\n").arg(safeMediaUrl).toUtf8();
 
     QNetworkReply *reply = m_network.post(req, body);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, dev] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, dev, gen] {
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok = (reply->error() == QNetworkReply::NoError) && (code >= 200 && code < 300);
         reply->deleteLater();
+        if (gen != m_castGen)
+            return;
         if (ok) {
             m_activeState = QStringLiteral("playing");
             setStatus(tr("Casting to %1 via AirPlay").arg(dev.name));
@@ -838,6 +874,7 @@ bool CastManager::castViaAirPlay(const CastDevice &dev, const QString &mediaUrl,
 bool CastManager::castViaKodi(const CastDevice &dev, const QString &mediaUrl) {
     teardownChromecast(false);
 
+    const int gen = ++m_castGen;
     m_casting = true;
     m_activeDeviceId = dev.id;
     m_activeDeviceName = dev.name;
@@ -859,13 +896,16 @@ bool CastManager::castViaKodi(const CastDevice &dev, const QString &mediaUrl) {
     rpc[QStringLiteral("params")] = params;
 
     QNetworkRequest req(QUrl(QStringLiteral("http://%1:%2/jsonrpc").arg(m_activeHost).arg(m_activePort)));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setTransferTimeout(4500);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(rpc).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, dev] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, dev, gen] {
         const bool ok = (reply->error() == QNetworkReply::NoError);
         reply->deleteLater();
+        if (gen != m_castGen)
+            return;
         if (ok) {
             m_activeState = QStringLiteral("playing");
             setStatus(tr("Casting to %1 via Kodi").arg(dev.name));
@@ -881,6 +921,7 @@ bool CastManager::castViaKodi(const CastDevice &dev, const QString &mediaUrl) {
 }
 
 bool CastManager::castViaHyprlandMonitor(const CastDevice &dev) {
+    ++m_castGen;
     teardownChromecast(false);
     if (dev.host.isEmpty())
         return false;
@@ -922,6 +963,7 @@ void CastManager::castPlay() {
         sendCastV2Json(m_castTransportId, QStringLiteral("urn:x-cast:com.google.cast.media"), play);
     } else if (m_activeProtocol == QStringLiteral("airplay") && !m_activeHost.isEmpty()) {
         QNetworkRequest req(QUrl(QStringLiteral("http://%1:%2/rate?value=1").arg(m_activeHost).arg(m_activePort)));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         QNetworkReply *r = m_network.post(req, QByteArray());
         connect(r, &QNetworkReply::finished, r, &QNetworkReply::deleteLater);
     } else if (m_activeProtocol == QStringLiteral("web") && m_relay.isRunning() && m_backend) {
@@ -950,6 +992,7 @@ void CastManager::castPause() {
         sendCastV2Json(m_castTransportId, QStringLiteral("urn:x-cast:com.google.cast.media"), pause);
     } else if (m_activeProtocol == QStringLiteral("airplay") && !m_activeHost.isEmpty()) {
         QNetworkRequest req(QUrl(QStringLiteral("http://%1:%2/rate?value=0").arg(m_activeHost).arg(m_activePort)));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         QNetworkReply *r = m_network.post(req, QByteArray());
         connect(r, &QNetworkReply::finished, r, &QNetworkReply::deleteLater);
     } else if (m_activeProtocol == QStringLiteral("web") && m_relay.isRunning() && m_backend) {
@@ -964,12 +1007,14 @@ void CastManager::castPause() {
 }
 
 void CastManager::stopCasting() {
+    ++m_castGen;
     if (m_activeProtocol == QStringLiteral("dlna") && !m_activeControlUrl.isEmpty()) {
         sendDlnaSoapAction(m_activeControlUrl, QStringLiteral("Stop"), CastProtocols::buildDlnaStopSoap());
     } else if (m_activeProtocol == QStringLiteral("chromecast")) {
         teardownChromecast(true);
     } else if (m_activeProtocol == QStringLiteral("airplay") && !m_activeHost.isEmpty()) {
         QNetworkRequest req(QUrl(QStringLiteral("http://%1:%2/stop").arg(m_activeHost).arg(m_activePort)));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         QNetworkReply *r = m_network.post(req, QByteArray());
         connect(r, &QNetworkReply::finished, r, &QNetworkReply::deleteLater);
     } else if (m_activeProtocol == QStringLiteral("kodi") && !m_activeHost.isEmpty()) {
@@ -981,6 +1026,7 @@ void CastManager::stopCasting() {
         rpc[QStringLiteral("method")] = QStringLiteral("Player.Stop");
         rpc[QStringLiteral("params")] = params;
         QNetworkRequest req(QUrl(QStringLiteral("http://%1:%2/jsonrpc").arg(m_activeHost).arg(m_activePort)));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         QNetworkReply *r = m_network.post(req, QJsonDocument(rpc).toJson(QJsonDocument::Compact));
         connect(r, &QNetworkReply::finished, r, &QNetworkReply::deleteLater);

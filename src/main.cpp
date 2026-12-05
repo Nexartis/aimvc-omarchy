@@ -169,8 +169,10 @@ int main(int argc, char *argv[]) {
     if (!lookMode)
         mpris.registerOnSessionBus();
 
-    auto syncPlatform = [&] {
+    auto syncIdle = [&idleInhibitor, &backend] {
         idleInhibitor.setActive(backend.playing());
+    };
+    auto syncMpris = [&mpris, &backend] {
         const QString status = backend.playing()
                                    ? QStringLiteral("Playing")
                                    : (backend.playbackRequested() ? QStringLiteral("Paused")
@@ -182,18 +184,19 @@ int main(int argc, char *argv[]) {
                                backend.mediaSeekable() && !backend.currentLive());
     };
 
-    QObject::connect(&backend, &Backend::playbackStateChanged, &app, syncPlatform);
-    QObject::connect(&backend, &Backend::currentChannelChanged, &app, syncPlatform);
-    QObject::connect(&backend, &Backend::smartTrackChanged, &app, syncPlatform);
-    QObject::connect(&backend, &Backend::channelsChanged, &app, syncPlatform);
-    QObject::connect(&backend, &Backend::timelineChanged, &app, syncPlatform);
+    QObject::connect(&backend, &Backend::playbackStateChanged, &idleInhibitor, syncIdle);
+    QObject::connect(&backend, &Backend::playbackStateChanged, &mpris, syncMpris);
+    QObject::connect(&backend, &Backend::currentChannelChanged, &mpris, syncMpris);
+    QObject::connect(&backend, &Backend::smartTrackChanged, &mpris, syncMpris);
+    QObject::connect(&backend, &Backend::channelsChanged, &mpris, syncMpris);
+    QObject::connect(&backend, &Backend::timelineChanged, &mpris, syncMpris);
     QObject::connect(&backend, &Backend::positionSynced, &mpris, [&mpris](qint64 posMs, bool wasSeeked) {
         mpris.setPositionUs(posMs * 1000, wasSeeked);
     });
     QObject::connect(&backend, &Backend::playbackRateChanged, &mpris, [&mpris, &backend] {
         mpris.setPlaybackRate(backend.playbackRate());
     });
-    QObject::connect(&backend, &Backend::audioChanged, &app, [&] {
+    QObject::connect(&backend, &Backend::audioChanged, &mpris, [&mpris, &backend] {
         mpris.setVolume(backend.muted() ? 0.0 : backend.volume());
     });
 
@@ -203,7 +206,11 @@ int main(int argc, char *argv[]) {
     QObject::connect(&mpris, &MprisService::nextRequested, &backend, &Backend::nextChannel);
     QObject::connect(&mpris, &MprisService::previousRequested, &backend, &Backend::previousChannel);
     QObject::connect(&mpris, &MprisService::stopRequested, &backend, &Backend::stopPlayback);
-    QObject::connect(&mpris, &MprisService::volumeChangeRequested, &backend, &Backend::setVolume);
+    QObject::connect(&mpris, &MprisService::volumeChangeRequested, &backend, [&backend](double v) {
+        if (v > 0.0 && backend.muted())
+            backend.setMuted(false);
+        backend.setVolume(v);
+    });
     QObject::connect(&mpris, &MprisService::seekRequested, &backend, [&backend](qint64 offsetUs) {
         emit backend.externalSeekDeltaRequested(offsetUs / 1000);
     });
@@ -231,10 +238,11 @@ int main(int argc, char *argv[]) {
         return 1;
 
     if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
-        QObject::connect(&backend, &Backend::raiseWindowRequested, window, [window] {
+        QObject::connect(&backend, &Backend::raiseWindowRequested, window, [window, &desktopWin] {
             window->show();
             window->raise();
             window->requestActivate();
+            desktopWin.focusWindow();
         });
     }
 
@@ -256,12 +264,20 @@ int main(int argc, char *argv[]) {
             18951,
             /*isAutoLaunch=*/true);
 
-    syncPlatform();
+    syncIdle();
+    syncMpris();
+    mpris.setVolume(backend.muted() ? 0.0 : backend.volume());
+    mpris.setPlaybackRate(backend.playbackRate());
 
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
-        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
-            window->resize(size[0].toInt(), size[1].toInt());
+        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2) {
+            bool okW = false, okH = false;
+            const int w = size[0].toInt(&okW);
+            const int h = size[1].toInt(&okH);
+            if (okW && okH && w > 0 && h > 0)
+                window->resize(w, h);
+        }
         const QStringList keys = qEnvironmentVariable("OMARCHY_LOOK_KEYS").split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(800 + i * 350, &app, [&engine, key = QKeySequence(keys[i])] {

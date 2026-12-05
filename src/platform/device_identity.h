@@ -10,6 +10,7 @@
 class DeviceIdentity {
 public:
     explicit DeviceIdentity(const QString &storageDir = {});
+    ~DeviceIdentity();
 
     bool isValid() const { return m_seed.size() == 32 && m_pubKey.size() == 32; }
     QString publicKeyBase64Url() const;

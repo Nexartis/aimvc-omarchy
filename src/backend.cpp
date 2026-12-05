@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -12,9 +13,11 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <memory>
 
 #include "platform/fs_util.h"
@@ -67,6 +70,13 @@ QString slugifyId(const QString &title) {
     return QStringLiteral("smart-") + slug.left(36);
 }
 
+void backupCorruptJsonFile(const QString &path) {
+    if (!QFileInfo::exists(path))
+        return;
+    const QString backupPath = path + QStringLiteral(".corrupt-%1").arg(QDateTime::currentSecsSinceEpoch());
+    QFile::rename(path, backupPath);
+}
+
 } // namespace
 
 Backend::Backend(const QString &configDir, QObject *parent)
@@ -99,9 +109,19 @@ Backend::Backend(const QString &configDir, QObject *parent)
             bootstrapMvcSession(m_currentIndex, true);
         }
     });
+    m_volumeSaveTimer.setSingleShot(true);
+    m_volumeSaveTimer.setInterval(400);
+    connect(&m_volumeSaveTimer, &QTimer::timeout, this, [this] { saveConfig(); });
     rebuildChannels();
     for (const QString &url : m_playlistUrls)
         fetchM3uUrl(url);
+}
+
+Backend::~Backend() {
+    if (m_volumeSaveTimer.isActive()) {
+        m_volumeSaveTimer.stop();
+        saveConfig();
+    }
 }
 
 QString Backend::defaultMvcOrigin() {
@@ -358,12 +378,14 @@ QList<ChannelEntry> Backend::parseM3u(const QString &m3uText) {
         } else if (!line.startsWith('#')) {
             if (line.startsWith("https://", Qt::CaseInsensitive) || line.startsWith("http://", Qt::CaseInsensitive)) {
                 ChannelEntry entry;
-                entry.id = QStringLiteral("m3u-%1").arg(out.size());
+                const QByteArray urlHash =
+                    QCryptographicHash::hash(line.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+                entry.id = QStringLiteral("m3u-") + QString::fromLatin1(urlHash);
                 entry.title = pendingTitle.isEmpty() ? line : pendingTitle;
                 entry.subtitle = QUrl(line).host();
                 entry.category = pendingGroup.isEmpty() ? QStringLiteral("IPTV") : pendingGroup;
                 entry.badge = QStringLiteral("M3U");
-                entry.logoUrl = pendingLogo;
+                entry.logoUrl = PlaylistCodec::isSafeExternalUrl(pendingLogo, false) ? pendingLogo : QString();
                 entry.url = line;
                 entry.kind = QStringLiteral("m3u");
                 entry.live = true;
@@ -689,7 +711,7 @@ void Backend::setVolume(double volume) {
     if (qFuzzyCompare(m_volume + 1.0, clamped + 1.0))
         return;
     m_volume = clamped;
-    saveConfig();
+    m_volumeSaveTimer.start();
     emit audioChanged();
 }
 
@@ -962,6 +984,356 @@ bool Backend::reorderSmartChannels(const QString &sourceId, const QString &targe
     return true;
 }
 
+bool Backend::reorderSmartChannelOrder(const QStringList &orderedIds) {
+    if (m_smartChannels.size() < 2 || orderedIds.isEmpty())
+        return false;
+    QList<SmartChannel> reordered;
+    reordered.reserve(m_smartChannels.size());
+    QSet<QString> placed;
+    for (const QString &rawId : orderedIds) {
+        const QString id = rawId.trimmed();
+        if (id.isEmpty() || placed.contains(id))
+            continue;
+        if (const SmartChannel *sc = findSmartChannel(id)) {
+            reordered.append(*sc);
+            placed.insert(id);
+        }
+    }
+    if (reordered.isEmpty())
+        return false;
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (!placed.contains(sc.id))
+            reordered.append(sc);
+    }
+    bool changed = false;
+    for (int i = 0; i < m_smartChannels.size(); ++i) {
+        if (m_smartChannels.at(i).id != reordered.at(i).id) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed)
+        return false;
+
+    pushUndoSnapshot(tr("Reorder playlists"));
+    m_smartChannels = std::move(reordered);
+    saveSmartChannels();
+    rebuildChannels();
+    showToast(tr("Reordered playlists"));
+    return true;
+}
+
+bool Backend::moveSmartChannelTrack(const QString &channelId, int fromIndex, int toIndex) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc)
+        return false;
+    const int n = static_cast<int>(sc->items.size());
+    if (fromIndex < 0 || fromIndex >= n || toIndex < 0 || toIndex >= n || fromIndex == toIndex)
+        return false;
+
+    pushUndoSnapshot(tr("Reorder track"));
+    sc = findSmartChannelMut(channelId);
+    sc->items.move(fromIndex, toIndex);
+    if (sc->cursor == fromIndex) {
+        sc->cursor = toIndex;
+    } else if (fromIndex < sc->cursor && toIndex >= sc->cursor) {
+        --sc->cursor;
+    } else if (fromIndex > sc->cursor && toIndex <= sc->cursor) {
+        ++sc->cursor;
+    }
+    sc->cursor = qBound(0, sc->cursor, n - 1);
+    sc->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    refreshSmartChannelSubtitle(*sc);
+    saveSmartChannels();
+    rebuildChannels();
+    if (m_editorChannelId == channelId) {
+        m_editorModel.setItems(sc->items);
+        emit editorChanged();
+    }
+    emit smartTrackChanged();
+    return true;
+}
+
+bool Backend::reorderSmartChannelTracks(const QString &channelId, const QList<int> &newOrder) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc)
+        return false;
+    const int n = static_cast<int>(sc->items.size());
+    if (n < 2 || newOrder.size() != n)
+        return false;
+
+    QVector<bool> seen(n, false);
+    bool changed = false;
+    for (int i = 0; i < n; ++i) {
+        const int idx = newOrder.at(i);
+        if (idx < 0 || idx >= n || seen.at(idx))
+            return false;
+        seen[idx] = true;
+        if (idx != i)
+            changed = true;
+    }
+    if (!changed)
+        return false;
+
+    pushUndoSnapshot(tr("Reorder track"));
+    sc = findSmartChannelMut(channelId);
+    const int oldCursor = qBound(0, sc->cursor, n - 1);
+    QList<MediaItem> reordered;
+    reordered.reserve(n);
+    int nextCursor = 0;
+    for (int i = 0; i < n; ++i) {
+        const int srcIdx = newOrder.at(i);
+        if (srcIdx == oldCursor)
+            nextCursor = i;
+        reordered.append(sc->items.at(srcIdx));
+    }
+    sc->items = std::move(reordered);
+    sc->cursor = nextCursor;
+    sc->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    refreshSmartChannelSubtitle(*sc);
+    saveSmartChannels();
+    rebuildChannels();
+    if (m_editorChannelId == channelId) {
+        m_editorModel.setItems(sc->items);
+        emit editorChanged();
+    }
+    emit smartTrackChanged();
+    return true;
+}
+
+bool Backend::sortSmartChannelTracks(const QString &channelId, const QString &sortBy) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc)
+        return false;
+    const int n = static_cast<int>(sc->items.size());
+    if (n < 2)
+        return false;
+
+    const QString mode = sortBy.trimmed().toLower();
+    QList<int> order;
+    order.reserve(n);
+    for (int i = 0; i < n; ++i)
+        order.append(i);
+
+    if (mode == QStringLiteral("title")) {
+        std::stable_sort(order.begin(), order.end(), [sc](int a, int b) {
+            return sc->items.at(a).title.compare(sc->items.at(b).title, Qt::CaseInsensitive) < 0;
+        });
+    } else if (mode == QStringLiteral("creator")) {
+        std::stable_sort(order.begin(), order.end(), [sc](int a, int b) {
+            const int cmp = sc->items.at(a).creator.compare(sc->items.at(b).creator, Qt::CaseInsensitive);
+            if (cmp != 0)
+                return cmp < 0;
+            return sc->items.at(a).title.compare(sc->items.at(b).title, Qt::CaseInsensitive) < 0;
+        });
+    } else if (mode == QStringLiteral("duration")) {
+        std::stable_sort(order.begin(), order.end(), [sc](int a, int b) {
+            return sc->items.at(a).durationSec < sc->items.at(b).durationSec;
+        });
+    } else if (mode == QStringLiteral("reverse")) {
+        std::reverse(order.begin(), order.end());
+    } else if (mode == QStringLiteral("interleave_creators")) {
+        struct CreatorBucket {
+            QString key;
+            QList<int> indices;
+        };
+        QList<CreatorBucket> buckets;
+        QHash<QString, int> bucketPos;
+        for (int i = 0; i < n; ++i) {
+            QString c = sc->items.at(i).creator.trimmed().toLower();
+            if (c.isEmpty())
+                c = QStringLiteral("unknown-%1").arg(i);
+            const int pos = bucketPos.value(c, -1);
+            if (pos < 0) {
+                bucketPos.insert(c, static_cast<int>(buckets.size()));
+                buckets.append(CreatorBucket{c, {i}});
+            } else {
+                buckets[pos].indices.append(i);
+            }
+        }
+        order.clear();
+        QString lastKey;
+        while (order.size() < n) {
+            int best = -1;
+            for (int i = 0; i < buckets.size(); ++i) {
+                if (buckets.at(i).indices.isEmpty())
+                    continue;
+                if (buckets.at(i).key == lastKey)
+                    continue;
+                if (best < 0 || buckets.at(i).indices.size() > buckets.at(best).indices.size())
+                    best = i;
+            }
+            if (best < 0) {
+                for (int i = 0; i < buckets.size(); ++i) {
+                    if (!buckets.at(i).indices.isEmpty()) {
+                        best = i;
+                        break;
+                    }
+                }
+            }
+            if (best < 0)
+                break;
+            order.append(buckets[best].indices.takeFirst());
+            lastKey = buckets.at(best).key;
+        }
+    } else {
+        return false;
+    }
+
+    return reorderSmartChannelTracks(channelId, order);
+}
+
+bool Backend::shuffleSmartChannel(const QString &channelId, bool keepCurrentFirst, bool setPlayModeShuffle) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc)
+        return false;
+    const int n = static_cast<int>(sc->items.size());
+    if (n < 2 && !setPlayModeShuffle)
+        return false;
+
+    pushUndoSnapshot(tr("Shuffle playlist"));
+    sc = findSmartChannelMut(channelId);
+    if (n >= 2) {
+        auto *rng = QRandomGenerator::global();
+        int startIdx = 0;
+        if (keepCurrentFirst) {
+            const int cur = qBound(0, sc->cursor, n - 1);
+            if (cur != 0)
+                sc->items.swapItemsAt(0, cur);
+            sc->cursor = 0;
+            startIdx = 1;
+        } else {
+            sc->cursor = 0;
+        }
+        for (int i = n - 1; i > startIdx; --i) {
+            const int j = startIdx + rng->bounded(i - startIdx + 1);
+            sc->items.swapItemsAt(i, j);
+        }
+    }
+    if (setPlayModeShuffle)
+        sc->playMode = QStringLiteral("shuffle");
+
+    sc->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    refreshSmartChannelSubtitle(*sc);
+    saveSmartChannels();
+    rebuildChannels();
+    if (m_editorChannelId == channelId) {
+        m_editorModel.setItems(sc->items);
+        emit editorChanged();
+    }
+    emit smartTrackChanged();
+    if (n >= 2)
+        showToast(tr("Shuffled %Ln items", "", n));
+    return true;
+}
+
+int Backend::removeSmartChannelTracks(const QString &channelId, const QList<int> &indices,
+                                      const QStringList &sourceUris) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc || sc->items.isEmpty())
+        return 0;
+
+    QSet<int> removeIdxSet;
+    const int n = static_cast<int>(sc->items.size());
+    for (int idx : indices) {
+        if (idx >= 0 && idx < n)
+            removeIdxSet.insert(idx);
+    }
+    QSet<QString> uriSet;
+    for (const QString &u : sourceUris) {
+        const QString clean = u.trimmed();
+        if (!clean.isEmpty())
+            uriSet.insert(clean);
+    }
+    if (!uriSet.isEmpty()) {
+        for (int i = 0; i < n; ++i) {
+            const MediaItem &m = sc->items.at(i);
+            if (uriSet.contains(m.sourceUri.trimmed()) || uriSet.contains(m.id.trimmed()))
+                removeIdxSet.insert(i);
+        }
+    }
+    if (removeIdxSet.isEmpty())
+        return 0;
+
+    pushUndoSnapshot(tr("Remove track"));
+    sc = findSmartChannelMut(channelId);
+    const int oldCursor = qBound(0, sc->cursor, n - 1);
+    QList<MediaItem> kept;
+    kept.reserve(n - removeIdxSet.size());
+    int nextCursor = 0;
+    for (int i = 0; i < n; ++i) {
+        if (removeIdxSet.contains(i))
+            continue;
+        if (i < oldCursor)
+            ++nextCursor;
+        kept.append(sc->items.at(i));
+    }
+    const int removed = n - static_cast<int>(kept.size());
+    sc->items = std::move(kept);
+    sc->cursor = sc->items.isEmpty() ? 0 : qBound(0, nextCursor, static_cast<int>(sc->items.size()) - 1);
+    sc->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    refreshSmartChannelSubtitle(*sc);
+    saveSmartChannels();
+    rebuildChannels();
+    if (m_editorChannelId == channelId) {
+        m_editorModel.setItems(sc->items);
+        emit editorChanged();
+    }
+    emit smartTrackChanged();
+    return removed;
+}
+
+int Backend::deduplicateSmartChannel(const QString &channelId) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc || sc->items.size() < 2)
+        return 0;
+
+    QSet<QString> seen;
+    QList<MediaItem> unique;
+    unique.reserve(sc->items.size());
+    const int oldCursor = qBound(0, sc->cursor, static_cast<int>(sc->items.size()) - 1);
+    int nextCursor = 0;
+    for (int i = 0; i < sc->items.size(); ++i) {
+        const MediaItem &m = sc->items.at(i);
+        const QString key = m.canonicalKey();
+        if (!key.isEmpty() && seen.contains(key))
+            continue;
+        if (!key.isEmpty())
+            seen.insert(key);
+        if (i < oldCursor)
+            ++nextCursor;
+        unique.append(m);
+    }
+    const int removed = static_cast<int>(sc->items.size() - unique.size());
+    if (removed <= 0)
+        return 0;
+
+    pushUndoSnapshot(tr("Deduplicate playlist"));
+    sc = findSmartChannelMut(channelId);
+    sc->items = std::move(unique);
+    sc->cursor = sc->items.isEmpty() ? 0 : qBound(0, nextCursor, static_cast<int>(sc->items.size()) - 1);
+    sc->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    refreshSmartChannelSubtitle(*sc);
+    saveSmartChannels();
+    rebuildChannels();
+    if (m_editorChannelId == channelId) {
+        m_editorModel.setItems(sc->items);
+        emit editorChanged();
+    }
+    emit smartTrackChanged();
+    showToast(tr("Removed %Ln duplicate tracks", "", removed), QStringLiteral("success"));
+    return removed;
+}
+
+bool Backend::playSmartChannelTrack(const QString &channelId, int trackIndex, bool fromAgent) {
+    SmartChannel *sc = findSmartChannelMut(channelId);
+    if (!sc || trackIndex < 0 || trackIndex >= sc->items.size())
+        return false;
+    sc->cursor = trackIndex;
+    saveSmartChannels();
+    return tuneChannelById(sc->id, fromAgent);
+}
+
 bool Backend::mergePlaylists(const QString &sourceId, const QString &targetId, bool removeSource) {
     if (sourceId == targetId || sourceId.isEmpty() || targetId.isEmpty())
         return false;
@@ -1091,17 +1463,27 @@ void Backend::syncEditorToSmartChannel() {
 void Backend::editorMoveItem(int from, int to) {
     if (m_editorChannelId.isEmpty() || from == to)
         return;
-    pushUndoSnapshot(tr("Reorder track"));
-    if (m_editorModel.moveItem(from, to))
+    const QList<SmartChannel> backup = m_smartChannels;
+    if (m_editorModel.moveItem(from, to)) {
+        m_undoStack.append(UndoSnapshot{tr("Reorder track"), backup});
+        while (m_undoStack.size() > kMaxUndoDepth)
+            m_undoStack.removeFirst();
+        emit undoChanged();
         syncEditorToSmartChannel();
+    }
 }
 
 void Backend::editorRemoveItem(int row) {
     if (m_editorChannelId.isEmpty())
         return;
-    pushUndoSnapshot(tr("Remove track"));
-    if (m_editorModel.removeItem(row))
+    const QList<SmartChannel> backup = m_smartChannels;
+    if (m_editorModel.removeItem(row)) {
+        m_undoStack.append(UndoSnapshot{tr("Remove track"), backup});
+        while (m_undoStack.size() > kMaxUndoDepth)
+            m_undoStack.removeFirst();
+        emit undoChanged();
         syncEditorToSmartChannel();
+    }
 }
 
 bool Backend::editorAddTrackUrl(const QString &url, const QString &title) {
@@ -1139,12 +1521,16 @@ bool Backend::editorAddTrackUrl(const QString &url, const QString &title) {
         item.title = host;
     item.creator = host;
 
-    pushUndoSnapshot(tr("Add track"));
+    const QList<SmartChannel> backup = m_smartChannels;
     const int added = m_editorModel.appendItems({item}, true);
     if (added == 0) {
         showToast(tr("That track is already in this playlist"));
         return false;
     }
+    m_undoStack.append(UndoSnapshot{tr("Add track"), backup});
+    while (m_undoStack.size() > kMaxUndoDepth)
+        m_undoStack.removeFirst();
+    emit undoChanged();
     syncEditorToSmartChannel();
     showToast(tr("Added track to playlist"), QStringLiteral("success"));
     return true;
@@ -1186,43 +1572,76 @@ void Backend::editorPlayItem(int row) {
 }
 
 void Backend::editorCheckLinks() {
-    if (m_editorChannelId.isEmpty() || m_editorModel.count() == 0)
+    if (m_editorChannelId.isEmpty() || m_editorModel.count() == 0 || m_editorHealthChecking)
         return;
     const int gen = ++m_healthGen;
     m_editorHealthChecking = true;
     emit editorChanged();
 
-    const QList<MediaItem> snapshot = m_editorModel.items();
-    auto remaining = std::make_shared<int>(static_cast<int>(snapshot.size()));
-    auto deadCount = std::make_shared<int>(0);
+    struct HealthQueueState {
+        QList<MediaItem> items;
+        int nextIdx = 0;
+        int remaining = 0;
+        int deadCount = 0;
+        std::function<void()> pump;
+    };
+    auto state = std::make_shared<HealthQueueState>();
+    state->items = m_editorModel.items();
+    state->remaining = static_cast<int>(state->items.size());
 
-    for (int i = 0; i < snapshot.size(); ++i) {
-        m_editorModel.setHealthStatus(i, QStringLiteral("checking"));
-        const MediaItem item = snapshot.at(i);
+    for (const MediaItem &item : state->items)
+        m_editorModel.setHealthStatusByKey(item.canonicalKey(), QStringLiteral("checking"));
 
-        auto finishRow = [this, gen, i, remaining, deadCount](bool ok) {
-            if (gen != m_healthGen)
+    QPointer<Backend> self(this);
+    std::weak_ptr<HealthQueueState> weakState = state;
+    state->pump = [self, gen, weakState]() {
+        auto state = weakState.lock();
+        if (!state)
+            return;
+        if (!self || gen != self->m_healthGen) {
+            state->pump = nullptr;
+            return;
+        }
+        if (state->nextIdx >= state->items.size())
+            return;
+        const MediaItem item = state->items.at(state->nextIdx++);
+        const QString key = item.canonicalKey();
+
+        auto finishItem = [self, gen, state, key](bool ok) {
+            if (!self || gen != self->m_healthGen) {
+                state->pump = nullptr;
                 return;
-            m_editorModel.setHealthStatus(i, ok ? QStringLiteral("ok") : QStringLiteral("dead"));
-            if (!ok)
-                ++(*deadCount);
-            if (--(*remaining) <= 0) {
-                m_editorHealthChecking = false;
-                emit editorChanged();
-                showToast(*deadCount == 0 ? tr("All links healthy")
-                                          : tr("Link check finished · %Ln unreachable", "", *deadCount),
-                          *deadCount == 0 ? QStringLiteral("success") : QStringLiteral("info"));
             }
+            self->m_editorModel.setHealthStatusByKey(key, ok ? QStringLiteral("ok") : QStringLiteral("dead"));
+            if (!ok)
+                ++state->deadCount;
+            if (--state->remaining <= 0) {
+                state->pump = nullptr;
+                self->m_editorHealthChecking = false;
+                emit self->editorChanged();
+                self->showToast(state->deadCount == 0
+                                    ? tr("All links healthy")
+                                    : tr("Link check finished · %Ln unreachable", "", state->deadCount),
+                                state->deadCount == 0 ? QStringLiteral("success") : QStringLiteral("info"));
+                return;
+            }
+            if (state->pump)
+                state->pump();
         };
 
         if (!item.playableUrl.isEmpty()) {
-            m_connectors.probeStreamAsync(item.playableUrl,
-                                          [finishRow](bool ok, int, const QString &) { finishRow(ok); });
+            self->m_connectors.probeStreamAsync(item.playableUrl,
+                                                [finishItem](bool ok, int, const QString &) { finishItem(ok); });
         } else {
-            m_connectors.resolvePlayableUrlAsync(
-                item, [finishRow](bool ok, const QUrl &u, const QString &) { finishRow(ok && u.isValid()); });
+            self->m_connectors.resolvePlayableUrlAsync(
+                item, [finishItem](bool ok, const QUrl &u, const QString &) { finishItem(ok && u.isValid()); });
         }
-    }
+    };
+
+    constexpr int kMaxConcurrentHealthChecks = 4;
+    const int initial = qMin(kMaxConcurrentHealthChecks, static_cast<int>(state->items.size()));
+    for (int i = 0; i < initial; ++i)
+        state->pump();
 }
 
 void Backend::editorExpandWithBezz() {
@@ -1237,19 +1656,28 @@ void Backend::editorExpandWithBezz() {
     m_editorBusy = true;
     emit editorChanged();
 
+    QPointer<Backend> self(this);
     m_connectors.expandFromSeedsAsync(
-        seeds, fallbackQuery, 6, [this, targetId](const QList<MediaItem> &fresh, const QString &note) {
-            m_editorBusy = false;
+        seeds, fallbackQuery, 6, [self, targetId](const QList<MediaItem> &fresh, const QString &note) {
+            if (!self)
+                return;
+            self->m_editorBusy = false;
             if (fresh.isEmpty()) {
-                emit editorChanged();
-                showToast(tr("Bezz found no additional tracks right now"));
+                emit self->editorChanged();
+                self->showToast(tr("Bezz found no additional tracks right now"));
                 return;
             }
-            pushUndoSnapshot(tr("Expand playlist with Bezz"));
-            const int added = appendItemsToSmartChannel(targetId, fresh);
-            emit editorChanged();
-            showToast(tr("Bezz added +%1 tracks (%2)").arg(added).arg(note.isEmpty() ? tr("open sources") : note),
-                      QStringLiteral("success"));
+            const QList<SmartChannel> backup = self->m_smartChannels;
+            const int added = self->appendItemsToSmartChannel(targetId, fresh);
+            if (added > 0) {
+                self->m_undoStack.append(UndoSnapshot{tr("Expand playlist with Bezz"), backup});
+                while (self->m_undoStack.size() > kMaxUndoDepth)
+                    self->m_undoStack.removeFirst();
+                emit self->undoChanged();
+            }
+            emit self->editorChanged();
+            self->showToast(tr("Bezz added +%1 tracks (%2)").arg(added).arg(note.isEmpty() ? tr("open sources") : note),
+                            QStringLiteral("success"));
         });
 }
 
@@ -1318,18 +1746,24 @@ void Backend::publishPlaylistGist(const QString &channelId) {
     m_lastGistUrl.clear();
     emit shareChanged();
 
-    PlaylistCodec::publishGistAsync(*sc, [this](bool ok, const QString &gistUrl, const QString &err) {
-        m_shareGistBusy = false;
-        if (ok && !gistUrl.isEmpty()) {
-            m_lastGistUrl = gistUrl;
-            if (QClipboard *cb = QGuiApplication::clipboard())
-                cb->setText(gistUrl);
-            showToast(tr("Published Gist & copied URL"), QStringLiteral("success"));
-        } else {
-            showToast(err.isEmpty() ? tr("Gist publish failed") : err, QStringLiteral("error"));
-        }
-        emit shareChanged();
-    });
+    QPointer<Backend> self(this);
+    PlaylistCodec::publishGistAsync(
+        *sc,
+        [self](bool ok, const QString &gistUrl, const QString &err) {
+            if (!self)
+                return;
+            self->m_shareGistBusy = false;
+            if (ok && !gistUrl.isEmpty()) {
+                self->m_lastGistUrl = gistUrl;
+                if (QClipboard *cb = QGuiApplication::clipboard())
+                    cb->setText(gistUrl);
+                self->showToast(tr("Published Gist & copied URL"), QStringLiteral("success"));
+            } else {
+                self->showToast(err.isEmpty() ? tr("Gist publish failed") : err, QStringLiteral("error"));
+            }
+            emit self->shareChanged();
+        },
+        this);
 }
 
 void Backend::publishPlaylistToHub(const QString &channelId, const QString &authorHandle,
@@ -1392,25 +1826,29 @@ void Backend::publishPlaylistToHub(const QString &channelId, const QString &auth
 
 void Backend::refreshCommunityPlaylists(const QString &query, const QString &tag, const QString &genre,
                                         bool featuredOnly, const QString &sort) {
+    const int gen = ++m_communitySearchGen;
     m_communityLoading = true;
     m_communityError.clear();
     emit communityHubChanged();
 
+    QPointer<Backend> self(this);
     m_playlistHub.searchPlaylistsAsync(
         query, tag, genre, QString(), featuredOnly, sort, 24,
-        [this](bool ok, const QJsonObject &payload, const QString &err) {
-            m_communityLoading = false;
+        [self, gen](bool ok, const QJsonObject &payload, const QString &err) {
+            if (!self || gen != self->m_communitySearchGen)
+                return;
+            self->m_communityLoading = false;
             if (!ok) {
-                m_communityError = err.isEmpty() ? tr("Could not reach the Community Hub.") : err;
-                emit communityHubChanged();
+                self->m_communityError = err.isEmpty() ? tr("Could not reach the Community Hub.") : err;
+                emit self->communityHubChanged();
                 return;
             }
             QVariantList list;
             for (const QJsonValue &v : payload.value(QStringLiteral("playlists")).toArray())
                 list.append(v.toObject().toVariantMap());
-            m_communityPlaylists = list;
-            m_communityError.clear();
-            emit communityHubChanged();
+            self->m_communityPlaylists = list;
+            self->m_communityError.clear();
+            emit self->communityHubChanged();
         });
 }
 
@@ -1643,16 +2081,19 @@ void Backend::cancelPendingImport() {
 
 void Backend::playAdHocMediaItem(const MediaItem &item) {
     const int gen = ++m_requestGen;
+    m_sessionRefreshTimer.stop();
     m_currentIndex = -1;
     m_adHocTitle = item.title;
     m_adHocSubtitle = item.creator;
     m_playbackRequested = true;
+    m_activeStreamUrl = QUrl();
     nextPreroll(QStringLiteral("connecting"));
     // Unified single-Home-page experience: channels start right inside the Home page player
     // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
     emit currentChannelChanged();
     emit smartTrackChanged();
+    emit streamChanged();
     resolveAndPlayItem(item, gen, QStringLiteral("Bezz · ") + item.connector.toUpper());
 }
 
@@ -1742,10 +2183,15 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     if (!fromAgent)
         emit operatorManualAction();
 
+    m_sessionRefreshTimer.stop();
     m_currentIndex = index;
     m_adHocTitle.clear();
     m_adHocSubtitle.clear();
     m_playbackRequested = true;
+    if (!m_activeStreamUrl.isEmpty()) {
+        m_activeStreamUrl = QUrl();
+        emit streamChanged();
+    }
     nextPreroll(QStringLiteral("connecting"));
     // Unified single-Home-page experience: channels start right inside the Home page player
     // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
@@ -1758,7 +2204,7 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     emit smartTrackChanged();
     emit telemetryChanged();
 
-    const ChannelEntry &ch = m_channels.at(index);
+    const ChannelEntry ch = m_channels.at(index);
     if (ch.kind == QStringLiteral("mvc")) {
         bootstrapMvcSession(index, false);
         return;
@@ -1842,7 +2288,12 @@ void Backend::tuneSkinDefault(const QString &channelId, const QString &itemId,
 }
 
 void Backend::tuneSmartChannelIndex(int targetIndex) {
+    if (targetIndex < 0 || targetIndex >= m_channels.size())
+        return;
     const QString id = m_channels.at(targetIndex).id;
+    MediaItem item;
+    SmartChannel scSnapshot;
+    bool found = false;
     for (SmartChannel &sc : m_smartChannels) {
         if (sc.id != id)
             continue;
@@ -1855,13 +2306,19 @@ void Backend::tuneSmartChannelIndex(int targetIndex) {
             return;
         }
         sc.cursor = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
-        const MediaItem item = sc.items.at(sc.cursor);
-        const int gen = ++m_requestGen;
-        emit smartTrackChanged();
-        resolveAndPlayItem(item, gen, QStringLiteral("Bezz Smart · ") + item.connector.toUpper());
-        prefetchNextSmartItem(sc);
-        return;
+        item = sc.items.at(sc.cursor);
+        scSnapshot = sc;
+        found = true;
+        break;
     }
+    if (!found)
+        return;
+
+    const int gen = ++m_requestGen;
+    emit smartTrackChanged();
+    resolveAndPlayItem(item, gen, QStringLiteral("Bezz Smart · ") + item.connector.toUpper());
+    if (gen == m_requestGen)
+        prefetchNextSmartItem(scSnapshot);
 }
 
 void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel) {
@@ -1957,6 +2414,8 @@ void Backend::skipSmartTrack() {
     m_smartRetryCount = 0;
     m_smartConsecutiveSkips = 0;
     const QString id = currentChannelId();
+    QString nextTitle;
+    bool updated = false;
     for (SmartChannel &sc : m_smartChannels) {
         if (sc.id == id && !sc.items.isEmpty()) {
             const int n = static_cast<int>(sc.items.size());
@@ -1968,12 +2427,20 @@ void Backend::skipSmartTrack() {
             } else {
                 sc.cursor = (sc.cursor + 1) % n;
             }
-            saveSmartChannels();
-            tuneSmartChannelIndex(m_currentIndex);
-            showToast(tr("Up next: %1").arg(sc.items.at(sc.cursor).title));
-            return;
+            nextTitle = sc.items.at(sc.cursor).title;
+            updated = true;
+            break;
         }
     }
+    if (!updated)
+        return;
+    saveSmartChannels();
+    if (!m_activeStreamUrl.isEmpty()) {
+        m_activeStreamUrl = QUrl();
+        emit streamChanged();
+    }
+    tuneSmartChannelIndex(m_currentIndex);
+    showToast(tr("Up next: %1").arg(nextTitle));
 }
 
 void Backend::previousSmartTrack() {
@@ -1982,14 +2449,22 @@ void Backend::previousSmartTrack() {
     m_smartRetryCount = 0;
     m_smartConsecutiveSkips = 0;
     const QString id = currentChannelId();
+    bool updated = false;
     for (SmartChannel &sc : m_smartChannels) {
         if (sc.id == id && !sc.items.isEmpty()) {
             sc.cursor = sc.cursor <= 0 ? static_cast<int>(sc.items.size()) - 1 : sc.cursor - 1;
-            saveSmartChannels();
-            tuneSmartChannelIndex(m_currentIndex);
-            return;
+            updated = true;
+            break;
         }
     }
+    if (!updated)
+        return;
+    saveSmartChannels();
+    if (!m_activeStreamUrl.isEmpty()) {
+        m_activeStreamUrl = QUrl();
+        emit streamChanged();
+    }
+    tuneSmartChannelIndex(m_currentIndex);
 }
 
 void Backend::handleMediaEnded() {
@@ -1997,6 +2472,10 @@ void Backend::handleMediaEnded() {
         return;
     const SmartChannel *sc = findSmartChannel(currentChannelId());
     if (sc && sc->playMode == QStringLiteral("loop") && !sc->items.isEmpty()) {
+        if (!m_activeStreamUrl.isEmpty()) {
+            m_activeStreamUrl = QUrl();
+            emit streamChanged();
+        }
         tuneSmartChannelIndex(m_currentIndex);
         return;
     }
@@ -2007,16 +2486,23 @@ void Backend::toggleFavorite(const QString &channelId) {
     const QString id = channelId.trimmed();
     if (id.isEmpty())
         return;
-    bool added = false;
-    if (m_favorites.contains(id)) {
-        m_favorites.remove(id);
-    } else {
+    setFavorite(id, !m_favorites.contains(id));
+}
+
+bool Backend::setFavorite(const QString &channelId, bool favorite) {
+    const QString id = channelId.trimmed();
+    if (id.isEmpty())
+        return false;
+    const bool already = m_favorites.contains(id);
+    if (already == favorite)
+        return true;
+    if (favorite)
         m_favorites.insert(id);
-        added = true;
-    }
+    else
+        m_favorites.remove(id);
     for (ChannelEntry &c : m_channels) {
         if (c.id == id)
-            c.favorite = added;
+            c.favorite = favorite;
     }
     m_channelModel.setFavorites(m_favorites);
     saveConfig();
@@ -2024,7 +2510,8 @@ void Backend::toggleFavorite(const QString &channelId) {
     emit channelsChanged();
     if (id == currentChannelId())
         emit currentChannelChanged();
-    showToast(added ? tr("Added to favorites") : tr("Removed from favorites"));
+    showToast(favorite ? tr("Added to favorites") : tr("Removed from favorites"));
+    return true;
 }
 
 bool Backend::isFavorite(const QString &channelId) const {
@@ -2265,10 +2752,20 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
 }
 
 void Backend::loadEnrollment() {
-    QFile f(m_configDir + QStringLiteral("/enrollment.json"));
+    const QString path = m_configDir + QStringLiteral("/enrollment.json");
+    QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return;
-    const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+    const QByteArray raw = f.readAll();
+    f.close();
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (!raw.trimmed().isEmpty())
+            backupCorruptJsonFile(path);
+        return;
+    }
+    const QJsonObject obj = doc.object();
     m_enrolledDeviceId = obj.value(QStringLiteral("deviceId")).toString().trimmed();
     m_enrolledEmail = obj.value(QStringLiteral("email")).toString().trimmed();
     m_enrolledCreatorDid = obj.value(QStringLiteral("creatorDid")).toString().trimmed();
@@ -2300,7 +2797,11 @@ void Backend::saveEnrollment() const {
 
 QString Backend::sentinelRefreshUrl(const QString &sentinelApiBase, const QString &mvcOrigin) {
     QString apiBase = sentinelApiBase.trimmed();
-    if (apiBase.isEmpty()) {
+    const bool safeProvided = !apiBase.isEmpty() && !apiBase.contains(QLatin1Char(' '))
+                              && !apiBase.contains(QLatin1Char('\n')) && !apiBase.contains(QLatin1Char('\r'))
+                              && (apiBase.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+                                  || isLoopbackHttp(apiBase));
+    if (!safeProvided) {
         const QString origin = resolveOrigin(mvcOrigin);
         const bool isDev = origin.contains(QStringLiteral("dev.")) || origin.contains(QStringLiteral("127.0.0.1"))
                            || origin.contains(QStringLiteral("localhost"));
@@ -2321,7 +2822,7 @@ void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefres
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
     if (!forceRefresh && !m_sentinelAccessToken.isEmpty()) {
         const qint64 expSec = jwtExpiresAtSec(m_sentinelAccessToken);
-        if (expSec == 0 || expSec > nowSec + 60) {
+        if (expSec > nowSec + 60) {
             callback(true, m_sentinelAccessToken, QString());
             return;
         }
@@ -2337,9 +2838,11 @@ void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefres
         return; // Single-flight serialized refresh (Sentinel rotates & revokes the old token immediately).
 
     m_sentinelRefreshing = true;
+    const int enrollGen = m_enrollGen;
     const QString refreshEndpoint = sentinelRefreshUrl(m_sentinelApiUrl, m_mvcOrigin);
 
     QNetworkRequest req((QUrl(refreshEndpoint)));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setRawHeader("Accept", "application/json");
@@ -2348,17 +2851,24 @@ void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefres
     QJsonObject body;
     body.insert(QStringLiteral("refresh_token"), m_sentinelRefreshToken);
     QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, enrollGen] {
         reply->deleteLater();
         m_sentinelRefreshing = false;
+
+        auto callbacks = std::move(m_pendingTokenCallbacks);
+        m_pendingTokenCallbacks.clear();
+
+        if (enrollGen != m_enrollGen) {
+            const QString errMsg = tr("Creator session expired — verify your email again to upload.");
+            for (const auto &cb : callbacks)
+                cb(false, QString(), errMsg);
+            return;
+        }
 
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
         const QString newAccess = res.value(QStringLiteral("access_token")).toString().trimmed();
         const QString newRefresh = res.value(QStringLiteral("refresh_token")).toString().trimmed();
-
-        auto callbacks = std::move(m_pendingTokenCallbacks);
-        m_pendingTokenCallbacks.clear();
 
         if (reply->error() == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300
             && !newAccess.isEmpty()) {
@@ -2406,6 +2916,8 @@ void Backend::startEnrollment(const QString &email) {
         return;
     }
 
+    const int gen = ++m_enrollGen;
+    m_enrollPollInFlight = false;
     m_enrollPollTimer.stop();
     m_enrollBusy = true;
     m_enrollWaiting = false;
@@ -2415,6 +2927,7 @@ void Backend::startEnrollment(const QString &email) {
 
     const QString origin = resolveOrigin(m_mvcOrigin);
     QNetworkRequest req(QUrl(origin + QString::fromLatin1(kEnrollStartPath)));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setRawHeader("Accept", "application/json");
@@ -2430,8 +2943,10 @@ void Backend::startEnrollment(const QString &email) {
     body.insert(QStringLiteral("appVersion"), QString::fromLatin1(kAppVersion));
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, cleaned] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cleaned, gen] {
         reply->deleteLater();
+        if (gen != m_enrollGen)
+            return;
         m_enrollBusy = false;
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
@@ -2460,8 +2975,14 @@ void Backend::pollEnrollmentStatus() {
         m_enrollPollTimer.stop();
         return;
     }
+    if (m_enrollPollInFlight)
+        return;
+    m_enrollPollInFlight = true;
+    const int gen = m_enrollGen;
+
     const QString origin = resolveOrigin(m_mvcOrigin);
     QNetworkRequest req(QUrl(origin + QString::fromLatin1(kEnrollPollPath)));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setTransferTimeout(6000);
@@ -2471,9 +2992,10 @@ void Backend::pollEnrollmentStatus() {
     body.insert(QStringLiteral("pollToken"), m_pendingPollToken);
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
         reply->deleteLater();
-        if (!m_enrollWaiting)
+        m_enrollPollInFlight = false;
+        if (gen != m_enrollGen || !m_enrollWaiting)
             return;
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonObject res = QJsonDocument::fromJson(reply->readAll()).object();
@@ -2532,6 +3054,8 @@ void Backend::pollEnrollmentStatus() {
 }
 
 void Backend::cancelEnrollment() {
+    ++m_enrollGen;
+    m_enrollPollInFlight = false;
     m_enrollPollTimer.stop();
     m_pendingEnrollId.clear();
     m_pendingPollToken.clear();
@@ -2543,10 +3067,15 @@ void Backend::cancelEnrollment() {
 }
 
 void Backend::unlinkDevice() {
+    ++m_enrollGen;
+    m_enrollPollInFlight = false;
+    m_enrollPollTimer.stop();
     if (!m_enrolledDeviceId.isEmpty() && m_deviceIdentity.isValid()) {
         const QString origin = resolveOrigin(m_mvcOrigin);
         QNetworkRequest req(QUrl(origin + QString::fromLatin1(kEnrollRevokePath)));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+        req.setTransferTimeout(8000);
         const qint64 tsSec = QDateTime::currentSecsSinceEpoch();
         const QByteArray msg = QStringLiteral("AIMVC_REVOKE_V1\n%1\n%2")
                                    .arg(m_enrolledDeviceId)
@@ -2601,12 +3130,15 @@ void Backend::addM3uPlaylist(const QString &urlOrPath) {
 }
 
 void Backend::fetchM3uUrl(const QString &url) {
+    const int gen = m_m3uGen;
     QNetworkRequest req{QUrl(url)};
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setTransferTimeout(kRequestTimeoutMs);
     QNetworkReply *reply = m_network.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
         reply->deleteLater();
+        if (gen != m_m3uGen)
+            return;
         if (reply->error() != QNetworkReply::NoError) {
             m_errorText = tr("Could not load M3U playlist");
             emit statusChanged();
@@ -2623,6 +3155,7 @@ void Backend::fetchM3uUrl(const QString &url) {
 }
 
 void Backend::clearCustomPlaylists() {
+    ++m_m3uGen;
     m_playlistUrls.clear();
     m_m3uChannels.clear();
     saveConfig();
@@ -2677,7 +3210,16 @@ void Backend::loadConfig() {
     QFile in(path);
     if (!in.open(QIODevice::ReadOnly))
         return;
-    const QJsonObject obj = QJsonDocument::fromJson(in.readAll()).object();
+    const QByteArray raw = in.readAll();
+    in.close();
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (!raw.trimmed().isEmpty())
+            backupCorruptJsonFile(path);
+        return;
+    }
+    const QJsonObject obj = doc.object();
     if (obj.contains("musicVideoChannelEnabled"))
         m_mvcEnabled = obj.value("musicVideoChannelEnabled").toBool(true);
     if (obj.contains("mvcOrigin"))
@@ -2779,10 +3321,20 @@ void Backend::saveConfig() const {
 }
 
 void Backend::loadSmartChannels() {
-    QFile in(m_configDir + QStringLiteral("/smart-channels.json"));
+    const QString path = m_configDir + QStringLiteral("/smart-channels.json");
+    QFile in(path);
     if (!in.open(QIODevice::ReadOnly))
         return;
-    const QJsonArray arr = QJsonDocument::fromJson(in.readAll()).array();
+    const QByteArray raw = in.readAll();
+    in.close();
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isArray()) {
+        if (!raw.trimmed().isEmpty())
+            backupCorruptJsonFile(path);
+        return;
+    }
+    const QJsonArray arr = doc.array();
     for (const QJsonValue &v : arr) {
         SmartChannel sc = SmartChannel::fromJson(v.toObject());
         if (!sc.id.isEmpty() && !sc.title.isEmpty()) {

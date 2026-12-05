@@ -212,7 +212,7 @@ QColor Theme::secondaryText() const {
 }
 
 QColor Theme::mutedText() const {
-    return withAlpha(foreground(), light() ? 0.50 : 0.48);
+    return withAlpha(foreground(), light() ? 0.65 : 0.64);
 }
 
 QColor Theme::canvas() const {

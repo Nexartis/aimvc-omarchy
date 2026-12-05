@@ -2,6 +2,7 @@
 
 #include <QClipboard>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -61,14 +62,18 @@ struct VideoProbeResult {
     QString posterDataUrl;
 };
 
-VideoProbeResult probeVideoAndPoster(const QString &filePath) {
+VideoProbeResult probeVideoAndPoster(const QString &filePath, const std::atomic_bool *cancelled) {
     VideoProbeResult res;
+    if (cancelled && cancelled->load(std::memory_order_acquire))
+        return res;
+    const QString safeInput = QStringLiteral("file:") + filePath;
     QProcess probe;
     probe.start(QStringLiteral("ffprobe"),
                 {QStringLiteral("-v"), QStringLiteral("error"),
+                 QStringLiteral("-protocol_whitelist"), QStringLiteral("file"),
                  QStringLiteral("-print_format"), QStringLiteral("json"),
                  QStringLiteral("-show_format"), QStringLiteral("-show_streams"),
-                 filePath});
+                 safeInput});
     if (probe.waitForFinished(10000) && probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0) {
         const QJsonObject root = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
         const QJsonObject fmt = root.value(QStringLiteral("format")).toObject();
@@ -86,9 +91,12 @@ VideoProbeResult probeVideoAndPoster(const QString &filePath) {
         }
     }
 
+    if (cancelled && cancelled->load(std::memory_order_acquire))
+        return res;
+
     // Best-effort poster frame JPEG at 10% into the video (capped at 720p, <= 500 KB).
     QTemporaryFile tmpJpg;
-    tmpJpg.setFileTemplate(QStringLiteral("/tmp/aimvc-poster-XXXXXX.jpg"));
+    tmpJpg.setFileTemplate(QDir::tempPath() + QStringLiteral("/aimvc-poster-XXXXXX.jpg"));
     if (tmpJpg.open()) {
         const QString outPath = tmpJpg.fileName();
         tmpJpg.close();
@@ -96,8 +104,9 @@ VideoProbeResult probeVideoAndPoster(const QString &filePath) {
         QProcess ff;
         ff.start(QStringLiteral("ffmpeg"),
                  {QStringLiteral("-y"),
+                  QStringLiteral("-protocol_whitelist"), QStringLiteral("file"),
                   QStringLiteral("-ss"), QString::number(seekSec, 'f', 2),
-                  QStringLiteral("-i"), filePath,
+                  QStringLiteral("-i"), safeInput,
                   QStringLiteral("-frames:v"), QStringLiteral("1"),
                   QStringLiteral("-vf"), QStringLiteral("scale='min(1280,iw)':-2"),
                   QStringLiteral("-q:v"), QStringLiteral("4"),
@@ -118,6 +127,7 @@ VideoProbeResult probeVideoAndPoster(const QString &filePath) {
 
 QNetworkRequest makeGatewayRequest(const QUrl &url, const QString &accessToken, int timeoutMs = 20000) {
     QNetworkRequest req(url);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUploadUserAgent));
     req.setRawHeader("Accept", "application/json");
@@ -141,7 +151,8 @@ QString extractApiError(const QByteArray &body, int httpStatus, const QString &f
 } // namespace
 
 CreatorUploadManager::CreatorUploadManager(Backend *backend, QObject *parent)
-    : QObject(parent), m_backend(backend) {
+    : QObject(parent), m_backend(backend), m_lifecycle(std::make_shared<LifecycleGuard>()) {
+    m_lifecycle->owner = this;
     m_finalizePollTimer.setInterval(2000);
     connect(&m_finalizePollTimer, &QTimer::timeout, this, &CreatorUploadManager::pollAsyncFinalizeJob);
     if (m_backend) {
@@ -154,9 +165,19 @@ CreatorUploadManager::CreatorUploadManager(Backend *backend, QObject *parent)
 }
 
 CreatorUploadManager::~CreatorUploadManager() {
+    {
+        std::lock_guard<std::mutex> lock(m_lifecycle->mutex);
+        m_lifecycle->destroyed.store(true, std::memory_order_release);
+        m_lifecycle->owner = nullptr;
+    }
+    ++m_opGen;
     m_finalizePollTimer.stop();
     if (m_activeReply)
         m_activeReply->abort();
+    if (m_finalizePollReply)
+        m_finalizePollReply->abort();
+    if (m_probeThread && m_probeThread->isRunning())
+        m_probeThread->wait(3000);
 }
 
 QString CreatorUploadManager::resolvedGatewayBase() const {
@@ -164,7 +185,12 @@ QString CreatorUploadManager::resolvedGatewayBase() const {
         QString u = m_backend->ricGatewayUrl().trimmed();
         while (u.endsWith(QLatin1Char('/')))
             u.chop(1);
-        return u;
+        const QUrl parsed(u);
+        const QString scheme = parsed.scheme().toLower();
+        const QString host = parsed.host().toLower();
+        const bool isLoopback = (host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost"));
+        if (parsed.isValid() && (scheme == QStringLiteral("https") || (scheme == QStringLiteral("http") && isLoopback)))
+            return u;
     }
     const QString origin = m_backend ? Backend::resolveOrigin(m_backend->mvcOrigin()) : Backend::defaultMvcOrigin();
     const bool isDev = origin.contains(QStringLiteral("dev.")) || origin.contains(QStringLiteral("127.0.0.1"))
@@ -525,23 +551,28 @@ void CreatorUploadManager::loadShowrunners() {
     m_sitesError.clear();
     emit sitesChanged();
 
-    m_backend->ensureSentinelAccessToken([this](bool ok, const QString &token, const QString &err) {
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self](bool ok, const QString &token, const QString &err) {
+        if (!self || !self->m_backend)
+            return;
         if (!ok) {
-            m_sitesLoading = false;
-            m_sitesError = err;
-            emit sitesChanged();
+            self->m_sitesLoading = false;
+            self->m_sitesError = err;
+            emit self->sitesChanged();
             return;
         }
-        const QUrl url(resolvedGatewayBase() + QStringLiteral("/api/sites"));
-        QNetworkReply *reply = m_backend->networkManager()->get(makeGatewayRequest(url, token, 15000));
-        connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/sites"));
+        QNetworkReply *reply = self->m_backend->networkManager()->get(makeGatewayRequest(url, token, 15000));
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply] {
             reply->deleteLater();
-            m_sitesLoading = false;
+            if (!self)
+                return;
+            self->m_sitesLoading = false;
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QByteArray raw = reply->readAll();
             if (reply->error() != QNetworkReply::NoError || httpStatus < 200 || httpStatus >= 300) {
-                m_sitesError = extractApiError(raw, httpStatus, tr("Unable to load Showrunners"));
-                emit sitesChanged();
+                self->m_sitesError = extractApiError(raw, httpStatus, tr("Unable to load Showrunners"));
+                emit self->sitesChanged();
                 return;
             }
             const QJsonObject root = QJsonDocument::fromJson(raw).object();
@@ -549,17 +580,17 @@ void CreatorUploadManager::loadShowrunners() {
             const QJsonArray arr = data.value(QStringLiteral("sites")).toArray();
 
             QSet<QString> prevSelected;
-            for (const QVariant &v : m_showrunnerSites) {
+            for (const QVariant &v : self->m_showrunnerSites) {
                 if (v.toMap().value(QStringLiteral("selected")).toBool())
                     prevSelected.insert(v.toMap().value(QStringLiteral("siteDid")).toString());
             }
 
-            m_showrunnerSites = parseAndOrderShowrunnerSites(
-                arr, prevSelected, !m_hasAppliedDefaultSiteSelection);
-            if (!m_showrunnerSites.isEmpty())
-                m_hasAppliedDefaultSiteSelection = true;
-            m_sitesError.clear();
-            emit sitesChanged();
+            self->m_showrunnerSites = parseAndOrderShowrunnerSites(
+                arr, prevSelected, !self->m_hasAppliedDefaultSiteSelection);
+            if (!self->m_showrunnerSites.isEmpty())
+                self->m_hasAppliedDefaultSiteSelection = true;
+            self->m_sitesError.clear();
+            emit self->sitesChanged();
         });
     });
 }
@@ -598,23 +629,28 @@ void CreatorUploadManager::searchCreators(const QString &query) {
     m_searchingCreators = true;
     emit searchChanged();
 
-    m_backend->ensureSentinelAccessToken([this, q](bool ok, const QString &token, const QString &) {
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, q](bool ok, const QString &token, const QString &) {
+        if (!self || !self->m_backend)
+            return;
         if (!ok) {
-            m_searchingCreators = false;
-            emit searchChanged();
+            self->m_searchingCreators = false;
+            emit self->searchChanged();
             return;
         }
-        QUrl url(resolvedGatewayBase() + QStringLiteral("/api/creators/search"));
+        QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/creators/search"));
         QUrlQuery qs;
         qs.addQueryItem(QStringLiteral("q"), q);
         qs.addQueryItem(QStringLiteral("limit"), QStringLiteral("8"));
         url.setQuery(qs);
 
-        QNetworkReply *reply = m_backend->networkManager()->get(makeGatewayRequest(url, token, 10000));
-        connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        QNetworkReply *reply = self->m_backend->networkManager()->get(makeGatewayRequest(url, token, 10000));
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply] {
             reply->deleteLater();
-            m_searchingCreators = false;
-            m_creatorSearchResults.clear();
+            if (!self)
+                return;
+            self->m_searchingCreators = false;
+            self->m_creatorSearchResults.clear();
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             if (reply->error() == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300) {
                 const QJsonArray arr = QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("data")).toArray();
@@ -623,14 +659,14 @@ void CreatorUploadManager::searchCreators(const QString &query) {
                     const QString email = o.value(QStringLiteral("email")).toString().trimmed().toLower();
                     if (email.isEmpty())
                         continue;
-                    m_creatorSearchResults.append(QVariantMap{
+                    self->m_creatorSearchResults.append(QVariantMap{
                         {QStringLiteral("name"), o.value(QStringLiteral("name")).toString().trimmed()},
                         {QStringLiteral("email"), email},
                         {QStringLiteral("did"), o.value(QStringLiteral("did")).toString().trimmed()},
                     });
                 }
             }
-            emit searchChanged();
+            emit self->searchChanged();
         });
     });
 }
@@ -675,25 +711,36 @@ void CreatorUploadManager::selectVideoFile(const QString &localPathOrUrl) {
     setPhaseState(QStringLiteral("hashing"), tr("Analyzing video & computing SHA-256 fingerprint..."), true);
 
     // Run whole-file OpenSSL SHA-256 + ffprobe/ffmpeg poster frame off the UI thread.
-    QThread *worker = QThread::create([this, path, gen] {
-        const QString hash = computeFileSha256Hex(path);
-        const VideoProbeResult probe = probeVideoAndPoster(path);
-        QMetaObject::invokeMethod(this, [this, gen, hash, probe] {
-            if (gen != m_opGen)
+    const QString canonicalPath = fi.canonicalFilePath().isEmpty() ? m_filePath : fi.canonicalFilePath();
+    auto lifecycle = m_lifecycle;
+    QThread *worker = QThread::create([lifecycle, canonicalPath, gen] {
+        if (lifecycle->destroyed.load(std::memory_order_acquire))
+            return;
+        const QString hash = computeFileSha256Hex(canonicalPath);
+        if (lifecycle->destroyed.load(std::memory_order_acquire))
+            return;
+        const VideoProbeResult probe = probeVideoAndPoster(canonicalPath, &lifecycle->destroyed);
+        std::lock_guard<std::mutex> lock(lifecycle->mutex);
+        if (lifecycle->destroyed.load(std::memory_order_acquire) || !lifecycle->owner)
+            return;
+        CreatorUploadManager *target = lifecycle->owner;
+        QMetaObject::invokeMethod(target, [target, gen, hash, probe] {
+            if (gen != target->m_opGen)
                 return;
             if (hash.isEmpty()) {
-                setPhaseState(QStringLiteral("error"), {}, false, tr("Could not read or hash video file."));
+                target->setPhaseState(QStringLiteral("error"), {}, false, tr("Could not read or hash video file."));
                 return;
             }
-            m_fileHash = hash;
-            m_durationSeconds = probe.durationSec;
-            m_videoWidth = probe.width;
-            m_videoHeight = probe.height;
-            m_posterDataUrl = probe.posterDataUrl;
-            emit fileChanged();
-            checkDuplicateOnGateway();
+            target->m_fileHash = hash;
+            target->m_durationSeconds = probe.durationSec;
+            target->m_videoWidth = probe.width;
+            target->m_videoHeight = probe.height;
+            target->m_posterDataUrl = probe.posterDataUrl;
+            emit target->fileChanged();
+            target->checkDuplicateOnGateway();
         }, Qt::QueuedConnection);
     });
+    m_probeThread = worker;
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
     worker->start();
 }
@@ -706,45 +753,46 @@ void CreatorUploadManager::checkDuplicateOnGateway() {
     const int gen = m_opGen;
     setPhaseState(QStringLiteral("checking_duplicate"), tr("Checking your OCME library for duplicates..."), true);
 
-    m_backend->ensureSentinelAccessToken([this, gen](bool ok, const QString &token, const QString &err) {
-        if (gen != m_opGen)
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, gen](bool ok, const QString &token, const QString &err) {
+        if (!self || gen != self->m_opGen)
             return;
         if (!ok) {
-            setPhaseState(QStringLiteral("error"), {}, false, err);
+            self->setPhaseState(QStringLiteral("error"), {}, false, err);
             return;
         }
-        const QUrl url(resolvedGatewayBase() + QStringLiteral("/api/upload/check-duplicate"));
+        const QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/upload/check-duplicate"));
         QJsonObject payload;
-        payload.insert(QStringLiteral("fileHash"), m_fileHash);
-        payload.insert(QStringLiteral("fileName"), m_fileName);
-        payload.insert(QStringLiteral("fileSize"), static_cast<double>(m_fileSize));
+        payload.insert(QStringLiteral("fileHash"), self->m_fileHash);
+        payload.insert(QStringLiteral("fileName"), self->m_fileName);
+        payload.insert(QStringLiteral("fileSize"), static_cast<double>(self->m_fileSize));
         QJsonObject idCtx;
         idCtx.insert(QStringLiteral("surfaceClass"), QStringLiteral("personal_upload"));
         payload.insert(QStringLiteral("identityContext"), idCtx);
 
-        QNetworkReply *reply = m_backend->networkManager()->post(
+        QNetworkReply *reply = self->m_backend->networkManager()->post(
             makeGatewayRequest(url, token, 15000), QJsonDocument(payload).toJson(QJsonDocument::Compact));
-        m_activeReply = reply;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
-            reply->deleteLater();
-            if (gen != m_opGen)
+        QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+        self->m_activeReply = reply;
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply, gen] {
+            if (!self || gen != self->m_opGen)
                 return;
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QByteArray raw = reply->readAll();
             if (reply->error() == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300) {
                 const QJsonObject data = QJsonDocument::fromJson(raw).object().value(QStringLiteral("data")).toObject();
-                m_duplicateDetected = data.value(QStringLiteral("isDuplicate")).toBool(false);
-                m_duplicateContentDid = data.value(QStringLiteral("existingContentDid")).toString().trimmed();
-                m_duplicateStorageKey = data.value(QStringLiteral("existingStorageKey")).toString().trimmed();
-                emit fileChanged();
-                if (m_duplicateDetected && !m_duplicateContentDid.isEmpty()) {
-                    setPhaseState(QStringLiteral("idle"),
-                                  tr("Already in your OCME collection — ready to share directly with Showrunners!"),
-                                  false);
+                self->m_duplicateDetected = data.value(QStringLiteral("isDuplicate")).toBool(false);
+                self->m_duplicateContentDid = data.value(QStringLiteral("existingContentDid")).toString().trimmed();
+                self->m_duplicateStorageKey = data.value(QStringLiteral("existingStorageKey")).toString().trimmed();
+                emit self->fileChanged();
+                if (self->m_duplicateDetected && !self->m_duplicateContentDid.isEmpty()) {
+                    self->setPhaseState(QStringLiteral("idle"),
+                                        tr("Already in your OCME collection — ready to share directly with Showrunners!"),
+                                        false);
                     return;
                 }
             }
-            setPhaseState(QStringLiteral("idle"), tr("Video verified & ready to upload."), false);
+            self->setPhaseState(QStringLiteral("idle"), tr("Video verified & ready to upload."), false);
         });
     });
 }
@@ -819,14 +867,15 @@ void CreatorUploadManager::startUploadAndPublish(const QString &title, const QSt
 
     setPhaseState(QStringLiteral("initializing"), tr("Preparing direct-to-R2 upload session..."), true);
 
-    m_backend->ensureSentinelAccessToken([this, gen](bool ok, const QString &token, const QString &err) {
-        if (gen != m_opGen)
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, gen](bool ok, const QString &token, const QString &err) {
+        if (!self || gen != self->m_opGen)
             return;
         if (!ok) {
-            setPhaseState(QStringLiteral("error"), {}, false, err);
+            self->setPhaseState(QStringLiteral("error"), {}, false, err);
             return;
         }
-        beginMultipartInit(token);
+        self->beginMultipartInit(token);
     });
 }
 
@@ -871,6 +920,12 @@ void CreatorUploadManager::beginMultipartInit(const QString &accessToken) {
             return;
         }
 
+        if (m_chunkSize < 64 * 1024 || m_chunkSize > 128LL * 1024 * 1024
+            || m_totalChunks <= 0 || m_totalChunks > 10000) {
+            setPhaseState(QStringLiteral("error"), {}, false, tr("Upload server returned invalid chunk parameters."));
+            return;
+        }
+
         for (const QJsonValue &u : data.value(QStringLiteral("presignedUrls")).toArray())
             m_presignedUrls.append(u.toString());
 
@@ -911,6 +966,16 @@ void CreatorUploadManager::uploadNextChunk() {
     const int idx = m_remainingChunkIndices.takeFirst();
     const int partNumber = idx + 1;
     const QString presigned = m_presignedUrls.at(idx);
+    const QUrl presignedUrl(presigned);
+    const QString pScheme = presignedUrl.scheme().toLower();
+    const QString pHost = presignedUrl.host().toLower();
+    if (!presignedUrl.isValid()
+        || !(pScheme == QStringLiteral("https")
+             || (pScheme == QStringLiteral("http")
+                 && (pHost == QStringLiteral("127.0.0.1") || pHost == QStringLiteral("localhost"))))) {
+        setPhaseState(QStringLiteral("error"), {}, false, tr("Refused insecure upload URL from server."));
+        return;
+    }
 
     QFile f(m_filePath);
     if (!f.open(QIODevice::ReadOnly) || !f.seek(static_cast<qint64>(idx) * m_chunkSize)) {
@@ -921,7 +986,8 @@ void CreatorUploadManager::uploadNextChunk() {
     f.close();
 
     // CRITICAL: Direct R2 presigned PUT MUST NOT include an Authorization header!
-    QNetworkRequest req{QUrl(presigned)};
+    QNetworkRequest req{presignedUrl};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
     req.setHeader(QNetworkRequest::ContentLengthHeader, chunk.size());
     req.setTransferTimeout(120000);
@@ -972,17 +1038,18 @@ void CreatorUploadManager::finalizeMultipartUpload() {
     const int gen = m_opGen;
     setPhaseState(QStringLiteral("finalizing"), tr("Verifying SHA-256 & assembling video in OCME storage..."), true);
 
-    m_backend->ensureSentinelAccessToken([this, gen](bool ok, const QString &token, const QString &err) {
-        if (gen != m_opGen)
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, gen](bool ok, const QString &token, const QString &err) {
+        if (!self || !self->m_backend || gen != self->m_opGen)
             return;
         if (!ok) {
-            setPhaseState(QStringLiteral("error"), {}, false, err);
+            self->setPhaseState(QStringLiteral("error"), {}, false, err);
             return;
         }
-        const QUrl url(resolvedGatewayBase() + QStringLiteral("/api/upload/finalize"));
+        const QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/upload/finalize"));
         QJsonArray partsArr;
-        if (m_uploadId != QStringLiteral("existing")) {
-            for (const PendingPart &p : m_uploadedParts) {
+        if (self->m_uploadId != QStringLiteral("existing")) {
+            for (const PendingPart &p : self->m_uploadedParts) {
                 QJsonObject po;
                 po.insert(QStringLiteral("partNumber"), p.partNumber);
                 po.insert(QStringLiteral("etag"), p.etag);
@@ -990,53 +1057,53 @@ void CreatorUploadManager::finalizeMultipartUpload() {
             }
         }
         QJsonObject meta;
-        meta.insert(QStringLiteral("title"), m_pendingTitle);
-        if (!m_pendingDescription.isEmpty())
-            meta.insert(QStringLiteral("description"), m_pendingDescription);
-        meta.insert(QStringLiteral("filename"), m_fileName);
-        meta.insert(QStringLiteral("mimeType"), m_mimeType);
-        meta.insert(QStringLiteral("fileSize"), static_cast<double>(m_fileSize));
-        meta.insert(QStringLiteral("fileHash"), m_fileHash);
-        meta.insert(QStringLiteral("durationSeconds"), m_durationSeconds);
-        if (m_videoWidth > 0) meta.insert(QStringLiteral("width"), m_videoWidth);
-        if (m_videoHeight > 0) meta.insert(QStringLiteral("height"), m_videoHeight);
-        if (!m_posterDataUrl.isEmpty()) meta.insert(QStringLiteral("thumbnailBase64"), m_posterDataUrl);
+        meta.insert(QStringLiteral("title"), self->m_pendingTitle);
+        if (!self->m_pendingDescription.isEmpty())
+            meta.insert(QStringLiteral("description"), self->m_pendingDescription);
+        meta.insert(QStringLiteral("filename"), self->m_fileName);
+        meta.insert(QStringLiteral("mimeType"), self->m_mimeType);
+        meta.insert(QStringLiteral("fileSize"), static_cast<double>(self->m_fileSize));
+        meta.insert(QStringLiteral("fileHash"), self->m_fileHash);
+        meta.insert(QStringLiteral("durationSeconds"), self->m_durationSeconds);
+        if (self->m_videoWidth > 0) meta.insert(QStringLiteral("width"), self->m_videoWidth);
+        if (self->m_videoHeight > 0) meta.insert(QStringLiteral("height"), self->m_videoHeight);
+        if (!self->m_posterDataUrl.isEmpty()) meta.insert(QStringLiteral("thumbnailBase64"), self->m_posterDataUrl);
 
         QJsonObject payload;
-        payload.insert(QStringLiteral("uploadId"), m_uploadId);
-        payload.insert(QStringLiteral("storageKey"), m_storageKey);
+        payload.insert(QStringLiteral("uploadId"), self->m_uploadId);
+        payload.insert(QStringLiteral("storageKey"), self->m_storageKey);
         payload.insert(QStringLiteral("parts"), partsArr);
         payload.insert(QStringLiteral("metadata"), meta);
 
-        QNetworkReply *reply = m_backend->networkManager()->post(
+        QNetworkReply *reply = self->m_backend->networkManager()->post(
             makeGatewayRequest(url, token, 60000), QJsonDocument(payload).toJson(QJsonDocument::Compact));
-        m_activeReply = reply;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
+        self->m_activeReply = reply;
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply, gen] {
             reply->deleteLater();
-            if (gen != m_opGen)
+            if (!self || gen != self->m_opGen)
                 return;
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QByteArray raw = reply->readAll();
             if (reply->error() != QNetworkReply::NoError || (httpStatus != 200 && httpStatus != 202)) {
-                setPhaseState(QStringLiteral("error"), {}, false,
-                              extractApiError(raw, httpStatus, tr("Failed to finalize upload")));
+                self->setPhaseState(QStringLiteral("error"), {}, false,
+                                    extractApiError(raw, httpStatus, tr("Failed to finalize upload")));
                 return;
             }
             const QJsonObject data = QJsonDocument::fromJson(raw).object().value(QStringLiteral("data")).toObject();
             if (httpStatus == 202 || data.value(QStringLiteral("status")).toString() == QStringLiteral("accepted")) {
-                m_asyncFinalizeJobId = data.value(QStringLiteral("jobId")).toString().trimmed();
-                setPhaseState(QStringLiteral("finalizing"), tr("Finalizing large video in background..."), true);
-                m_finalizePollTimer.start();
+                self->m_asyncFinalizeJobId = data.value(QStringLiteral("jobId")).toString().trimmed();
+                self->setPhaseState(QStringLiteral("finalizing"), tr("Finalizing large video in background..."), true);
+                self->m_finalizePollTimer.start();
                 return;
             }
             const QString draftDid = data.value(QStringLiteral("contentDid")).toString().trimmed();
             if (draftDid.isEmpty()) {
-                setPhaseState(QStringLiteral("error"), {}, false, tr("Finalize succeeded without a content ID."));
+                self->setPhaseState(QStringLiteral("error"), {}, false, tr("Finalize succeeded without a content ID."));
                 return;
             }
-            m_progress = 0.80;
-            emit progressChanged();
-            publishDraftContent(draftDid);
+            self->m_progress = 0.80;
+            emit self->progressChanged();
+            self->publishDraftContent(draftDid);
         });
     });
 }
@@ -1046,39 +1113,52 @@ void CreatorUploadManager::pollAsyncFinalizeJob() {
         m_finalizePollTimer.stop();
         return;
     }
+    if (m_finalizePollInFlight)
+        return;
+    m_finalizePollInFlight = true;
     const int gen = m_opGen;
-    m_backend->ensureSentinelAccessToken([this, gen](bool ok, const QString &token, const QString &err) {
-        if (gen != m_opGen)
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, gen](bool ok, const QString &token, const QString &err) {
+        if (!self)
             return;
-        if (!ok) {
-            m_finalizePollTimer.stop();
-            setPhaseState(QStringLiteral("error"), {}, false, err);
+        if (gen != self->m_opGen) {
+            self->m_finalizePollInFlight = false;
             return;
         }
-        QUrl url(resolvedGatewayBase() + QStringLiteral("/api/upload/finalize/status"));
+        if (!ok) {
+            self->m_finalizePollInFlight = false;
+            self->m_finalizePollTimer.stop();
+            self->setPhaseState(QStringLiteral("error"), {}, false, err);
+            return;
+        }
+        QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/upload/finalize/status"));
         QUrlQuery qs;
-        qs.addQueryItem(QStringLiteral("jobId"), m_asyncFinalizeJobId);
+        qs.addQueryItem(QStringLiteral("jobId"), self->m_asyncFinalizeJobId);
         url.setQuery(qs);
 
-        QNetworkReply *reply = m_backend->networkManager()->get(makeGatewayRequest(url, token, 15000));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
-            reply->deleteLater();
-            if (gen != m_opGen)
+        QNetworkReply *reply = self->m_backend->networkManager()->get(makeGatewayRequest(url, token, 15000));
+        self->m_finalizePollReply = reply;
+        QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply, gen] {
+            if (!self)
+                return;
+            self->m_finalizePollInFlight = false;
+            if (gen != self->m_opGen)
                 return;
             const QJsonObject data = QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("data")).toObject();
             const QString st = data.value(QStringLiteral("status")).toString().toLower();
             if (st == QStringLiteral("completed")) {
-                m_finalizePollTimer.stop();
-                m_asyncFinalizeJobId.clear();
+                self->m_finalizePollTimer.stop();
+                self->m_asyncFinalizeJobId.clear();
                 const QString draftDid = data.value(QStringLiteral("contentDid")).toString().trimmed();
-                m_progress = 0.80;
-                emit progressChanged();
-                publishDraftContent(draftDid);
+                self->m_progress = 0.80;
+                emit self->progressChanged();
+                self->publishDraftContent(draftDid);
             } else if (st == QStringLiteral("failed")) {
-                m_finalizePollTimer.stop();
-                m_asyncFinalizeJobId.clear();
-                setPhaseState(QStringLiteral("error"), {}, false,
-                              data.value(QStringLiteral("error")).toString(tr("Background finalization failed.")));
+                self->m_finalizePollTimer.stop();
+                self->m_asyncFinalizeJobId.clear();
+                self->setPhaseState(QStringLiteral("error"), {}, false,
+                                    data.value(QStringLiteral("error")).toString(tr("Background finalization failed.")));
             }
         });
     });
@@ -1088,55 +1168,57 @@ void CreatorUploadManager::publishDraftContent(const QString &draftDid) {
     const int gen = m_opGen;
     setPhaseState(QStringLiteral("publishing"), tr("Minting OCME Content DID & Split Sheet..."), true);
 
-    m_backend->ensureSentinelAccessToken([this, gen, draftDid](bool ok, const QString &token, const QString &err) {
-        if (gen != m_opGen)
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, gen, draftDid](bool ok, const QString &token, const QString &err) {
+        if (!self || !self->m_backend || gen != self->m_opGen)
             return;
         if (!ok) {
-            setPhaseState(QStringLiteral("error"), {}, false, err);
+            self->setPhaseState(QStringLiteral("error"), {}, false, err);
             return;
         }
-        const QUrl url(resolvedGatewayBase() + QStringLiteral("/api/content/")
+        const QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/content/")
                        + QString::fromUtf8(QUrl::toPercentEncoding(draftDid)) + QStringLiteral("/publish"));
         const QJsonObject payload = buildPublishPayload(
-            m_pendingTitle, m_pendingDescription, m_pendingGenre, m_pendingKeywords, m_splitAllocations);
+            self->m_pendingTitle, self->m_pendingDescription, self->m_pendingGenre, self->m_pendingKeywords,
+            self->m_splitAllocations);
 
-        QNetworkReply *reply = m_backend->networkManager()->post(
+        QNetworkReply *reply = self->m_backend->networkManager()->post(
             makeGatewayRequest(url, token, 30000), QJsonDocument(payload).toJson(QJsonDocument::Compact));
-        m_activeReply = reply;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, gen] {
+        self->m_activeReply = reply;
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply, gen] {
             reply->deleteLater();
-            if (gen != m_opGen)
+            if (!self || gen != self->m_opGen)
                 return;
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QByteArray raw = reply->readAll();
             if (reply->error() != QNetworkReply::NoError || httpStatus < 200 || httpStatus >= 300) {
-                setPhaseState(QStringLiteral("error"), {}, false,
-                              extractApiError(raw, httpStatus, tr("Failed to publish content & split sheet")));
+                self->setPhaseState(QStringLiteral("error"), {}, false,
+                                    extractApiError(raw, httpStatus, tr("Failed to publish content & split sheet")));
                 return;
             }
             const QJsonObject data = QJsonDocument::fromJson(raw).object().value(QStringLiteral("data")).toObject();
-            m_publishedContentDid = data.value(QStringLiteral("contentDid")).toString().trimmed();
-            m_publishedMediaDid = data.value(QStringLiteral("mediaDid")).toString().trimmed();
-            m_publishedSplitSheetDid = data.value(QStringLiteral("splitSheetDid")).toString().trimmed();
-            m_publishedStatus = data.value(QStringLiteral("status")).toString(QStringLiteral("active"));
-            m_pendingInvites = data.value(QStringLiteral("pendingInvites")).toInt(0);
-            m_invitationsSent = data.value(QStringLiteral("invitationsSent")).toInt(0);
-            m_invitationWarning = data.value(QStringLiteral("invitationWarning")).toString().trimmed();
-            emit publishResultChanged();
+            self->m_publishedContentDid = data.value(QStringLiteral("contentDid")).toString().trimmed();
+            self->m_publishedMediaDid = data.value(QStringLiteral("mediaDid")).toString().trimmed();
+            self->m_publishedSplitSheetDid = data.value(QStringLiteral("splitSheetDid")).toString().trimmed();
+            self->m_publishedStatus = data.value(QStringLiteral("status")).toString(QStringLiteral("active"));
+            self->m_pendingInvites = data.value(QStringLiteral("pendingInvites")).toInt(0);
+            self->m_invitationsSent = data.value(QStringLiteral("invitationsSent")).toInt(0);
+            self->m_invitationWarning = data.value(QStringLiteral("invitationWarning")).toString().trimmed();
+            emit self->publishResultChanged();
 
-            if (m_pendingShareWithShowrunners && selectedShowrunnerCount() > 0 && !m_publishedContentDid.isEmpty()) {
-                m_progress = 0.90;
-                emit progressChanged();
-                shareWithSelectedShowrunners(m_publishedContentDid);
+            if (self->m_pendingShareWithShowrunners && self->selectedShowrunnerCount() > 0 && !self->m_publishedContentDid.isEmpty()) {
+                self->m_progress = 0.90;
+                emit self->progressChanged();
+                self->shareWithSelectedShowrunners(self->m_publishedContentDid);
                 return;
             }
 
-            m_progress = 1.0;
-            emit progressChanged();
-            setPhaseState(QStringLiteral("done"), tr("Saved to your OCME Personal Video Collection!"), false);
-            emit uploadSucceeded(m_publishedContentDid);
-            if (m_backend)
-                m_backend->showToast(tr("Video published to your OCME collection!"), QStringLiteral("success"));
+            self->m_progress = 1.0;
+            emit self->progressChanged();
+            self->setPhaseState(QStringLiteral("done"), tr("Saved to your OCME Personal Video Collection!"), false);
+            emit self->uploadSucceeded(self->m_publishedContentDid);
+            if (self->m_backend)
+                self->m_backend->showToast(tr("Video published to your OCME collection!"), QStringLiteral("success"));
         });
     });
 }
@@ -1183,42 +1265,43 @@ void CreatorUploadManager::publishNextShowrunnerTarget(const QString &canonicalD
                   tr("Sharing with %1 (%2/%3)...").arg(name).arg(idx + 1).arg(m_targetSitesQueue.size()),
                   true);
 
-    m_backend->ensureSentinelAccessToken([this, gen, canonicalDid, idx, siteDid, srDid, srSlug, name](
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, gen, canonicalDid, idx, siteDid, srDid, srSlug, name](
                                              bool ok, const QString &token, const QString &err) {
-        if (gen != m_opGen)
+        if (!self || !self->m_backend || gen != self->m_opGen)
             return;
         if (!ok) {
-            setPhaseState(QStringLiteral("error"), {}, false, err);
+            self->setPhaseState(QStringLiteral("error"), {}, false, err);
             return;
         }
-        QStringList cumulative = m_cumulativePublishedSites;
+        QStringList cumulative = self->m_cumulativePublishedSites;
         cumulative.append(siteDid);
-        const QUrl url(resolvedGatewayBase() + QStringLiteral("/api/content/")
+        const QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/content/")
                        + QString::fromUtf8(QUrl::toPercentEncoding(canonicalDid)) + QStringLiteral("/publish-target"));
         const QJsonObject payload = buildPublishTargetPayload(siteDid, srDid, srSlug, cumulative);
 
-        QNetworkReply *reply = m_backend->networkManager()->post(
+        QNetworkReply *reply = self->m_backend->networkManager()->post(
             makeGatewayRequest(url, token, 25000), QJsonDocument(payload).toJson(QJsonDocument::Compact));
-        m_activeReply = reply;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, gen, canonicalDid, idx, siteDid, name] {
+        self->m_activeReply = reply;
+        connect(reply, &QNetworkReply::finished, self.data(), [self, reply, gen, canonicalDid, idx, siteDid, name] {
             reply->deleteLater();
-            if (gen != m_opGen)
+            if (!self || gen != self->m_opGen)
                 return;
             const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             const QByteArray raw = reply->readAll();
             const bool okTarget = reply->error() == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300;
             if (okTarget)
-                m_cumulativePublishedSites.append(siteDid);
-            m_sharedShowrunnerResults.append(QVariantMap{
+                self->m_cumulativePublishedSites.append(siteDid);
+            self->m_sharedShowrunnerResults.append(QVariantMap{
                 {QStringLiteral("siteDid"), siteDid},
                 {QStringLiteral("name"), name},
                 {QStringLiteral("ok"), okTarget},
                 {QStringLiteral("error"), okTarget ? QString() : extractApiError(raw, httpStatus, tr("Share failed"))},
             });
-            emit publishResultChanged();
-            m_progress = 0.90 + 0.10 * (static_cast<double>(idx + 1) / static_cast<double>(m_targetSitesQueue.size()));
-            emit progressChanged();
-            publishNextShowrunnerTarget(canonicalDid, idx + 1);
+            emit self->publishResultChanged();
+            self->m_progress = 0.90 + 0.10 * (static_cast<double>(idx + 1) / static_cast<double>(self->m_targetSitesQueue.size()));
+            emit self->progressChanged();
+            self->publishNextShowrunnerTarget(canonicalDid, idx + 1);
         });
     });
 }
@@ -1226,23 +1309,29 @@ void CreatorUploadManager::publishNextShowrunnerTarget(const QString &canonicalD
 void CreatorUploadManager::cancelUpload() {
     ++m_opGen;
     m_finalizePollTimer.stop();
+    m_finalizePollInFlight = false;
     if (m_activeReply) {
         m_activeReply->abort();
         m_activeReply.clear();
+    }
+    if (m_finalizePollReply) {
+        m_finalizePollReply->abort();
+        m_finalizePollReply.clear();
     }
     // Cleanly abort any in-flight multipart R2 session so no orphan parts remain.
     if (!m_uploadId.isEmpty() && m_uploadId != QStringLiteral("existing") && !m_storageKey.isEmpty()
         && m_backend && m_backend->hasCreatorSession()) {
         const QString uploadId = m_uploadId;
         const QString storageKey = m_storageKey;
-        m_backend->ensureSentinelAccessToken([this, uploadId, storageKey](bool ok, const QString &token, const QString &) {
-            if (!ok)
+        QPointer<CreatorUploadManager> self(this);
+        m_backend->ensureSentinelAccessToken([self, uploadId, storageKey](bool ok, const QString &token, const QString &) {
+            if (!ok || !self || !self->m_backend)
                 return;
             QJsonObject body;
             body.insert(QStringLiteral("uploadId"), uploadId);
             body.insert(QStringLiteral("storageKey"), storageKey);
-            QNetworkReply *r = m_backend->networkManager()->post(
-                makeGatewayRequest(QUrl(resolvedGatewayBase() + QStringLiteral("/api/upload/abort")), token, 10000),
+            QNetworkReply *r = self->m_backend->networkManager()->post(
+                makeGatewayRequest(QUrl(self->resolvedGatewayBase() + QStringLiteral("/api/upload/abort")), token, 10000),
                 QJsonDocument(body).toJson(QJsonDocument::Compact));
             connect(r, &QNetworkReply::finished, r, &QObject::deleteLater);
         });
@@ -1260,24 +1349,29 @@ void CreatorUploadManager::resendCollaboratorInvites() {
     if (m_publishedContentDid.isEmpty() || !m_backend || !m_backend->hasCreatorSession())
         return;
     const QString did = m_publishedContentDid;
-    m_backend->ensureSentinelAccessToken([this, did](bool ok, const QString &token, const QString &err) {
+    QPointer<CreatorUploadManager> self(this);
+    m_backend->ensureSentinelAccessToken([self, did](bool ok, const QString &token, const QString &err) {
+        if (!self || !self->m_backend)
+            return;
         if (!ok) {
-            if (m_backend) m_backend->showToast(err, QStringLiteral("error"));
+            self->m_backend->showToast(err, QStringLiteral("error"));
             return;
         }
-        const QUrl url(resolvedGatewayBase() + QStringLiteral("/api/content/")
+        const QUrl url(self->resolvedGatewayBase() + QStringLiteral("/api/content/")
                        + QString::fromUtf8(QUrl::toPercentEncoding(did))
                        + QStringLiteral("/resend-collab-invites"));
-        QNetworkReply *r = m_backend->networkManager()->post(makeGatewayRequest(url, token, 15000), QByteArray("{}"));
-        connect(r, &QNetworkReply::finished, this, [this, r] {
+        QNetworkReply *r = self->m_backend->networkManager()->post(makeGatewayRequest(url, token, 15000), QByteArray("{}"));
+        connect(r, &QNetworkReply::finished, self.data(), [self, r] {
             r->deleteLater();
+            if (!self)
+                return;
             const int st = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             if (r->error() == QNetworkReply::NoError && st >= 200 && st < 300) {
-                m_invitationWarning.clear();
-                emit publishResultChanged();
-                if (m_backend) m_backend->showToast(tr("Collaborator invites resent"), QStringLiteral("success"));
-            } else if (m_backend) {
-                m_backend->showToast(tr("Could not resend collaborator invites"), QStringLiteral("error"));
+                self->m_invitationWarning.clear();
+                emit self->publishResultChanged();
+                if (self->m_backend) self->m_backend->showToast(tr("Collaborator invites resent"), QStringLiteral("success"));
+            } else if (self->m_backend) {
+                self->m_backend->showToast(tr("Could not resend collaborator invites"), QStringLiteral("error"));
             }
         });
     });

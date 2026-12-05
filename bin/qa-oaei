@@ -57,6 +57,13 @@ EXPECTED_TOOLS = {
     "bezz_rate_community_playlist",
     "bezz_comment_community_playlist",
     "bezz_monitor_community_feed",
+    "bezz_get_playlist",
+    "bezz_update_playlist",
+    "bezz_reorder_playlist_tracks",
+    "bezz_shuffle_playlist",
+    "bezz_reorder_channels",
+    "bezz_play_playlist_track",
+    "bezz_undo_playlist_change",
 }
 
 
@@ -638,6 +645,45 @@ def main() -> int:
 
         qa.check("search -> create -> merge -> expand", s5_search_create_expand_merge)
 
+        def s5_crate_management() -> str:
+            if not qa_channel_ids:
+                raise RuntimeError("No temporary QA channel created")
+            ch_id = qa_channel_ids[0]
+            got = mcp_call_tool(port, token, "bezz_get_playlist", {"channelId": ch_id})
+            if not got.get("ok") or got.get("trackCount", 0) < 2:
+                raise RuntimeError(f"bezz_get_playlist failed: {got}")
+
+            upd = mcp_call_tool(port, token, "bezz_update_playlist", {
+                "channelId": ch_id,
+                "title": "QA OAEI Remixed",
+                "folder": "QA",
+                "playMode": "shuffle",
+                "tags": ["qa", "space"],
+                "deduplicate": True,
+            })
+            if not upd.get("ok") or upd.get("title") != "QA OAEI Remixed" or upd.get("playMode") != "shuffle":
+                raise RuntimeError(f"bezz_update_playlist failed: {upd}")
+
+            mv = mcp_call_tool(port, token, "bezz_reorder_playlist_tracks", {
+                "channelId": ch_id, "fromIndex": 0, "toIndex": 1,
+            })
+            if not mv.get("ok"):
+                raise RuntimeError(f"bezz_reorder_playlist_tracks(move) failed: {mv}")
+
+            shuf = mcp_call_tool(port, token, "bezz_shuffle_playlist", {
+                "channelId": ch_id, "keepCurrentFirst": True, "setPlayModeShuffle": True,
+            })
+            if not shuf.get("ok") or shuf.get("playMode") != "shuffle":
+                raise RuntimeError(f"bezz_shuffle_playlist failed: {shuf}")
+
+            und = mcp_call_tool(port, token, "bezz_undo_playlist_change", {})
+            if not und.get("ok"):
+                raise RuntimeError(f"bezz_undo_playlist_change failed: {und}")
+
+            return f"get + update + reorder + shuffle + undo verified on {ch_id}"
+
+        qa.check("crate management (get/update/reorder/shuffle/undo)", s5_crate_management)
+
         if args.skip_playback:
             qa.skip("Tune + live decode + playback controls + home", "--skip-playback set")
         elif qa_channel_ids:
@@ -735,32 +781,16 @@ def main() -> int:
             raise RuntimeError(f"bezz_list_cast_targets failed: {targets}")
         started = mcp_call_tool(port, token, "bezz_cast_to_device", {"deviceId": "lan_web"})
         try:
-            if not started.get("ok") or not started.get("relayActive") or not started.get("relayUrl"):
+            if not started.get("ok") or not started.get("relayActive"):
                 raise RuntimeError(f"bezz_cast_to_device(lan_web) failed: {started}")
-            parsed = urllib.parse.urlparse(started["relayUrl"])
-            assert parsed.hostname and parsed.port
-
-            # 1. Missing token -> 403
-            st_no_tok, _, _ = raw_http_request(parsed.hostname, parsed.port, "GET", "/", {})
-            if st_no_tok != 403:
-                raise RuntimeError(f"Relay without ?t= returned {st_no_tok}, expected 403")
-
-            # 2. Valid token -> 200 HTML with AirPlay picker & HLS recovery
-            st_ok, _, html_bytes = raw_http_request(parsed.hostname, parsed.port, "GET", f"/?{parsed.query}", {})
-            html = html_bytes.decode("utf-8", "replace")
-            if st_ok != 200 or "webkitShowPlaybackTargetPicker" not in html or "recoverMediaError" not in html:
-                raise RuntimeError(f"Relay receiver page unexpected (status={st_ok})")
-
-            # 3. OPTIONS CORS preflight -> 204
-            st_opt, opt_hdrs, _ = raw_http_request(parsed.hostname, parsed.port, "OPTIONS", f"/?{parsed.query}", {})
-            if st_opt != 204 or opt_hdrs.get("access-control-allow-origin") != "*":
-                raise RuntimeError(f"Relay OPTIONS CORS failed: status={st_opt} hdrs={opt_hdrs}")
+            if "relayUrl" in started or "relayUrl" in targets:
+                raise RuntimeError("Security regression: secret ?t= relayUrl must not be exposed in MCP responses")
         finally:
             stopped = mcp_call_tool(port, token, "bezz_stop_cast")
             mcp_call_tool(port, token, "bezz_playback_control", {"action": "stop"})
         if not stopped.get("ok") or stopped.get("relayActive"):
             raise RuntimeError(f"bezz_stop_cast did not tear down relay: {stopped}")
-        return f"lanIp={targets.get('lanIp')} devs={len(targets.get('devices', []))} relay 403/200/OPTIONS-204 + teardown ok"
+        return f"lanIp={targets.get('lanIp')} devs={len(targets.get('devices', []))} relay start + secret-URL redaction + teardown ok"
 
     qa.check("LAN cast discovery, relay security & teardown", s6_cast_e2e)
 

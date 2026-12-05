@@ -14,6 +14,21 @@ Rectangle {
     implicitHeight: row.implicitHeight + 20
     radius: theme.controlRadius > 0 ? theme.controlRadius : 8
     color: rowHover.containsMouse ? theme.surface2 : "transparent"
+    border.width: root.activeFocus ? 1 : 0
+    border.color: theme.accent
+    activeFocusOnTab: true
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: root.title
+    Accessible.checked: root.checked
+
+    Keys.onSpacePressed: function(event) {
+        event.accepted = true
+        root.toggled(!root.checked)
+    }
+    Keys.onReturnPressed: function(event) {
+        event.accepted = true
+        root.toggled(!root.checked)
+    }
 
     Behavior on color {
         ColorAnimation { duration: Tokens.durationMicro }
@@ -24,10 +39,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: {
-            root.checked = !root.checked
-            root.toggled(root.checked)
-        }
+        onClicked: root.toggled(!root.checked)
     }
 
     RowLayout {

@@ -84,7 +84,7 @@ private:
     void upsertDevice(const CastDevice &device);
     void startAvahiProbe(const QString &serviceType);
     void startSsdpProbe();
-    void fetchUpnpDescription(const QString &locationUrl);
+    void fetchUpnpDescription(const QString &locationUrl, const QHostAddress &senderAddr = {});
     void startHyprlandMonitorProbe();
     void markProbeFinished();
 
@@ -125,6 +125,7 @@ private:
     QTimer m_ssdpTimeout;
 
     bool m_casting = false;
+    int m_castGen = 0;
     QString m_activeDeviceId;
     QString m_activeDeviceName;
     QString m_activeProtocol;

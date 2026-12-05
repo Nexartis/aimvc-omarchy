@@ -74,6 +74,7 @@ public:
     using ProbeCallback = std::function<void(bool ok, int httpStatus, const QString &contentType)>;
 
     explicit ConnectorManager(QObject *parent = nullptr);
+    ~ConnectorManager() override;
 
     bool youtubeEnabled() const { return m_youtubeEnabled; }
     bool peertubeEnabled() const { return m_peertubeEnabled; }
@@ -120,6 +121,9 @@ public:
     static QList<MediaItem> scanLocalFolder(const QString &dirPath, const QString &query, int limit = 12);
     static QList<MediaItem> deduplicateAndInterleave(const QList<QList<MediaItem>> &buckets,
                                                      const QSet<QString> &excludeKeys = {});
+    static bool isSafeYoutubeUrl(const QUrl &url);
+    static bool isSafePublicHttpsUrl(const QUrl &url);
+    static bool isSafeLocalMediaUrl(const QString &urlStr, const QString &localMediaDir, bool localEnabled);
 
 private:
     struct CachedUrl {

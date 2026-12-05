@@ -25,6 +25,7 @@ Item {
     readonly property real effectiveVolume: muted ? 0.0 : Math.max(0.0, Math.min(1.0, volume))
     readonly property int percent: Math.round(effectiveVolume * 100)
     readonly property bool isAttenuated: !muted && percent < 99
+    readonly property bool dragging: volSlider.pressed
     readonly property bool expandedTrack: showSlider || ctrlHover.hovered || volSlider.pressed
 
     implicitWidth: row.implicitWidth
@@ -38,12 +39,20 @@ Item {
     WheelHandler {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         property real pixelAccum: 0
+        property double lastWheelMs: 0
         onWheel: function(event) {
+            const now = Date.now()
+            if (now - lastWheelMs > 250)
+                pixelAccum = 0
+            lastWheelMs = now
             if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+                if ((pixelAccum > 0 && event.pixelDelta.y < 0) || (pixelAccum < 0 && event.pixelDelta.y > 0))
+                    pixelAccum = 0
                 pixelAccum += event.pixelDelta.y
                 if (Math.abs(pixelAccum) >= 28) {
-                    const steps = Math.trunc(pixelAccum / 28)
-                    pixelAccum -= steps * 28
+                    const rawSteps = Math.trunc(pixelAccum / 28)
+                    const steps = Math.max(-2, Math.min(2, rawSteps))
+                    pixelAccum -= rawSteps * 28
                     root.wheelAdjusted(steps * 0.05)
                 }
                 event.accepted = true
@@ -79,7 +88,7 @@ Item {
         Basic.Slider {
             id: volSlider
             objectName: "volumeFader"
-            visible: width > 1
+            visible: implicitWidth > 1
             implicitWidth: root.expandedTrack ? root.sliderWidth : 0
             implicitHeight: root.compact ? 24 : 28
             from: 0.0
@@ -103,7 +112,8 @@ Item {
                 Behavior on height { NumberAnimation { duration: Tokens.durationMicro } }
 
                 Rectangle {
-                    width: volSlider.visualPosition * parent.width
+                    width: (volSlider.mirrored ? (1.0 - volSlider.visualPosition) : volSlider.visualPosition) * parent.width
+                    x: volSlider.mirrored ? (parent.width - width) : 0
                     height: parent.height
                     radius: parent.radius
                     color: root.muted ? theme.liveColor : theme.accent

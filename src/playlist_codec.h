@@ -43,5 +43,5 @@ public:
     static QString slugifyFilename(const QString &title);
     static QString formatTotalDuration(int totalSeconds);
 
-    static void publishGistAsync(const SmartChannel &channel, GistCallback cb);
+    static void publishGistAsync(const SmartChannel &channel, GistCallback cb, QObject *context = nullptr);
 };

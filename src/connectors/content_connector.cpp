@@ -4,6 +4,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -15,6 +16,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
+#include <limits>
 #include <memory>
 
 #include "platform/fs_util.h"
@@ -22,6 +24,42 @@
 namespace {
 
 constexpr const char *kUa = "AIMVC-Omarchy/0.5.0 (+https://github.com/Nexartis/aimvc-omarchy)";
+
+bool isAllowedLocalMediaSuffix(const QString &suffix) {
+    const QString s = suffix.toLower();
+    return s == QStringLiteral("mp4") || s == QStringLiteral("mkv") || s == QStringLiteral("webm")
+           || s == QStringLiteral("mov") || s == QStringLiteral("m4v") || s == QStringLiteral("m3u8")
+           || s == QStringLiteral("mp3") || s == QStringLiteral("flac") || s == QStringLiteral("ogg")
+           || s == QStringLiteral("wav");
+}
+
+bool isPrivateOrLoopbackHost(const QString &host) {
+    QString h = host.trimmed().toLower();
+    if (h.startsWith(QLatin1Char('[')) && h.endsWith(QLatin1Char(']')) && h.size() >= 2)
+        h = h.mid(1, h.size() - 2);
+    if (h.isEmpty() || h == QStringLiteral("localhost") || h.endsWith(QStringLiteral(".local"))
+        || h.endsWith(QStringLiteral(".internal")))
+        return true;
+    QHostAddress addr;
+    if (addr.setAddress(h)) {
+        if (addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() || addr.isNull()
+            || addr.isUniqueLocalUnicast() || !addr.isGlobal())
+            return true;
+        bool okV4 = false;
+        const quint32 ip = addr.toIPv4Address(&okV4);
+        if (okV4) {
+            if ((ip & 0xFF000000u) == 0x7F000000u       // 127.0.0.0/8
+                || (ip & 0xFF000000u) == 0x0A000000u    // 10.0.0.0/8
+                || (ip & 0xFFF00000u) == 0xAC100000u    // 172.16.0.0/12
+                || (ip & 0xFFFF0000u) == 0xC0A80000u    // 192.168.0.0/16
+                || (ip & 0xFFFF0000u) == 0xA9FE0000u    // 169.254.0.0/16
+                || (ip & 0xFFC00000u) == 0x64400000u    // 100.64.0.0/10 (CGNAT)
+                || (ip & 0xFF000000u) == 0x00000000u)   // 0.0.0.0/8
+                return true;
+        }
+    }
+    return false;
+}
 
 int parseRuntimeSeconds(const QString &runtimeStr) {
     const QString s = runtimeStr.trimmed();
@@ -182,10 +220,10 @@ SmartChannel SmartChannel::fromJson(const QJsonObject &obj) {
 }
 
 int SmartChannel::totalDurationSec() const {
-    int total = 0;
+    qint64 total = 0;
     for (const MediaItem &item : items)
         total += qMax(0, item.durationSec);
-    return total;
+    return static_cast<int>(qMin<qint64>(total, std::numeric_limits<int>::max()));
 }
 
 QVariantMap SmartChannel::toVariantMap() const {
@@ -752,6 +790,58 @@ void ConnectorManager::searchIptvOrgAsync(const QString &query, int limit,
     });
 }
 
+ConnectorManager::~ConnectorManager() {
+    for (QProcess *proc : findChildren<QProcess *>()) {
+        proc->disconnect(this);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->kill();
+            proc->waitForFinished(500);
+        }
+    }
+}
+
+bool ConnectorManager::isSafeYoutubeUrl(const QUrl &url) {
+    if (!url.isValid())
+        return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("https") && scheme != QStringLiteral("http"))
+        return false;
+    const QString host = url.host().toLower();
+    return host == QStringLiteral("youtube.com")
+           || host == QStringLiteral("www.youtube.com")
+           || host == QStringLiteral("m.youtube.com")
+           || host == QStringLiteral("music.youtube.com")
+           || host == QStringLiteral("youtu.be");
+}
+
+bool ConnectorManager::isSafePublicHttpsUrl(const QUrl &url) {
+    if (!url.isValid())
+        return false;
+    if (url.scheme().toLower() != QStringLiteral("https"))
+        return false;
+    return !isPrivateOrLoopbackHost(url.host());
+}
+
+bool ConnectorManager::isSafeLocalMediaUrl(const QString &urlStr, const QString &localMediaDir, bool localEnabled) {
+    const QUrl u(urlStr.trimmed());
+    if (!u.isValid() || !u.isLocalFile())
+        return false;
+    const QFileInfo fi(u.toLocalFile());
+    if (!fi.exists() || !fi.isFile() || !isAllowedLocalMediaSuffix(fi.suffix()))
+        return false;
+    if (!localEnabled)
+        return false;
+    const QString canonFile = fi.canonicalFilePath();
+    if (canonFile.isEmpty())
+        return false;
+    if (localMediaDir.isEmpty())
+        return false;
+    const QString canonDir = QFileInfo(localMediaDir).canonicalFilePath();
+    if (canonDir.isEmpty() || !canonFile.startsWith(canonDir + QLatin1Char('/')))
+        return false;
+    return true;
+}
+
 void ConnectorManager::searchAsync(const QString &query, const QStringList &connectors, int limitPerSource,
                                    SearchCallback cb) {
     const QString trimmed = query.trimmed();
@@ -794,6 +884,8 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
     state->cb = std::move(cb);
 
     auto finishOne = [state]() {
+        if (state->remaining <= 0)
+            return;
         if (--state->remaining > 0)
             return;
         const QList<MediaItem> merged = deduplicateAndInterleave({
@@ -805,7 +897,8 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
             state->iptvItems,
             state->localItems,
         });
-        state->cb(merged, state->notes.join(QStringLiteral(" · ")));
+        if (state->cb)
+            state->cb(merged, state->notes.join(QStringLiteral(" · ")));
     };
 
     const bool useYt = wanted.contains(QStringLiteral("youtube")) && m_youtubeEnabled;
@@ -853,12 +946,17 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
             if (proc->state() != QProcess::NotRunning)
                 proc->kill();
         });
-        const bool isHttpUrl = trimmed.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
-                               || trimmed.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive);
-        const QString searchExpr = isHttpUrl ? trimmed : QStringLiteral("ytsearch%1:%2").arg(capped).arg(trimmed);
+        // Only pass a raw URL to yt-dlp when it strictly matches the YouTube host allowlist.
+        const QString searchExpr = isSafeYoutubeUrl(QUrl(trimmed))
+                                       ? trimmed
+                                       : QStringLiteral("ytsearch%1:%2").arg(capped).arg(trimmed);
+        auto settled = std::make_shared<bool>(false);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [proc, killTimer, state, finishOne](int code, QProcess::ExitStatus status) {
+                [proc, killTimer, state, finishOne, settled](int code, QProcess::ExitStatus status) {
                     killTimer->stop();
+                    if (*settled)
+                        return;
+                    *settled = true;
                     const QByteArray out = proc->readAllStandardOutput();
                     proc->deleteLater();
                     if (status == QProcess::NormalExit && code == 0) {
@@ -868,8 +966,11 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
                     }
                     finishOne();
                 });
-        connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, finishOne](QProcess::ProcessError) {
+        connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, finishOne, settled](QProcess::ProcessError err) {
+            if (err != QProcess::FailedToStart || *settled)
+                return;
             killTimer->stop();
+            *settled = true;
             proc->deleteLater();
             finishOne();
         });
@@ -1043,7 +1144,8 @@ void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const
 
     // Depth-1 YouTube creator Atom RSS (zero API quota!)
     for (const QString &chId : ytChannelIds) {
-        QNetworkRequest req{QUrl(QStringLiteral("https://www.youtube.com/feeds/videos.xml?channel_id=") + chId)};
+        const QString safeCh = QString::fromLatin1(QUrl::toPercentEncoding(chId));
+        QNetworkRequest req{QUrl(QStringLiteral("https://www.youtube.com/feeds/videos.xml?channel_id=") + safeCh)};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
         req.setTransferTimeout(7000);
         QNetworkReply *reply = m_network.get(req);
@@ -1061,8 +1163,14 @@ void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const
 
     // Depth-1 PeerTube channel siblings
     for (const QString &ptUrl : ptChannelUrls) {
-        QNetworkRequest req{QUrl(ptUrl + QStringLiteral("?count=6"))};
+        const QUrl target(ptUrl + QStringLiteral("?count=6"));
+        if (!isSafePublicHttpsUrl(target)) {
+            finishOne();
+            continue;
+        }
+        QNetworkRequest req{target};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(7000);
         QNetworkReply *reply = m_network.get(req);
         connect(reply, &QNetworkReply::finished, this, [reply, state, finishOne] {
@@ -1153,9 +1261,13 @@ void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QS
             proc->kill();
     });
 
+    auto settled = std::make_shared<bool>(false);
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, proc, killTimer, ytDlpBin, sourceUri, tier, cb](int code, QProcess::ExitStatus status) {
+            [this, proc, killTimer, ytDlpBin, sourceUri, tier, cb, settled](int code, QProcess::ExitStatus status) {
                 killTimer->stop();
+                if (*settled)
+                    return;
+                *settled = true;
                 const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
                 const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
                 proc->deleteLater();
@@ -1173,8 +1285,11 @@ void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QS
                 }
                 cb(false, {}, err.isEmpty() ? QStringLiteral("Could not resolve YouTube stream") : err.left(180));
             });
-    connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, cb](QProcess::ProcessError) {
+    connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, cb, settled](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart || *settled)
+            return;
         killTimer->stop();
+        *settled = true;
         proc->deleteLater();
         cb(false, {}, QStringLiteral("yt-dlp process failed"));
     });
@@ -1183,14 +1298,25 @@ void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QS
 }
 
 void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb) {
-    if (!item.playableUrl.isEmpty()
-        && (item.playableUrl.startsWith(QStringLiteral("file://"))
-            || item.connector == QStringLiteral("iptv")
+    if (!item.playableUrl.isEmpty()) {
+        if (item.playableUrl.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+            if (isSafeLocalMediaUrl(item.playableUrl, m_localMediaDir, m_localMediaEnabled)) {
+                cb(true, QUrl(item.playableUrl), {});
+            } else {
+                cb(false, {}, QStringLiteral("Blocked local file URI outside enabled media folder"));
+            }
+            return;
+        }
+        if (item.connector == QStringLiteral("iptv")
             || item.connector == QStringLiteral("iptv_org")
-            || item.connector == QStringLiteral("ccc")
-            || item.connector == QStringLiteral("local"))) {
-        cb(true, QUrl(item.playableUrl), {});
-        return;
+            || item.connector == QStringLiteral("ccc")) {
+            const QUrl u(item.playableUrl);
+            const QString s = u.scheme().toLower();
+            if (u.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))) {
+                cb(true, u, {});
+                return;
+            }
+        }
     }
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1201,8 +1327,14 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
 
     // 1. PeerTube /api/v1/videos/{uuid} -> direct HLS master.m3u8
     if (item.connector == QStringLiteral("peertube") && item.sourceUri.contains(QStringLiteral("/api/v1/videos/"))) {
-        QNetworkRequest req{QUrl(item.sourceUri)};
+        const QUrl ptTarget(item.sourceUri);
+        if (!isSafePublicHttpsUrl(ptTarget)) {
+            cb(false, {}, QStringLiteral("Blocked unsafe PeerTube URI"));
+            return;
+        }
+        QNetworkRequest req{ptTarget};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
         const QString key = item.sourceUri;
@@ -1223,8 +1355,16 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
 
     // 2. NASA collection.json -> direct MP4
     if (item.connector == QStringLiteral("nasa") && item.sourceUri.endsWith(QStringLiteral(".json"))) {
-        QNetworkRequest req{QUrl(item.sourceUri)};
+        const QUrl nasaTarget(item.sourceUri);
+        const QString host = nasaTarget.host().toLower();
+        if (!nasaTarget.isValid() || nasaTarget.scheme().toLower() != QStringLiteral("https")
+            || !(host == QStringLiteral("nasa.gov") || host.endsWith(QStringLiteral(".nasa.gov")))) {
+            cb(false, {}, QStringLiteral("Blocked unsafe NASA URI"));
+            return;
+        }
+        QNetworkRequest req{nasaTarget};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
         const QString key = item.sourceUri;
@@ -1245,10 +1385,9 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
 
     // 3. YouTube just-in-time single-stream resolution via multi-tier yt-dlp
     //    (Tier 0: web_embedded 1080p H.264+AAC HLS; Tier 1: default HLS/MP4 fallback).
-    if (item.connector == QStringLiteral("youtube") || item.sourceUri.contains(QStringLiteral("youtube.com"))
-        || item.sourceUri.contains(QStringLiteral("youtu.be"))) {
-        if (!item.sourceUri.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
-            && !item.sourceUri.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)) {
+    const QUrl srcUrl(item.sourceUri);
+    if (item.connector == QStringLiteral("youtube") || isSafeYoutubeUrl(srcUrl)) {
+        if (!isSafeYoutubeUrl(srcUrl)) {
             cb(false, {}, QStringLiteral("Invalid YouTube source URI"));
             return;
         }
@@ -1262,11 +1401,18 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     }
 
     // 4. Internet Archive metadata -> direct MP4 resolution
-    if (item.connector == QStringLiteral("archive") || item.sourceUri.contains(QStringLiteral("archive.org/details/"))) {
+    if (item.connector == QStringLiteral("archive")
+        || (srcUrl.host().toLower().endsWith(QStringLiteral("archive.org"))
+            && srcUrl.path().contains(QStringLiteral("/details/")))) {
         const QString marker = QStringLiteral("/details/");
         const qsizetype idx = item.sourceUri.indexOf(marker);
         const QString ident = idx >= 0 ? item.sourceUri.mid(idx + marker.size()).section(QLatin1Char('/'), 0, 0) : item.id.mid(3);
-        QNetworkRequest req{QUrl(QStringLiteral("https://archive.org/metadata/") + ident)};
+        const QString safeIdent = QString::fromLatin1(QUrl::toPercentEncoding(ident));
+        if (safeIdent.isEmpty()) {
+            cb(false, {}, QStringLiteral("Invalid Internet Archive identifier"));
+            return;
+        }
+        QNetworkRequest req{QUrl(QStringLiteral("https://archive.org/metadata/") + safeIdent)};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
@@ -1291,14 +1437,44 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
         return;
     }
 
-    if (!item.sourceUri.isEmpty())
-        cb(true, QUrl(item.sourceUri), {});
-    else
+    if (!item.sourceUri.isEmpty()) {
+        if (item.sourceUri.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
+            if (isSafeLocalMediaUrl(item.sourceUri, m_localMediaDir, m_localMediaEnabled))
+                cb(true, QUrl(item.sourceUri), {});
+            else
+                cb(false, {}, QStringLiteral("Blocked local file URI outside enabled media folder"));
+            return;
+        }
+        const QString s = srcUrl.scheme().toLower();
+        if (srcUrl.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))) {
+            cb(true, srcUrl, {});
+            return;
+        }
+        cb(false, {}, QStringLiteral("Blocked unsupported stream URI scheme"));
+    } else {
         cb(false, {}, QStringLiteral("Item has no stream URL"));
+    }
 }
 
 void ConnectorManager::probeStreamAsync(const QString &url, ProbeCallback cb) {
-    QNetworkRequest req{QUrl(url)};
+    const QUrl parsed(url.trimmed());
+    if (!parsed.isValid()) {
+        cb(false, 0, {});
+        return;
+    }
+    if (parsed.isLocalFile()) {
+        const bool ok = isSafeLocalMediaUrl(url, m_localMediaDir, m_localMediaEnabled);
+        cb(ok, ok ? 200 : 403, ok ? QStringLiteral("application/octet-stream") : QString());
+        return;
+    }
+    const QString scheme = parsed.scheme().toLower();
+    if ((scheme != QStringLiteral("https") && scheme != QStringLiteral("http"))
+        || isPrivateOrLoopbackHost(parsed.host())) {
+        cb(false, 0, {});
+        return;
+    }
+    QNetworkRequest req{parsed};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
     req.setTransferTimeout(5000);
     QNetworkReply *reply = m_network.head(req);

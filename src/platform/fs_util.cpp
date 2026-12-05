@@ -5,6 +5,9 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <fcntl.h>
+#include <openssl/crypto.h>
+#include <unistd.h>
 
 namespace omarchy::fs {
 
@@ -25,31 +28,44 @@ QString xdgStateDir(const QString &appId) {
 }
 
 bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool ownerOnly) {
-    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    const QString dirPath = QFileInfo(filePath).absolutePath();
+    if (!QDir().mkpath(dirPath))
+        return false;
     QSaveFile out(filePath);
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly))
         return false;
-    if (ownerOnly)
-        out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    if (out.write(data) != data.size()) {
+    if (ownerOnly && !out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
         out.cancelWriting();
         return false;
     }
+    if (out.write(data) != data.size() || !out.flush()) {
+        out.cancelWriting();
+        return false;
+    }
+    const int fd = out.handle();
+    if (fd >= 0)
+        ::fsync(fd);
     if (!out.commit())
         return false;
-    if (ownerOnly)
-        QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (ownerOnly) {
+        if (!QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+            return false;
+        const int dirFd = ::open(dirPath.toLocal8Bit().constData(), O_RDONLY | O_DIRECTORY);
+        if (dirFd >= 0) {
+            ::fsync(dirFd);
+            ::close(dirFd);
+        }
+    }
     return true;
 }
 
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {
     if (a.size() != b.size())
         return false;
-    unsigned char diff = 0;
-    for (qsizetype i = 0; i < a.size(); ++i)
-        diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
-    return diff == 0;
+    if (a.isEmpty())
+        return true;
+    return CRYPTO_memcmp(a.constData(), b.constData(), static_cast<size_t>(a.size())) == 0;
 }
 
 } // namespace omarchy::fs

@@ -3,8 +3,11 @@
 #include <QObject>
 #include <QString>
 
+class QDBusServiceWatcher;
+
 // Prevents screen blanking and idle lock while media is playing via the
-// standard org.freedesktop.ScreenSaver D-Bus interface. Releases automatically
+// standard org.freedesktop.ScreenSaver D-Bus interface using non-blocking
+// async D-Bus calls (never stalls the GUI thread). Releases automatically
 // on pause, stop, or destruction.
 class IdleInhibitor : public QObject {
     Q_OBJECT
@@ -25,5 +28,7 @@ private:
     QString m_reason;
     bool m_active = false;
     bool m_hasCookie = false;
+    bool m_acquiring = false;
     quint32 m_cookie = 0;
+    QDBusServiceWatcher *m_watcher = nullptr;
 };

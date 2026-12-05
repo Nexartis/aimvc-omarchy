@@ -11,7 +11,7 @@ Rectangle {
     property int maxWidth: 0
 
     implicitWidth: maxWidth > 0 ? Math.min(maxWidth, pillRow.implicitWidth + 16) : (pillRow.implicitWidth + 16)
-    implicitHeight: 22
+    implicitHeight: Math.max(Tokens.px(22), pillRow.implicitHeight + 6)
     radius: theme.radius > 0 ? Math.min(theme.radius, 11) : 4
     color: {
         if (variant === "live")
@@ -49,6 +49,7 @@ Rectangle {
 
         Text {
             Layout.maximumWidth: root.maxWidth > 0 ? Math.max(24, root.maxWidth - (root.variant === "live" ? 28 : 16)) : 10000
+            textFormat: Text.PlainText
             text: root.text
             elide: Text.ElideRight
             font.family: root.variant === "mono" ? Tokens.monoFamily : Tokens.sansFamily

@@ -13,7 +13,7 @@ Item {
     readonly property int maxWidth: parent ? Math.max(220, parent.width - 28) : 520
 
     implicitWidth: Math.min(toastRow.implicitWidth + 32, maxWidth)
-    implicitHeight: 38
+    implicitHeight: Math.max(Tokens.px(38), toastRow.implicitHeight + 16)
     visible: opacity > 0.01
     opacity: shown ? 1.0 : 0.0
     transform: Translate {
@@ -69,6 +69,7 @@ Item {
 
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.message
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall

@@ -245,7 +245,10 @@ bool parseUpnpDeviceDescription(const QByteArray &xmlBytes, const QUrl &baseLoca
         return false;
 
     const QUrl resolvedControl = baseLocation.resolved(QUrl(avTransportControl));
-    if (!resolvedControl.isValid())
+    if (!resolvedControl.isValid()
+        || (resolvedControl.scheme().toLower() != QStringLiteral("http")
+            && resolvedControl.scheme().toLower() != QStringLiteral("https"))
+        || resolvedControl.host().compare(baseLocation.host(), Qt::CaseInsensitive) != 0)
         return false;
 
     outDevice->protocol = QStringLiteral("dlna");

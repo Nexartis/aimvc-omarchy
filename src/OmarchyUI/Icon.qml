@@ -7,7 +7,7 @@ Item {
 
     property string name: ""
     property int size: 16
-    property color color: "#ffffff"
+    property color color: theme.foreground
 
     implicitWidth: size
     implicitHeight: size

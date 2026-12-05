@@ -17,6 +17,7 @@ ModalSheet {
     subtitle: qsTr("Upload to your OCME Creator collection or submit directly to Showrunners with a full Split Sheet")
     iconName: "upload"
     sheetWidth: 660
+    closePolicy: uploader.busy ? Basic.Popup.NoAutoClose : (Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside)
 
     property bool shareWithShowrunners: true
     property string selectedGenre: "music_video"
@@ -70,6 +71,8 @@ ModalSheet {
         titleInput.clearFocus()
         keywordsInput.clearFocus()
         collabSearchInput.clearFocus()
+        if (typeof descInput !== "undefined" && descInput)
+            descInput.focus = false
     }
 
     Connections {
@@ -876,6 +879,8 @@ ModalSheet {
                                             spacing: 6
 
                                             Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
                                                 text: modelData.creatorName || modelData.creatorEmail
                                                 font.family: Tokens.sansFamily
                                                 font.pixelSize: Tokens.fontCaption
@@ -940,10 +945,13 @@ ModalSheet {
                                                 color: theme.foreground
                                                 background: Item {}
                                                 inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                                validator: DoubleValidator { bottom: 0.0; top: 100.0; decimals: 1 }
                                                 onEditingFinished: {
                                                     const parsed = parseFloat(text)
-                                                    if (!isNaN(parsed))
+                                                    if (!isNaN(parsed) && parsed >= 0 && parsed <= 100)
                                                         uploader.updateCollaboratorPercent(index, parsed)
+                                                    else
+                                                        text = Number(modelData.percentage).toFixed(1)
                                                 }
                                             }
 

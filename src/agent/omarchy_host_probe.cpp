@@ -258,8 +258,9 @@ bool OmarchyHostProbe::parseAgyMcpListEntry(const QString &listOutput, const QSt
 
 QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &serverName, bool mockMode) {
     const QString name = serverName.trimmed();
-    if (name.isEmpty())
-        return {false, QStringLiteral("empty_server_name")};
+    static const QRegularExpression validServerNameRe(QStringLiteral("^[A-Za-z0-9._-]{1,64}$"));
+    if (name.isEmpty() || !validServerNameRe.match(name).hasMatch())
+        return {false, QStringLiteral("invalid_server_name")};
     if (mockMode)
         return {true, QStringLiteral("Removed stale mock MCP server %1").arg(name)};
 
@@ -277,7 +278,7 @@ QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &s
     if (cmd.startsWith(QLatin1Char('/')) && QFileInfo::exists(cmd))
         return {false, QStringLiteral("binary_still_exists")};
 
-    const auto res = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("remove"), name}, 4000);
+    const auto res = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("remove"), QStringLiteral("--"), name}, 4000);
     return {res.ok, res.ok ? QStringLiteral("Removed stale MCP server %1").arg(name) : res.stderrText};
 }
 

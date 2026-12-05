@@ -20,6 +20,18 @@ namespace {
 
 constexpr qint64 kMaxHeaderBytes = 16 * 1024;
 constexpr qint64 kMediaChunkBytes = 64 * 1024;
+constexpr int kMaxConcurrentRelayConnections = 32;
+constexpr int kRelayHeaderTimeoutMs = 5000;
+
+bool isSafeRelayMediaFile(const QFileInfo &fi) {
+    if (!fi.exists() || !fi.isFile())
+        return false;
+    const QString s = fi.suffix().toLower();
+    return s == QStringLiteral("mp4") || s == QStringLiteral("mkv") || s == QStringLiteral("webm")
+           || s == QStringLiteral("mov") || s == QStringLiteral("m4v") || s == QStringLiteral("m3u8")
+           || s == QStringLiteral("ts") || s == QStringLiteral("mp3") || s == QStringLiteral("flac")
+           || s == QStringLiteral("ogg") || s == QStringLiteral("wav");
+}
 
 QString generateSessionToken() {
     QByteArray bytes(24, Qt::Uninitialized);
@@ -75,6 +87,7 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AI Music Video Channel — Receiver</title>
 <style>
@@ -425,8 +438,18 @@ void CastRelayServer::stop() {
             it.value().file->close();
             delete it.value().file;
         }
+        if (it.key()) {
+            it.key()->disconnectFromHost();
+            it.key()->deleteLater();
+        }
     }
     m_transfers.clear();
+    for (auto it = m_readBuffers.begin(); it != m_readBuffers.end(); ++it) {
+        if (it.key()) {
+            it.key()->disconnectFromHost();
+            it.key()->deleteLater();
+        }
+    }
     m_readBuffers.clear();
 
     for (const QPointer<QTcpSocket> &sock : m_sseClients) {
@@ -478,8 +501,8 @@ void CastRelayServer::updateMedia(const QString &title, const QString &subtitle,
     m_playing = playing;
 
     if (!localFilePath.isEmpty()) {
-        QFileInfo fi(localFilePath);
-        m_localFilePath = (fi.exists() && fi.isFile()) ? fi.canonicalFilePath() : QString();
+        const QFileInfo fi(localFilePath);
+        m_localFilePath = isSafeRelayMediaFile(fi) ? fi.canonicalFilePath() : QString();
     } else {
         m_localFilePath.clear();
     }
@@ -549,7 +572,24 @@ QString CastRelayServer::detectTailscaleIpv4() {
 
 void CastRelayServer::handleNewConnection() {
     while (QTcpSocket *socket = m_server.nextPendingConnection()) {
-        connect(socket, &QTcpSocket::readyRead, this, [this, socket] { handleSocketReadyRead(socket); });
+        if (m_server.findChildren<QTcpSocket *>().size() > kMaxConcurrentRelayConnections) {
+            socket->disconnectFromHost();
+            socket->deleteLater();
+            continue;
+        }
+        auto *headerTimer = new QTimer(socket);
+        headerTimer->setSingleShot(true);
+        headerTimer->setInterval(kRelayHeaderTimeoutMs);
+        connect(headerTimer, &QTimer::timeout, socket, [socket] { socket->disconnectFromHost(); });
+        headerTimer->start();
+
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, headerTimer] {
+            if (!m_readBuffers.contains(socket) && (m_transfers.contains(socket) || m_sseClients.contains(socket)))
+                return;
+            handleSocketReadyRead(socket);
+            if (!m_readBuffers.contains(socket))
+                headerTimer->stop();
+        });
         connect(socket, &QTcpSocket::bytesWritten, this, [this, socket] {
             if (m_transfers.contains(socket))
                 pumpMediaChunk(socket);
@@ -563,8 +603,12 @@ void CastRelayServer::handleNewConnection() {
 
 void CastRelayServer::handleSocketReadyRead(QTcpSocket *socket) {
     QByteArray &buf = m_readBuffers[socket];
-    buf.append(socket->readAll());
+    const qint64 remaining = (kMaxHeaderBytes + 1) - buf.size();
+    if (remaining > 0)
+        buf.append(socket->read(remaining));
     if (buf.size() > kMaxHeaderBytes) {
+        m_readBuffers.remove(socket);
+        disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
         sendSimpleResponse(socket, 431, "Request Header Fields Too Large", "text/plain", "Header too large\n");
         return;
     }
@@ -575,6 +619,7 @@ void CastRelayServer::handleSocketReadyRead(QTcpSocket *socket) {
 
     const QByteArray rawRequest = buf.left(headerEnd + 4);
     m_readBuffers.remove(socket);
+    disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
     handleHttpRequest(socket, rawRequest);
 }
 
@@ -749,8 +794,6 @@ void CastRelayServer::sendLocalMedia(QTcpSocket *socket, const QHash<QByteArray,
         resp += "HTTP/1.1 200 OK\r\n";
     resp += "Content-Type: " + mime + "\r\n";
     resp += "Accept-Ranges: bytes\r\n";
-    resp += "Access-Control-Allow-Origin: *\r\n";
-    resp += "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
     resp += "Cache-Control: no-store\r\n";
     if (partial) {
         resp += "Content-Range: bytes " + QByteArray::number(start) + "-" + QByteArray::number(end) + "/"

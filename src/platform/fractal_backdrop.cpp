@@ -21,14 +21,19 @@ inline float lerp(float a, float b, float t) {
 void computeFields(int w, int h, double centerX, double centerY, double zoomFactor,
                    std::vector<float> &nuField, std::vector<float> &swirlField,
                    std::vector<float> &angleField, std::vector<float> &vignette) {
+    if (w <= 0 || h <= 0) {
+        nuField.clear();
+        swirlField.clear();
+        angleField.clear();
+        vignette.clear();
+        return;
+    }
+
     const int n = w * h;
     nuField.assign(static_cast<size_t>(n), -1.0f);
     swirlField.assign(static_cast<size_t>(n), 0.0f);
     angleField.assign(static_cast<size_t>(n), 0.0f);
     vignette.assign(static_cast<size_t>(n), 1.0f);
-
-    if (w <= 0 || h <= 0)
-        return;
 
     const double invMinDim = 1.0 / static_cast<double>(std::min(w, h));
     const double halfW = 0.5 * static_cast<double>(w);
@@ -296,6 +301,8 @@ void FractalBackdrop::setIntensity(double val) {
 }
 
 void FractalBackdrop::setCenterX(double val) {
+    if (!std::isfinite(val))
+        return;
     if (qFuzzyCompare(m_centerX + 10.0, val + 10.0))
         return;
     m_centerX = val;
@@ -306,6 +313,8 @@ void FractalBackdrop::setCenterX(double val) {
 }
 
 void FractalBackdrop::setCenterY(double val) {
+    if (!std::isfinite(val))
+        return;
     if (qFuzzyCompare(m_centerY + 10.0, val + 10.0))
         return;
     m_centerY = val;
@@ -316,6 +325,8 @@ void FractalBackdrop::setCenterY(double val) {
 }
 
 void FractalBackdrop::setZoomFactor(double val) {
+    if (!std::isfinite(val))
+        return;
     const double clamped = qBound(0.2, val, 20.0);
     if (qFuzzyCompare(m_zoomFactor + 1.0, clamped + 1.0))
         return;
@@ -397,13 +408,17 @@ QSGNode *FractalBackdrop::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData 
         node->setOwnsTexture(true);
     }
 
-    if (m_dirtyFrame || m_frame.isNull())
-        rebuildFrameImage();
-
-    if (!m_frame.isNull()) {
-        QSGTexture *tex = window()->createTextureFromImage(m_frame);
-        if (tex)
-            node->setTexture(tex);
+    if (m_dirtyFrame || m_frame.isNull() || !node->texture()) {
+        if (m_dirtyFrame || m_frame.isNull())
+            rebuildFrameImage();
+        if (!m_frame.isNull()) {
+            if (QSGTexture *tex = window()->createTextureFromImage(m_frame))
+                node->setTexture(tex);
+        }
+    }
+    if (!node->texture()) {
+        delete node;
+        return nullptr;
     }
     node->setRect(boundingRect());
     return node;

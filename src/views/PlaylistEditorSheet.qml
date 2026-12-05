@@ -84,6 +84,7 @@ ModalSheet {
     }
 
     onClosed: {
+        root.commitMeta()
         titleInput.clearFocus()
         folderInput.clearFocus()
         genreInput.clearFocus()
@@ -94,6 +95,21 @@ ModalSheet {
         addUrlInput.clearFocus()
         draggingRow = -1
         backend.closePlaylistEditor()
+    }
+
+    Connections {
+        target: backend
+        function onEditorChanged() {
+            if (!root.opened || root.editingMetaText)
+                return
+            titleInput.text = backend.editorTitle
+            folderInput.text = backend.editorFolder
+            genreInput.text = backend.editorGenre
+            moodInput.text = backend.editorMood
+            tagsInput.text = backend.editorTagsCsv
+            descInput.text = backend.editorDescription
+            noteInput.text = backend.editorCuratorNote
+        }
     }
 
     function commitMeta(overrideMode) {

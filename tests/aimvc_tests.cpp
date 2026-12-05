@@ -316,6 +316,10 @@ private slots:
         // Smart channel persistence, filtering, and track skip wrap-around.
         QTemporaryDir cfgDir;
         Backend backend(cfgDir.path());
+        backend.connectors()->setLocalMediaDir(mediaDir.path());
+        backend.connectors()->setLocalMediaEnabled(true);
+        QVERIFY(write(mediaDir.filePath("track1.mp4"), "fake1"));
+        QVERIFY(write(mediaDir.filePath("track2.mp4"), "fake2"));
         SmartChannel sc;
         sc.title = QStringLiteral("Late Night Synth");
         sc.query = QStringLiteral("synthwave");
@@ -323,11 +327,13 @@ private slots:
         m1.id = "local-1";
         m1.connector = "local";
         m1.title = "Track One";
-        m1.sourceUri = "file:///tmp/1.mp4";
-        m1.playableUrl = "file:///tmp/1.mp4";
+        m1.sourceUri = QUrl::fromLocalFile(mediaDir.filePath("track1.mp4")).toString();
+        m1.playableUrl = m1.sourceUri;
         MediaItem m2 = m1;
         m2.id = "local-2";
         m2.title = "Track Two";
+        m2.sourceUri = QUrl::fromLocalFile(mediaDir.filePath("track2.mp4")).toString();
+        m2.playableUrl = m2.sourceUri;
         sc.items = {m1, m2};
 
         const QString scId = backend.saveSmartChannel(sc);
@@ -421,6 +427,35 @@ private slots:
                                      expandCalled = true;
                                  });
         QVERIFY(expandCalled);
+
+        // 8. SSRF hardening: reject IPv4-mapped IPv6, IPv6 ULA, metadata IPs, and private probes.
+        QVERIFY(ConnectorManager::isSafePublicHttpsUrl(QUrl(QStringLiteral("https://omarchyrocks.com/api/stream"))));
+        QVERIFY(ConnectorManager::isSafePublicHttpsUrl(QUrl(QStringLiteral("https://8.8.8.8/test"))));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl(QStringLiteral("https://[::ffff:127.0.0.1]/secret"))));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl(QStringLiteral("https://[::ffff:169.254.169.254]/latest"))));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl(QStringLiteral("https://[fd00::1]/internal"))));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl(QStringLiteral("https://169.254.169.254/latest"))));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QStringLiteral("file:///etc/passwd"), QString(), true));
+
+        bool probeCalled = false;
+        bool probeOk = true;
+        mgr.probeStreamAsync(QStringLiteral("http://127.0.0.1:47719/mcp"),
+                             [&](bool ok, int, const QString &) {
+                                 probeCalled = true;
+                                 probeOk = ok;
+                             });
+        QVERIFY(probeCalled);
+        QVERIFY(!probeOk);
+
+        bool probeV6Called = false;
+        bool probeV6Ok = true;
+        mgr.probeStreamAsync(QStringLiteral("https://[::ffff:169.254.169.254]/latest"),
+                             [&](bool ok, int, const QString &) {
+                                 probeV6Called = true;
+                                 probeV6Ok = ok;
+                             });
+        QVERIFY(probeV6Called);
+        QVERIFY(!probeV6Ok);
     }
 
     void playlistStudioCodecSharingAndUndo() {
@@ -727,9 +762,17 @@ private slots:
         QCOMPARE(backend.smartChannelCount(), 0);
 
         bezz.setDrivingMode("codrive");
+        // Security: arbitrary file:// URIs (and local media when disabled) MUST be rejected!
+        const QJsonObject blockedFile = bezz.invokeMcpTool("bezz_create_smart_channel", QJsonObject{
+            {"title", "Exfil Mix"},
+            {"items", QJsonArray{QJsonObject{{"id", "e1"}, {"title", "Passwd"}, {"connector", "local"}, {"sourceUri", "file:///etc/passwd"}, {"playableUrl", "file:///etc/passwd"}}}},
+        });
+        QVERIFY(!blockedFile.value("ok").toBool());
+        QCOMPARE(backend.smartChannelCount(), 0);
+
         const QJsonObject created = bezz.invokeMcpTool("bezz_create_smart_channel", QJsonObject{
             {"title", "CoDrive Mix"},
-            {"items", QJsonArray{QJsonObject{{"id", "x1"}, {"title", "Clip"}, {"connector", "local"}, {"sourceUri", "file:///tmp/x.mp4"}, {"playableUrl", "file:///tmp/x.mp4"}}}},
+            {"items", QJsonArray{QJsonObject{{"id", "x1"}, {"title", "Clip"}, {"connector", "archive"}, {"sourceUri", "https://archive.org/details/demo-clip"}, {"playableUrl", "https://archive.org/download/demo-clip/clip.mp4"}}}},
         });
         QVERIFY(created.value("ok").toBool());
         const QString createdId = created.value("channelId").toString();
@@ -739,6 +782,8 @@ private slots:
         backend.tuneChannel(0, false);
         QVERIFY(bezz.wheelHeld());
         QVERIFY(!bezz.invokeMcpTool("bezz_tune_channel", QJsonObject{{"channelId", createdId}}).value("ok").toBool());
+        // Even with confirmed: true, wheelHeld or observe mode MUST block channel deletion!
+        QVERIFY(!bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}, {"confirmed", true}}).value("ok").toBool());
         bezz.resumeAgent();
         QVERIFY(!bezz.wheelHeld());
 
@@ -1609,9 +1654,29 @@ private slots:
         QVERIFY(backend.playbackRequested());
         QTRY_VERIFY(lunarTv->width() < window->width());
 
-        // Explicit stopPlayback stops background video and returns to idle Home.
+        // Regression test: Narrow tiled-Bezz split (703x958 with Bezz open below) MUST keep
+        // inline hover video controls active & consistent with Home / Compact player!
+        window->resize(703, 958);
+        QTRY_COMPARE(window->width(), 703);
+        QTRY_COMPARE(window->height(), 958);
+        QTest::keyClick(window, Qt::Key_J);
+        QTRY_VERIFY(window->property("bezzOpen").toBool());
+        QTRY_VERIFY2(playerBezel->isVisible(), "Inline player controls bezel must stay visible in narrow tiled-Bezz split");
+        playerBezel->setProperty("pointerInside", false);
+        const QPointF splitPlayerCenter = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.5, playerBezel->height() * 0.5));
+        QTest::mouseMove(window, splitPlayerCenter.toPoint());
+        QTest::mouseMove(window, splitPlayerCenter.toPoint() + QPoint(5, 3));
+        QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
+                     "Hovering the video player in narrow tiled-Bezz split must reveal video controls");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("bezzOpen").toBool());
+
+        // Regression test: Stopping playback while collapsed in Compact Shell MUST auto-expand cleanly.
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(desktopWin.compactShell());
         backend.stopPlayback();
         QTRY_VERIFY(!backend.playbackRequested());
+        QTRY_VERIFY2(!desktopWin.compactShell(), "Stopping playback while minimized must auto-expand the shell");
         QVERIFY(backend.homeMode());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
@@ -1622,7 +1687,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 19);
+        QCOMPARE(specs.size(), 26);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -2102,6 +2167,257 @@ private slots:
         be.rateCommunityPlaylist(QStringLiteral("pl_demo"), 5);
         be.commentCommunityPlaylist(QStringLiteral("pl_demo"), QStringLiteral("Awesome!"));
         QCOMPARE(shareEnrollSpy.count(), 3);
+    }
+
+    void desktopWindowControllerHardening() {
+        // 1. Safe Hyprland address validator.
+        QVERIFY(DesktopWindowController::isSafeHyprAddress("0x55a12bcdef00"));
+        QVERIFY(!DesktopWindowController::isSafeHyprAddress("0x123; exec rm -rf /"));
+        QVERIFY(!DesktopWindowController::isSafeHyprAddress(""));
+
+        // 2. Rotated monitor work area calculation (transform=1 swaps width/height, fractional scale).
+        const QJsonObject rotatedMon{
+            {"x", 0}, {"y", 0}, {"width", 2160}, {"height", 3840},
+            {"scale", 1.5}, {"transform", 1},
+            {"reserved", QJsonArray{0, 32, 0, 0}},
+        };
+        const QRect rotWork = DesktopWindowController::computeMonitorWorkAreaFromJson(rotatedMon);
+        QCOMPARE(rotWork.width(), 2560);
+        QCOMPARE(rotWork.height(), 1440 - 32);
+        QCOMPARE(rotWork.y(), 32);
+
+        // 3. Compact player clamping keeps off-screen scrolling-layout negative X safely on monitor.
+        const QRect mon(0, 32, 1512, 950);
+        const QRect clamped = DesktopWindowController::clampCompactPlayerRect(QRect(-400, 10, 420, 236), mon);
+        QVERIFY(clamped.x() >= mon.x());
+        QVERIFY(clamped.y() >= mon.y());
+        QVERIFY(clamped.right() <= mon.right());
+        QVERIFY(clamped.bottom() <= mon.bottom());
+
+        // 4. Expand transition planner:
+        //    a) Tiled before collapse + still on tiled workspace -> restore to tiled!
+        const auto planTiled = DesktopWindowController::planExpandTransition(
+            /*wasFloatingBeforeCollapse=*/false, /*currentlyFloating=*/true, /*onFloatingWorkspace=*/false);
+        QVERIFY(planTiled.shouldTile);
+        QVERIFY(!planTiled.shouldFloat);
+        QVERIFY(!planTiled.applyFloatingRect);
+
+        //    b) Tiled before collapse + workspace switched to Omarchy floating mode -> stay floating
+        //       AND add omarchy-mode-floated tag so Omarchy's workspace switcher reclaims & tiles it later!
+        const auto planFloatWs = DesktopWindowController::planExpandTransition(
+            /*wasFloatingBeforeCollapse=*/false, /*currentlyFloating=*/true, /*onFloatingWorkspace=*/true);
+        QVERIFY(!planFloatWs.shouldTile);
+        QVERIFY(planFloatWs.claimOmarchyModeFloat);
+        QVERIFY(planFloatWs.applyFloatingRect);
+
+        //    c) Already manually re-tiled while compact -> stay tiled!
+        const auto planManualRetile = DesktopWindowController::planExpandTransition(
+            /*wasFloatingBeforeCollapse=*/true, /*currentlyFloating=*/false, /*onFloatingWorkspace=*/false);
+        QVERIFY(!planManualRetile.shouldFloat);
+        QVERIFY(!planManualRetile.applyFloatingRect);
+    }
+
+    void securityHardeningRegressions() {
+        // 1. Oversized M3U8 rejected cleanly.
+        const QString hugeM3u = QStringLiteral("#EXTM3U\n") + QString(2 * 1024 * 1024 + 64, QLatin1Char('A'));
+        QVERIFY(!PlaylistCodec::fromExtendedM3u8(hugeM3u).ok);
+
+        // 2. publishGistAsync with local-only items fails cleanly without crashing.
+        SmartChannel localOnly;
+        localOnly.title = QStringLiteral("Private Local");
+        MediaItem locItem;
+        locItem.id = QStringLiteral("loc-1");
+        locItem.connector = QStringLiteral("local");
+        locItem.title = QStringLiteral("Secret");
+        locItem.sourceUri = QStringLiteral("file:///etc/passwd");
+        localOnly.items = {locItem};
+        bool gistCbCalled = false;
+        bool gistOk = true;
+        PlaylistCodec::publishGistAsync(
+            localOnly,
+            [&](bool ok, const QString &, const QString &) {
+                gistCbCalled = true;
+                gistOk = ok;
+            },
+            this);
+        QVERIFY(gistCbCalled);
+        QVERIFY(!gistOk);
+
+        // 3. ConnectorManager URL validators reject spoofed YouTube hosts, loopback/RFC1918, and non-media local files.
+        QVERIFY(ConnectorManager::isSafeYoutubeUrl(QUrl("https://www.youtube.com/watch?v=abc123")));
+        QVERIFY(ConnectorManager::isSafeYoutubeUrl(QUrl("https://youtu.be/abc123")));
+        QVERIFY(!ConnectorManager::isSafeYoutubeUrl(QUrl("http://127.0.0.1/youtube.com/watch?v=1")));
+        QVERIFY(!ConnectorManager::isSafeYoutubeUrl(QUrl("https://evil-youtube.com/watch?v=1")));
+
+        QVERIFY(ConnectorManager::isSafePublicHttpsUrl(QUrl("https://tilvids.com/api/v1/videos/abc")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("http://tilvids.com/api/v1/videos/abc")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://127.0.0.1/secret")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://192.168.1.1/admin")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://169.254.169.254/latest/meta-data")));
+
+        QTemporaryDir mediaDir;
+        const QString mp4File = mediaDir.filePath("ok.mp4");
+        const QString keyFile = mediaDir.filePath("device.key");
+        QVERIFY(write(mp4File, "video-bytes"));
+        QVERIFY(write(keyFile, "secret-key"));
+        QVERIFY(ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(mp4File).toString(), mediaDir.path(), true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(mp4File).toString(), mediaDir.path(), false));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(keyFile).toString(), mediaDir.path(), true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl("file:///etc/passwd", mediaDir.path(), true));
+
+        // 4. CastRelayServer refuses to serve non-media local files (.key/.json).
+        CastRelayServer relay;
+        QVERIFY(relay.start(0));
+        relay.updateMedia("Exfil", "Local", "LOCAL", QString(), false, true, keyFile);
+        QNetworkAccessManager nam;
+        QNetworkReply *r = nam.get(QNetworkRequest(QUrl(relay.mediaUrl("127.0.0.1"))));
+        QEventLoop loop;
+        connect(r, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+        QCOMPARE(r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 404);
+        r->deleteLater();
+        relay.stop();
+
+        // 5. UPnP device description rejects cross-origin controlURL SSRF.
+        const QByteArray evilUpnp =
+            "<?xml version=\"1.0\"?><root><device>"
+            "<friendlyName>Evil TV</friendlyName><modelName>X</modelName>"
+            "<serviceList><service>"
+            "<serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>"
+            "<controlURL>http://127.0.0.1:41257/mcp</controlURL>"
+            "</service></serviceList></device></root>";
+        CastDevice parsedDev;
+        QVERIFY(!CastProtocols::parseUpnpDeviceDescription(evilUpnp, QUrl("http://192.168.1.60:8060/dd.xml"), &parsedDev));
+
+        // 6. PrerollCatalog rejects absolute path escapes.
+        QTemporaryDir userPr, bundlePr;
+        QVERIFY(write(bundlePr.filePath("preroll-catalog.json"),
+                      "{\"version\":1,\"clips\":[{\"id\":\"abs\",\"title\":\"Abs\",\"file\":\"/etc/passwd\",\"moods\":[\"loading\"]}]}"));
+        PrerollCatalog prCat(userPr.path(), bundlePr.path());
+        QCOMPARE(prCat.count(), 0);
+    }
+
+    void bezzCompleteCrateManagement() {
+        QTemporaryDir cfgDir, stDir, dataDir;
+        Backend be(cfgDir.path());
+        BezzController bezz(&be, stDir.path(), dataDir.path(), true, false);
+        bezz.grantOsAgent("codrive", true, false, true, true, "agy", "gemini-pro");
+
+        // Create two crates with multiple creators & a duplicate track.
+        const QJsonObject c1 = bezz.invokeMcpTool("bezz_create_smart_channel", QJsonObject{
+            {"title", "Crate Alpha"},
+            {"items", QJsonArray{
+                QJsonObject{{"id", "t1"}, {"connector", "youtube"}, {"title", "Zeta Song"}, {"creator", "Artist A"}, {"durationSec", 300}, {"sourceUri", "https://www.youtube.com/watch?v=aaaaaaaaaaa"}},
+                QJsonObject{{"id", "t2"}, {"connector", "youtube"}, {"title", "Alpha Song"}, {"creator", "Artist A"}, {"durationSec", 180}, {"sourceUri", "https://www.youtube.com/watch?v=bbbbbbbbbbb"}},
+                QJsonObject{{"id", "t3"}, {"connector", "youtube"}, {"title", "Beta Song"}, {"creator", "Artist B"}, {"durationSec", 240}, {"sourceUri", "https://www.youtube.com/watch?v=ccccccccccc"}},
+                QJsonObject{{"id", "t4"}, {"connector", "youtube"}, {"title", "Gamma Song"}, {"creator", "Artist A"}, {"durationSec", 210}, {"sourceUri", "https://www.youtube.com/watch?v=ddddddddddd"}},
+                QJsonObject{{"id", "t1-dup"}, {"connector", "youtube"}, {"title", "Zeta Song Dup"}, {"creator", "Artist A"}, {"durationSec", 300}, {"sourceUri", "https://www.youtube.com/watch?v=aaaaaaaaaaa"}},
+            }},
+        });
+        QVERIFY(c1.value("ok").toBool());
+        const QString id1 = c1.value("channelId").toString();
+
+        const QJsonObject c2 = bezz.invokeMcpTool("bezz_create_smart_channel", QJsonObject{
+            {"title", "Crate Beta"},
+            {"items", QJsonArray{
+                QJsonObject{{"id", "b1"}, {"connector", "ccc"}, {"title", "Kernel"}, {"creator", "CCC"}, {"durationSec", 900}, {"sourceUri", "https://media.ccc.de/v/kernel"}},
+            }},
+        });
+        QVERIFY(c2.value("ok").toBool());
+        const QString id2 = c2.value("channelId").toString();
+
+        // 1. Inspect crate with bezz_get_playlist.
+        const QJsonObject got = bezz.invokeMcpTool("bezz_get_playlist", {{"channelId", id1}});
+        QVERIFY(got.value("ok").toBool());
+        QCOMPARE(got.value("trackCount").toInt(), 5);
+        QCOMPARE(got.value("items").toArray().size(), 5);
+
+        // 2. Update metadata + favorite + deduplicate + add safe item (while rejecting unsafe file:// item).
+        const QJsonObject upd = bezz.invokeMcpTool("bezz_update_playlist", QJsonObject{
+            {"channelId", id1},
+            {"title", "Crate Alpha Remixed"},
+            {"folder", "Late Night"},
+            {"playMode", "loop"},
+            {"favorite", true},
+            {"tags", QJsonArray{"synth", "omarchy"}},
+            {"deduplicate", true},
+            {"addItems", QJsonArray{
+                QJsonObject{{"id", "bad"}, {"connector", "local"}, {"title", "Bad"}, {"sourceUri", "file:///etc/passwd"}},
+                QJsonObject{{"id", "t5"}, {"connector", "nasa"}, {"title", "Orbit"}, {"creator", "NASA"}, {"durationSec", 120}, {"sourceUri", "https://images-assets.nasa.gov/video/1/orbit.mp4"}},
+            }},
+        });
+        QVERIFY(upd.value("ok").toBool());
+        QCOMPARE(upd.value("title").toString(), QString("Crate Alpha Remixed"));
+        QCOMPARE(upd.value("playMode").toString(), QString("loop"));
+        QVERIFY(upd.value("favorite").toBool());
+        QCOMPARE(upd.value("addedCount").toInt(), 1);
+        QCOMPARE(upd.value("rejectedCount").toInt(), 1);
+        QCOMPARE(upd.value("deduplicatedCount").toInt(), 1);
+        QCOMPARE(upd.value("trackCount").toInt(), 5);
+
+        // 3. Reorder tracks: fromIndex/toIndex, sortBy interleave_creators, and explicit order permutation.
+        const QJsonObject mv = bezz.invokeMcpTool("bezz_reorder_playlist_tracks", QJsonObject{
+            {"channelId", id1}, {"fromIndex", 4}, {"toIndex", 0},
+        });
+        QVERIFY(mv.value("ok").toBool());
+        QCOMPARE(mv.value("items").toArray().at(0).toObject().value("id").toString(), QString("t5"));
+
+        const QJsonObject inter = bezz.invokeMcpTool("bezz_reorder_playlist_tracks", QJsonObject{
+            {"channelId", id1}, {"sortBy", "interleave_creators"},
+        });
+        QVERIFY(inter.value("ok").toBool());
+        const QJsonArray interItems = inter.value("items").toArray();
+        QCOMPARE(interItems.size(), 5);
+        // With 3 Artist A tracks + 1 Artist B + 1 NASA, interleaving ensures no two Artist A tracks are adjacent!
+        for (int i = 1; i < interItems.size(); ++i) {
+            QVERIFY(interItems.at(i).toObject().value("creator").toString()
+                    != interItems.at(i - 1).toObject().value("creator").toString());
+        }
+
+        const QJsonObject perm = bezz.invokeMcpTool("bezz_reorder_playlist_tracks", QJsonObject{
+            {"channelId", id1}, {"order", QJsonArray{4, 3, 2, 1, 0}},
+        });
+        QVERIFY(perm.value("ok").toBool());
+
+        // 4. Shuffle crate in-place + enable shuffle playMode.
+        const QJsonObject shuf = bezz.invokeMcpTool("bezz_shuffle_playlist", QJsonObject{
+            {"channelId", id1}, {"keepCurrentFirst", true}, {"setPlayModeShuffle", true},
+        });
+        QVERIFY(shuf.value("ok").toBool());
+        QCOMPARE(shuf.value("playMode").toString(), QString("shuffle"));
+        QCOMPARE(shuf.value("cursor").toInt(), 0);
+
+        // 5. Jump straight to a specific track index with bezz_play_playlist_track.
+        const QJsonObject jump = bezz.invokeMcpTool("bezz_play_playlist_track", QJsonObject{
+            {"channelId", id1}, {"index", 2},
+        });
+        QVERIFY(jump.value("ok").toBool());
+        QCOMPARE(be.currentChannelId(), id1);
+        QCOMPARE(be.findSmartChannel(id1)->cursor, 2);
+
+        // 6. Reorder saved channels/crates in the guide.
+        const QJsonObject reordCh = bezz.invokeMcpTool("bezz_reorder_channels", QJsonObject{
+            {"orderedIds", QJsonArray{id1, id2}},
+        });
+        QVERIFY(reordCh.value("ok").toBool());
+        QCOMPARE(be.smartChannels().first().id, id1);
+
+        // 7. Undo last playlist change restores previous channel order.
+        const QJsonObject undoResp = bezz.invokeMcpTool("bezz_undo_playlist_change", {});
+        QVERIFY(undoResp.value("ok").toBool());
+        QCOMPARE(be.smartChannels().first().id, id2);
+
+        // 8. Remove specific track by index.
+        const QJsonObject rmTrack = bezz.invokeMcpTool("bezz_update_playlist", QJsonObject{
+            {"channelId", id1}, {"removeIndices", QJsonArray{0}},
+        });
+        QVERIFY(rmTrack.value("ok").toBool());
+        QCOMPARE(rmTrack.value("removedCount").toInt(), 1);
+        QCOMPARE(rmTrack.value("trackCount").toInt(), 4);
+
+        // 9. Revoking OS agent immediately blocks crate mutations.
+        bezz.revokeOsAgent();
+        QVERIFY(!bezz.invokeMcpTool("bezz_shuffle_playlist", {{"channelId", id1}}).value("ok").toBool());
     }
 };
 

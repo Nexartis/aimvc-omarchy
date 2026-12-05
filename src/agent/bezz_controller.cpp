@@ -4,17 +4,44 @@
 #include <QDateTime>
 #include <QDir>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QRegularExpression>
 
 #include "backend.h"
 #include "cast/cast_manager.h"
 #include "platform/fs_util.h"
 #include "platform/skin_manager.h"
+#include "playlist_codec.h"
 
 namespace {
 
 QString defaultDataDir() {
     return omarchy::fs::xdgDataDir(AppIdentity{}.appId);
+}
+
+bool isSafeAgentMediaUrl(const QString &url, const ConnectorManager *connectors) {
+    const QString u = url.trimmed();
+    if (u.isEmpty())
+        return false;
+    if (PlaylistCodec::isSafeExternalUrl(u, /*allowLocalFiles=*/false))
+        return true;
+    return connectors
+           && ConnectorManager::isSafeLocalMediaUrl(u, connectors->localMediaDir(), connectors->localMediaEnabled());
+}
+
+bool sanitizeAgentMediaItem(MediaItem *item, const ConnectorManager *connectors) {
+    if (!item)
+        return false;
+    item->sourceUri = item->sourceUri.trimmed();
+    item->playableUrl = item->playableUrl.trimmed();
+    item->thumbnailUrl = item->thumbnailUrl.trimmed();
+    if (!isSafeAgentMediaUrl(item->sourceUri, connectors))
+        return false;
+    if (!item->playableUrl.isEmpty() && !isSafeAgentMediaUrl(item->playableUrl, connectors))
+        return false;
+    if (!item->thumbnailUrl.isEmpty() && !PlaylistCodec::isSafeExternalUrl(item->thumbnailUrl, false))
+        item->thumbnailUrl.clear();
+    return true;
 }
 
 QString extractSearchQuery(const QString &rawPrompt) {
@@ -65,6 +92,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
       m_backend(backend),
       m_dataDir(dataDir.isEmpty() ? defaultDataDir() : dataDir),
       m_mockHost(mockHost),
+      m_startServer(startServer),
       m_osAgentWatcher(omarchyDefaultsDir),
       m_consentStore(backend ? backend->configDir() : QDir::tempPath()),
       m_mcp(m_identity, stateDir, m_dataDir),
@@ -81,7 +109,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
         [this](const QString &name, const QJsonObject &args, McpLoopbackServer::ToolResponder respond) {
             invokeMcpToolAsync(name, args, std::move(respond));
         });
-    if (startServer)
+    if (m_startServer && (m_mockHost || m_consent.isGranted()))
         m_mcp.start();
 
     // Live OS default agent watcher (~/.config/omarchy/defaults/agent).
@@ -170,7 +198,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     }
 
     appendChat(QStringLiteral("bezz"),
-               tr("Yo! I'm **Bezz** — your AIMVC booth VJ & personal VoD crate-digger. Spin the 24/7 **AI Music Video Channel** anytime, hit **Surprise Me**, or tell me a vibe and I'll dig up a playable playlist across YouTube, PeerTube, Internet Archive, NASA 4K, CCC, and live TV."));
+               tr("Yo! I'm **Bezz** — tell me a vibe, artist, or playlist to dig up, play, or remix."));
 
     if (!m_mockHost && m_consent.isGranted() && m_consent.scopeExternalMcpRegister && m_hostInfo.mcpCliAvailable) {
         const bool serverRenamed = !m_consent.mcpServerName.isEmpty()
@@ -537,6 +565,9 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
     m_drivingMode = m_consent.defaultMode;
     m_hostInfo.mcpRegistered = mcpReg;
 
+    if (m_startServer && !m_mcp.isListening())
+        m_mcp.start();
+
     if (scopeAcp)
         connectSelectedTransport();
     else
@@ -555,8 +586,9 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
 void BezzController::setLocalOnly() {
     m_acp.disconnectClient();
     m_cli.cancel();
+    m_mcp.stop();
     m_consent = m_consentStore.setLocalOnly();
-    m_drivingMode = QStringLiteral("codrive");
+    m_drivingMode = QStringLiteral("observe");
     emit consentChanged();
     emit modeChanged();
     emit statusChanged();
@@ -568,6 +600,7 @@ void BezzController::setLocalOnly() {
 void BezzController::revokeOsAgent() {
     m_acp.disconnectClient();
     m_cli.cancel();
+    m_mcp.stop();
     if (m_hostInfo.mcpRegistered)
         OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
     m_hostInfo.mcpRegistered = false;
@@ -674,7 +707,8 @@ QString BezzController::buildSystemContext() const {
     lines << QStringLiteral("You are Bezz — the charismatic, crate-digging late-night VJ and personal VoD archivist inside AI Music Video Channel (aimvc).");
     lines << QStringLiteral("Voice & style: warm, playful, sharp, and concise (2-3 punchy sentences max). Use **bold** for show/track highlights or short bullets when helpful. NEVER dump raw URLs or walls of text.");
     lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 live broadcast (`mvc-live`). You help the operator explore what's on air AND curate their personal VoD archive from open sources.");
-    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_expand_playlist`, `bezz_merge_playlists`, or `bezz_import_community_playlist`, AIMVC automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
+    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_update_playlist`, `bezz_reorder_playlist_tracks`, `bezz_shuffle_playlist`, `bezz_expand_playlist`, `bezz_merge_playlists`, or `bezz_import_community_playlist`, AIMVC automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
+    lines << QStringLiteral("COMPLETE CRATE / PLAYLIST MANAGEMENT: You can inspect any crate's full tracklist & metadata (`bezz_get_playlist`), update title/folder/playMode/description/genre/mood/tags/curatorNote/favorite or add/remove/deduplicate tracks (`bezz_update_playlist`), reorder tracks by fromIndex/toIndex, explicit index permutation, or sort/reverse/interleave_creators (`bezz_reorder_playlist_tracks`), shuffle tracks in-place and optionally enable shuffle mode (`bezz_shuffle_playlist`), reorder crates in the sidebar guide (`bezz_reorder_channels`), jump straight to any track index (`bezz_play_playlist_track`), and undo any crate edit (`bezz_undo_playlist_change`).");
     lines << QStringLiteral("COMMUNITY PLAYLIST HUB (omarchyrocks.com D1): You can search featured & community playlists (`bezz_search_community_playlists`), import any playlist into the user's library (`bezz_import_community_playlist`), monitor new drops (`bezz_monitor_community_feed`), and — on enrolled Omarchy machines — publish local Smart Channels with rich metadata (`bezz_publish_playlist`), rate shared playlists 1-5 stars (`bezz_rate_community_playlist`), and post community comments (`bezz_comment_community_playlist`).");
     lines << QStringLiteral("Therefore: ALWAYS call `bezz_search_sources` (and `bezz_create_smart_channel` when asked to build/save a channel or playlist) instead of inventing titles, then write a short, fun VJ intro riffing on the vibe without listing raw URLs.");
     lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
@@ -741,20 +775,23 @@ void BezzController::runLocalCurator(const QString &prompt) {
     m_activeToolLabel = tr("Searching connectors for \"%1\"...").arg(query);
     emit chatChanged();
 
+    QPointer<BezzController> self(this);
     m_backend->connectors()->searchAsync(
         query, requestedConnectors, 5,
-        [this, prompt, query, wantsBuildChannel, requestedConnectors](const QList<MediaItem> &items, const QString &note) {
-            m_busy = false;
-            m_activeToolLabel.clear();
+        [self, prompt, query, wantsBuildChannel, requestedConnectors](const QList<MediaItem> &items, const QString &note) {
+            if (!self || !self->m_backend)
+                return;
+            self->m_busy = false;
+            self->m_activeToolLabel.clear();
 
             if (items.isEmpty()) {
-                appendChat(QStringLiteral("bezz"),
-                           tr("I couldn't find playable results for \"%1\" right now. Try a broader topic or check your connector toggles in Settings.").arg(query));
-                emit chatChanged();
+                self->appendChat(QStringLiteral("bezz"),
+                                 tr("I couldn't find playable results for \"%1\" right now. Try a broader topic or check your connector toggles in Settings.").arg(query));
+                emit self->chatChanged();
                 return;
             }
 
-            const QStringList recent = m_backend->watchHistory().mid(0, 20);
+            const QStringList recent = self->m_backend->watchHistory().mid(0, 20);
             QList<MediaItem> curated;
             for (const MediaItem &item : items) {
                 if (!recent.contains(item.id) || items.size() <= 4)
@@ -767,26 +804,26 @@ void BezzController::runLocalCurator(const QString &prompt) {
             draft.connectors = requestedConnectors;
             draft.items = curated;
 
-            if (wantsBuildChannel && m_drivingMode == QStringLiteral("autopilot") && !m_wheelHeld) {
-                const QString id = m_backend->saveSmartChannel(draft);
+            if (wantsBuildChannel && self->m_drivingMode == QStringLiteral("autopilot") && !self->m_wheelHeld) {
+                const QString id = self->m_backend->saveSmartChannel(draft);
                 draft.id = id;
-                m_agentActedRecently = true;
-                m_backend->tuneChannelById(id, true);
-                appendChat(QStringLiteral("bezz"),
-                           tr("Dropped **%1** straight onto your TV (%2 picks from %3). Hit **Edit** anytime to remix the order in Playlist Studio.")
-                               .arg(draft.title)
-                               .arg(curated.size())
-                               .arg(note.isEmpty() ? QStringLiteral("open sources") : note),
-                           buildSmartChannelCard(draft, note));
+                self->m_agentActedRecently = true;
+                self->m_backend->tuneChannelById(id, true);
+                self->appendChat(QStringLiteral("bezz"),
+                                 tr("Dropped **%1** straight onto your TV (%2 picks from %3). Hit **Edit** anytime to remix the order in Playlist Studio.")
+                                     .arg(draft.title)
+                                     .arg(curated.size())
+                                     .arg(note.isEmpty() ? QStringLiteral("open sources") : note),
+                                 self->buildSmartChannelCard(draft, note));
             } else {
-                appendChat(QStringLiteral("bezz"),
-                           tr("Pulled **%1** playable gems for **%2** (%3). Tap any track to preview, or save & remix it in Playlist Studio:")
-                               .arg(curated.size())
-                               .arg(query)
-                               .arg(note.isEmpty() ? QStringLiteral("open sources") : note),
-                           buildSmartChannelCard(draft, note));
+                self->appendChat(QStringLiteral("bezz"),
+                                 tr("Pulled **%1** playable gems for **%2** (%3). Tap any track to preview, or save & remix it in Playlist Studio:")
+                                     .arg(curated.size())
+                                     .arg(query)
+                                     .arg(note.isEmpty() ? QStringLiteral("open sources") : note),
+                                 self->buildSmartChannelCard(draft, note));
             }
-            emit chatChanged();
+            emit self->chatChanged();
         });
 }
 
@@ -868,6 +905,12 @@ void BezzController::removeSmartChannel(const QString &channelId) {
 
 bool BezzController::allowSafeWrite() const {
     if (m_wheelHeld)
+        return false;
+    if (m_consent.decision == QStringLiteral("revoked") || m_consent.decision == QStringLiteral("local_only"))
+        return false;
+    if (m_consent.isGranted() && !m_consent.scopeSafeLocalWrites)
+        return false;
+    if (!m_mockHost && !m_consent.isGranted())
         return false;
     return m_drivingMode == QStringLiteral("codrive") || m_drivingMode == QStringLiteral("autopilot");
 }
@@ -1017,6 +1060,66 @@ QJsonArray BezzController::mcpToolSpecs() {
                                                     {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
               {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Max new playlists to return (1-25, default 10)")}}},
               {QStringLiteral("advanceCursor"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Save the returned nextCursor so future checks only show newer drops (default true)")}}}}),
+        spec(QStringLiteral("bezz_get_playlist"),
+             QStringLiteral("Inspect a saved Smart Channel / crate in detail: metadata (title, folder, playMode, description, genre, mood, tags, curatorNote, favorite), active cursor, and full indexed tracklist."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Saved Smart Channel ID to inspect")}}}},
+             {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_update_playlist"),
+             QStringLiteral("Update a saved Smart Channel / crate: change metadata (title, folder, playMode, description, genre, mood, tags, curatorNote, favorite), append new MediaItems, remove tracks by index or sourceUri, or deduplicate tracks."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Target Smart Channel ID to update")}}},
+              {QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional new display title")}}},
+              {QStringLiteral("folder"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional folder / category name")}}},
+              {QStringLiteral("playMode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Playback mode: sequential, shuffle, or loop")}}},
+              {QStringLiteral("description"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional playlist description")}}},
+              {QStringLiteral("genre"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional primary genre")}}},
+              {QStringLiteral("mood"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional mood or vibe")}}},
+              {QStringLiteral("curatorNote"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Optional curator note")}}},
+              {QStringLiteral("tags"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                    {QStringLiteral("description"), QStringLiteral("Optional replacement tag list")},
+                                                    {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+              {QStringLiteral("favorite"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Pin or unpin this crate as a favorite")}}},
+              {QStringLiteral("addItems"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                        {QStringLiteral("description"), QStringLiteral("Optional new MediaItems to append (deduplicated)")},
+                                                        {QStringLiteral("items"), mediaItemSchema}}},
+              {QStringLiteral("removeIndices"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                             {QStringLiteral("description"), QStringLiteral("Optional 0-based track indices to remove")},
+                                                             {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}}},
+              {QStringLiteral("removeSourceUris"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                                {QStringLiteral("description"), QStringLiteral("Optional track sourceUris or item IDs to remove")},
+                                                                {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+              {QStringLiteral("deduplicate"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Remove duplicate tracks in this crate")}}}},
+             {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_reorder_playlist_tracks"),
+             QStringLiteral("Reorder tracks inside a Smart Channel / crate by moving one track (fromIndex -> toIndex), applying an explicit 0-based permutation (order), or sorting (sortBy: title, creator, duration, reverse, or interleave_creators)."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Target Smart Channel ID")}}},
+              {QStringLiteral("fromIndex"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("0-based source track index to move")}}},
+              {QStringLiteral("toIndex"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("0-based destination track index")}}},
+              {QStringLiteral("order"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                     {QStringLiteral("description"), QStringLiteral("Complete 0-based permutation of track indices (e.g. [2, 0, 1])")},
+                                                     {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}}}},
+              {QStringLiteral("sortBy"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Sort strategy: title, creator, duration, reverse, or interleave_creators")}}}},
+             {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_shuffle_playlist"),
+             QStringLiteral("Shuffle the tracks of a Smart Channel / crate in place (undoable), optionally keeping the current track first and/or switching playMode to shuffle."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Target Smart Channel ID to shuffle")}}},
+              {QStringLiteral("keepCurrentFirst"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Keep the currently playing/selected track at index 0 (default true)")}}},
+              {QStringLiteral("setPlayModeShuffle"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Also set the crate's playMode to 'shuffle' (default false)")}}}},
+             {QStringLiteral("channelId")}),
+        spec(QStringLiteral("bezz_reorder_channels"),
+             QStringLiteral("Reorder saved Smart Channels / crates in the AIMVC channel guide either by moving sourceId to targetId's position or by supplying orderedIds."),
+             {{QStringLiteral("sourceId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Smart Channel ID to move")}}},
+              {QStringLiteral("targetId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Destination Smart Channel ID position")}}},
+              {QStringLiteral("orderedIds"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                          {QStringLiteral("description"), QStringLiteral("Ordered list of Smart Channel IDs to place first in the guide")},
+                                                          {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}}}),
+        spec(QStringLiteral("bezz_play_playlist_track"),
+             QStringLiteral("Jump directly to a specific 0-based track index inside a saved Smart Channel / crate and start playing it."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Target Smart Channel ID")}}},
+              {QStringLiteral("index"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("0-based track index inside the crate")}}}},
+             {QStringLiteral("channelId"), QStringLiteral("index")}),
+        spec(QStringLiteral("bezz_undo_playlist_change"),
+             QStringLiteral("Undo the most recent playlist or crate edit (same undo stack as Ctrl+Z)."),
+             {}),
     };
 }
 
@@ -1038,15 +1141,16 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
             conns.append(v.toString());
         const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(5), 10);
 
+        QPointer<BezzController> self(this);
         m_backend->connectors()->searchAsync(
-            query, conns, limit, [this, query, conns, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
-                if (!found.isEmpty() && m_turnPendingCard.value(QStringLiteral("savedChannelId")).toString().isEmpty()) {
+            query, conns, limit, [self, query, conns, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                if (self && !found.isEmpty() && self->m_turnPendingCard.value(QStringLiteral("savedChannelId")).toString().isEmpty()) {
                     SmartChannel draft;
                     draft.title = deriveSmartChannelTitle(query);
                     draft.query = query;
                     draft.connectors = conns;
                     draft.items = found;
-                    m_turnPendingCard = buildSmartChannelCard(draft, note);
+                    self->m_turnPendingCard = self->buildSmartChannelCard(draft, note);
                 }
                 QJsonArray arr;
                 for (const MediaItem &m : found)
@@ -1069,13 +1173,18 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         }
         const int targetNew = qBound(1, args.value(QStringLiteral("targetNewItems")).toInt(6), 15);
         const QString fallbackQ = sc->query.isEmpty() ? sc->title : sc->query;
+        QPointer<BezzController> self(this);
         m_backend->connectors()->expandFromSeedsAsync(
             sc->items, fallbackQ, targetNew,
-            [this, chId, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
-                const int added = m_backend->appendItemsToSmartChannel(chId, found);
-                m_agentActedRecently = true;
-                if (const SmartChannel *updated = m_backend->findSmartChannel(chId))
-                    m_turnPendingCard = buildSmartChannelCard(*updated, note.isEmpty() ? QStringLiteral("Expanded") : note);
+            [self, chId, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                if (!self || !self->m_backend) {
+                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                    return;
+                }
+                const int added = self->m_backend->appendItemsToSmartChannel(chId, found);
+                self->m_agentActedRecently = true;
+                if (const SmartChannel *updated = self->m_backend->findSmartChannel(chId))
+                    self->m_turnPendingCard = self->buildSmartChannelCard(*updated, note.isEmpty() ? QStringLiteral("Expanded") : note);
                 respond({{QStringLiteral("ok"), true},
                          {QStringLiteral("channelId"), chId},
                          {QStringLiteral("addedCount"), added},
@@ -1117,19 +1226,24 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         }
         const bool tune = args.value(QStringLiteral("tune")).toBool(false);
 
+        QPointer<BezzController> self(this);
         m_backend->playlistHub()->fetchPlaylistAsync(
             plId, /*recordImport=*/true,
-            [this, tune, respond = std::move(respond)](bool ok, const SmartChannel &ch, const QJsonObject &meta, const QString &err) {
+            [self, tune, respond = std::move(respond)](bool ok, const SmartChannel &ch, const QJsonObject &meta, const QString &err) {
+                if (!self || !self->m_backend) {
+                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                    return;
+                }
                 if (!ok) {
                     respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                     return;
                 }
-                const QString savedId = m_backend->saveSmartChannel(ch);
+                const QString savedId = self->m_backend->saveSmartChannel(ch);
                 if (tune)
-                    m_backend->tuneChannelById(savedId, /*fromAgent=*/true);
-                m_agentActedRecently = true;
-                if (const SmartChannel *saved = m_backend->findSmartChannel(savedId))
-                    m_turnPendingCard = buildSmartChannelCard(*saved, QStringLiteral("Imported from omarchyrocks.com"));
+                    self->m_backend->tuneChannelById(savedId, /*fromAgent=*/true);
+                self->m_agentActedRecently = true;
+                if (const SmartChannel *saved = self->m_backend->findSmartChannel(savedId))
+                    self->m_turnPendingCard = self->buildSmartChannelCard(*saved, QStringLiteral("Imported from omarchyrocks.com"));
                 respond({{QStringLiteral("ok"), true},
                          {QStringLiteral("channelId"), savedId},
                          {QStringLiteral("title"), ch.title},
@@ -1176,26 +1290,32 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
                 tags.append(t);
         }
 
+        QPointer<BezzController> self(this);
         m_backend->ensureSentinelAccessToken(
-            [this, scCopy, author, desc, tags, respond = std::move(respond)](bool tokOk, const QString &token,
+            [self, scCopy, author, desc, tags, respond = std::move(respond)](bool tokOk, const QString &token,
                                                                               const QString &tokErr) mutable {
+                if (!self || !self->m_backend) {
+                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                    return;
+                }
                 if (!tokOk || token.isEmpty()) {
                     respond({{QStringLiteral("ok"), false},
                              {QStringLiteral("error"), QStringLiteral("enrollment_required")},
                              {QStringLiteral("message"), tokErr}});
                     return;
                 }
-                m_backend->playlistHub()->publishPlaylistAsync(
+                self->m_backend->playlistHub()->publishPlaylistAsync(
                     scCopy, author, desc, tags, token,
-                    [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+                    [self, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
                         if (!ok) {
                             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                             return;
                         }
-                        m_agentActedRecently = true;
+                        if (self)
+                            self->m_agentActedRecently = true;
                         respond(payload);
                     },
-                    m_backend->enrolledDeviceId(), m_backend->enrolledCreatorDid());
+                    self->m_backend->enrolledDeviceId(), self->m_backend->enrolledCreatorDid());
             });
         return;
     }
@@ -1217,23 +1337,29 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_playlist_or_score")}});
             return;
         }
+        QPointer<BezzController> self(this);
         m_backend->ensureSentinelAccessToken(
-            [this, plId, score, respond = std::move(respond)](bool tokOk, const QString &token,
+            [self, plId, score, respond = std::move(respond)](bool tokOk, const QString &token,
                                                               const QString &tokErr) mutable {
+                if (!self || !self->m_backend) {
+                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                    return;
+                }
                 if (!tokOk || token.isEmpty()) {
                     respond({{QStringLiteral("ok"), false},
                              {QStringLiteral("error"), QStringLiteral("enrollment_required")},
                              {QStringLiteral("message"), tokErr}});
                     return;
                 }
-                m_backend->playlistHub()->ratePlaylistAsync(
-                    plId, score, token, m_backend->enrolledDeviceId(), m_backend->enrolledCreatorDid(),
-                    [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+                self->m_backend->playlistHub()->ratePlaylistAsync(
+                    plId, score, token, self->m_backend->enrolledDeviceId(), self->m_backend->enrolledCreatorDid(),
+                    [self, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
                         if (!ok) {
                             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                             return;
                         }
-                        m_agentActedRecently = true;
+                        if (self)
+                            self->m_agentActedRecently = true;
                         respond(payload);
                     });
             });
@@ -1258,23 +1384,29 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
             return;
         }
         const QString author = m_backend->enrolledEmail().section(QLatin1Char('@'), 0, 0);
+        QPointer<BezzController> self(this);
         m_backend->ensureSentinelAccessToken(
-            [this, plId, body, author, respond = std::move(respond)](bool tokOk, const QString &token,
+            [self, plId, body, author, respond = std::move(respond)](bool tokOk, const QString &token,
                                                                      const QString &tokErr) mutable {
+                if (!self || !self->m_backend) {
+                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                    return;
+                }
                 if (!tokOk || token.isEmpty()) {
                     respond({{QStringLiteral("ok"), false},
                              {QStringLiteral("error"), QStringLiteral("enrollment_required")},
                              {QStringLiteral("message"), tokErr}});
                     return;
                 }
-                m_backend->playlistHub()->postCommentAsync(
-                    plId, body, author, token, m_backend->enrolledDeviceId(), m_backend->enrolledCreatorDid(),
-                    [this, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+                self->m_backend->playlistHub()->postCommentAsync(
+                    plId, body, author, token, self->m_backend->enrolledDeviceId(), self->m_backend->enrolledCreatorDid(),
+                    [self, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
                         if (!ok) {
                             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                             return;
                         }
-                        m_agentActedRecently = true;
+                        if (self)
+                            self->m_agentActedRecently = true;
                         respond(payload);
                     });
             });
@@ -1296,16 +1428,17 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
                                  ? args.value(QStringLiteral("advanceCursor")).toBool(true)
                                  : true;
 
+        QPointer<BezzController> self(this);
         m_backend->playlistHub()->monitorFeedAsync(
             since, tags, limit,
-            [this, advance, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
+            [self, advance, respond = std::move(respond)](bool ok, const QJsonObject &payload, const QString &err) {
                 if (!ok) {
                     respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                     return;
                 }
                 const QString nextCursor = payload.value(QStringLiteral("nextCursor")).toString().trimmed();
-                if (advance && !nextCursor.isEmpty())
-                    m_backend->setCommunityFeedCursor(nextCursor);
+                if (self && self->m_backend && advance && !nextCursor.isEmpty())
+                    self->m_backend->setCommunityFeedCursor(nextCursor);
                 respond(payload);
             });
         return;
@@ -1410,22 +1543,34 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
                 sc.tags.append(t);
         }
         QSet<QString> conns;
+        int rejectedItems = 0;
         for (const QJsonValue &v : args.value(QStringLiteral("items")).toArray()) {
-            const MediaItem item = MediaItem::fromJson(v.toObject());
+            MediaItem item = MediaItem::fromJson(v.toObject());
+            if (!sanitizeAgentMediaItem(&item, m_backend->connectors())) {
+                ++rejectedItems;
+                continue;
+            }
             sc.items.append(item);
             if (!item.connector.isEmpty())
                 conns.insert(item.connector);
         }
         sc.connectors = conns.values();
-        if (sc.title.isEmpty() || sc.items.isEmpty())
-            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("title_and_items_required")}};
+        if (sc.title.isEmpty() || sc.items.isEmpty()) {
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"),
+                     rejectedItems > 0 ? QStringLiteral("unsafe_media_uri_rejected")
+                                       : QStringLiteral("title_and_items_required")}};
+        }
         const QString id = m_backend->saveSmartChannel(sc);
         sc.id = id;
         m_turnPendingCard = buildSmartChannelCard(sc, QStringLiteral("Bezz curated"));
         m_agentActedRecently = true;
         if (args.value(QStringLiteral("tune")).toBool(false))
             m_backend->tuneChannelById(id, true);
-        return {{QStringLiteral("ok"), true}, {QStringLiteral("channelId"), id}, {QStringLiteral("itemCount"), static_cast<int>(sc.items.size())}};
+        return {{QStringLiteral("ok"), true},
+                {QStringLiteral("channelId"), id},
+                {QStringLiteral("itemCount"), static_cast<int>(sc.items.size())},
+                {QStringLiteral("rejectedCount"), rejectedItems}};
     }
 
     if (toolName == QStringLiteral("bezz_playback_control")) {
@@ -1478,12 +1623,275 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     }
 
     if (toolName == QStringLiteral("bezz_remove_channel")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
         const bool confirmed = args.value(QStringLiteral("confirmed")).toBool(false);
         if (m_drivingMode != QStringLiteral("autopilot") && !confirmed)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("operator_confirmation_required")}};
         const QString id = args.value(QStringLiteral("channelId")).toString();
         const bool removed = m_backend->removeSmartChannel(id);
+        if (removed)
+            m_agentActedRecently = true;
         return {{QStringLiteral("ok"), removed}, {QStringLiteral("channelId"), id}};
+    }
+
+    if (toolName == QStringLiteral("bezz_get_playlist")) {
+        const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
+        const SmartChannel *sc = m_backend->findSmartChannel(chId);
+        if (!sc)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}};
+        QJsonArray itemsArr;
+        for (int i = 0; i < sc->items.size(); ++i) {
+            QJsonObject o = sc->items.at(i).toJson();
+            o.insert(QStringLiteral("index"), i);
+            itemsArr.append(o);
+        }
+        QJsonArray tagsArr;
+        for (const QString &t : sc->tags)
+            tagsArr.append(t);
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("channelId"), sc->id},
+            {QStringLiteral("title"), sc->title},
+            {QStringLiteral("folder"), sc->folder},
+            {QStringLiteral("playMode"), sc->playMode},
+            {QStringLiteral("description"), sc->description},
+            {QStringLiteral("genre"), sc->genre},
+            {QStringLiteral("mood"), sc->mood},
+            {QStringLiteral("tags"), tagsArr},
+            {QStringLiteral("curatorNote"), sc->curatorNote},
+            {QStringLiteral("favorite"), m_backend->isFavorite(sc->id)},
+            {QStringLiteral("cursor"), sc->cursor},
+            {QStringLiteral("trackCount"), static_cast<int>(sc->items.size())},
+            {QStringLiteral("totalDurationSec"), sc->totalDurationSec()},
+            {QStringLiteral("totalDurationLabel"), PlaylistCodec::formatTotalDuration(sc->totalDurationSec())},
+            {QStringLiteral("items"), itemsArr},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_update_playlist")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
+        const SmartChannel *existing = m_backend->findSmartChannel(chId);
+        if (!existing)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}};
+
+        const bool hasMeta = args.contains(QStringLiteral("title")) || args.contains(QStringLiteral("folder"))
+                             || args.contains(QStringLiteral("playMode")) || args.contains(QStringLiteral("description"))
+                             || args.contains(QStringLiteral("genre")) || args.contains(QStringLiteral("mood"))
+                             || args.contains(QStringLiteral("tags")) || args.contains(QStringLiteral("curatorNote"));
+        if (hasMeta) {
+            const QString nextTitle = args.contains(QStringLiteral("title"))
+                                          ? args.value(QStringLiteral("title")).toString()
+                                          : existing->title;
+            const QString nextFolder = args.contains(QStringLiteral("folder"))
+                                           ? args.value(QStringLiteral("folder")).toString()
+                                           : existing->folder;
+            const QString nextMode = args.contains(QStringLiteral("playMode"))
+                                         ? args.value(QStringLiteral("playMode")).toString()
+                                         : existing->playMode;
+            const QString nextDesc = args.contains(QStringLiteral("description"))
+                                         ? args.value(QStringLiteral("description")).toString()
+                                         : QString();
+            const QString nextGenre = args.contains(QStringLiteral("genre"))
+                                          ? args.value(QStringLiteral("genre")).toString()
+                                          : QString();
+            const QString nextMood = args.contains(QStringLiteral("mood"))
+                                         ? args.value(QStringLiteral("mood")).toString()
+                                         : QString();
+            QString nextTagsCsv;
+            if (args.contains(QStringLiteral("tags"))) {
+                QStringList tagList;
+                for (const QJsonValue &tv : args.value(QStringLiteral("tags")).toArray()) {
+                    const QString t = tv.toString().trimmed();
+                    if (!t.isEmpty())
+                        tagList.append(t);
+                }
+                nextTagsCsv = tagList.isEmpty() ? QStringLiteral("") : tagList.join(QStringLiteral(", "));
+            }
+            const QString nextNote = args.contains(QStringLiteral("curatorNote"))
+                                         ? args.value(QStringLiteral("curatorNote")).toString()
+                                         : QString();
+            m_backend->updatePlaylistMeta(chId, nextTitle, nextFolder, nextMode, nextDesc, nextGenre, nextMood,
+                                          nextTagsCsv, nextNote);
+        }
+
+        if (args.contains(QStringLiteral("favorite")))
+            m_backend->setFavorite(chId, args.value(QStringLiteral("favorite")).toBool(false));
+
+        int removedCount = 0;
+        if (args.contains(QStringLiteral("removeIndices")) || args.contains(QStringLiteral("removeSourceUris"))) {
+            QList<int> rmIdx;
+            for (const QJsonValue &iv : args.value(QStringLiteral("removeIndices")).toArray())
+                rmIdx.append(iv.toInt(-1));
+            QStringList rmUris;
+            for (const QJsonValue &uv : args.value(QStringLiteral("removeSourceUris")).toArray())
+                rmUris.append(uv.toString());
+            removedCount = m_backend->removeSmartChannelTracks(chId, rmIdx, rmUris);
+        }
+
+        int addedCount = 0;
+        int rejectedCount = 0;
+        if (args.contains(QStringLiteral("addItems"))) {
+            QList<MediaItem> toAdd;
+            for (const QJsonValue &iv : args.value(QStringLiteral("addItems")).toArray()) {
+                MediaItem item = MediaItem::fromJson(iv.toObject());
+                if (!sanitizeAgentMediaItem(&item, m_backend->connectors())) {
+                    ++rejectedCount;
+                    continue;
+                }
+                toAdd.append(item);
+            }
+            if (!toAdd.isEmpty())
+                addedCount = m_backend->appendItemsToSmartChannel(chId, toAdd);
+        }
+
+        int deduplicatedCount = 0;
+        if (args.value(QStringLiteral("deduplicate")).toBool(false))
+            deduplicatedCount = m_backend->deduplicateSmartChannel(chId);
+
+        m_agentActedRecently = true;
+        const SmartChannel *updated = m_backend->findSmartChannel(chId);
+        if (updated)
+            m_turnPendingCard = buildSmartChannelCard(*updated, QStringLiteral("Updated crate"));
+
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("channelId"), chId},
+            {QStringLiteral("title"), updated ? updated->title : QString()},
+            {QStringLiteral("playMode"), updated ? updated->playMode : QString()},
+            {QStringLiteral("favorite"), m_backend->isFavorite(chId)},
+            {QStringLiteral("addedCount"), addedCount},
+            {QStringLiteral("rejectedCount"), rejectedCount},
+            {QStringLiteral("removedCount"), removedCount},
+            {QStringLiteral("deduplicatedCount"), deduplicatedCount},
+            {QStringLiteral("trackCount"), updated ? static_cast<int>(updated->items.size()) : 0},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_reorder_playlist_tracks")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
+        if (!m_backend->findSmartChannel(chId))
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}};
+
+        bool ok = false;
+        if (args.contains(QStringLiteral("fromIndex")) && args.contains(QStringLiteral("toIndex"))) {
+            ok = m_backend->moveSmartChannelTrack(chId, args.value(QStringLiteral("fromIndex")).toInt(-1),
+                                                  args.value(QStringLiteral("toIndex")).toInt(-1));
+        } else if (args.contains(QStringLiteral("order"))) {
+            QList<int> perm;
+            for (const QJsonValue &v : args.value(QStringLiteral("order")).toArray())
+                perm.append(v.toInt(-1));
+            ok = m_backend->reorderSmartChannelTracks(chId, perm);
+        } else if (args.contains(QStringLiteral("sortBy"))) {
+            ok = m_backend->sortSmartChannelTracks(chId, args.value(QStringLiteral("sortBy")).toString());
+        } else {
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("specify_fromIndex_toIndex_order_or_sortBy")}};
+        }
+
+        const SmartChannel *updated = m_backend->findSmartChannel(chId);
+        if (ok && updated) {
+            m_agentActedRecently = true;
+            m_turnPendingCard = buildSmartChannelCard(*updated, QStringLiteral("Reordered tracks"));
+        }
+        QJsonArray titles;
+        if (updated) {
+            for (int i = 0; i < updated->items.size(); ++i) {
+                titles.append(QJsonObject{
+                    {QStringLiteral("index"), i},
+                    {QStringLiteral("id"), updated->items.at(i).id},
+                    {QStringLiteral("title"), updated->items.at(i).title},
+                    {QStringLiteral("creator"), updated->items.at(i).creator},
+                });
+            }
+        }
+        return {
+            {QStringLiteral("ok"), ok},
+            {QStringLiteral("channelId"), chId},
+            {QStringLiteral("cursor"), updated ? updated->cursor : 0},
+            {QStringLiteral("trackCount"), updated ? static_cast<int>(updated->items.size()) : 0},
+            {QStringLiteral("items"), titles},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_shuffle_playlist")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
+        if (!m_backend->findSmartChannel(chId))
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}};
+        const bool keepFirst = args.contains(QStringLiteral("keepCurrentFirst"))
+                                   ? args.value(QStringLiteral("keepCurrentFirst")).toBool(true)
+                                   : true;
+        const bool setShuffleMode = args.value(QStringLiteral("setPlayModeShuffle")).toBool(false);
+        const bool ok = m_backend->shuffleSmartChannel(chId, keepFirst, setShuffleMode);
+        const SmartChannel *updated = m_backend->findSmartChannel(chId);
+        if (ok && updated) {
+            m_agentActedRecently = true;
+            m_turnPendingCard = buildSmartChannelCard(*updated, QStringLiteral("Shuffled crate"));
+        }
+        return {
+            {QStringLiteral("ok"), ok},
+            {QStringLiteral("channelId"), chId},
+            {QStringLiteral("playMode"), updated ? updated->playMode : QString()},
+            {QStringLiteral("cursor"), updated ? updated->cursor : 0},
+            {QStringLiteral("trackCount"), updated ? static_cast<int>(updated->items.size()) : 0},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_reorder_channels")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        bool ok = false;
+        if (args.contains(QStringLiteral("orderedIds"))) {
+            QStringList ids;
+            for (const QJsonValue &v : args.value(QStringLiteral("orderedIds")).toArray())
+                ids.append(v.toString());
+            ok = m_backend->reorderSmartChannelOrder(ids);
+        } else {
+            ok = m_backend->reorderSmartChannels(args.value(QStringLiteral("sourceId")).toString().trimmed(),
+                                                 args.value(QStringLiteral("targetId")).toString().trimmed());
+        }
+        if (ok)
+            m_agentActedRecently = true;
+        QJsonArray currentOrder;
+        for (const SmartChannel &sc : m_backend->smartChannels())
+            currentOrder.append(sc.id);
+        return {{QStringLiteral("ok"), ok}, {QStringLiteral("orderedIds"), currentOrder}};
+    }
+
+    if (toolName == QStringLiteral("bezz_play_playlist_track")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
+        const int idx = args.value(QStringLiteral("index")).toInt(-1);
+        const bool ok = m_backend->playSmartChannelTrack(chId, idx, /*fromAgent=*/true);
+        if (ok)
+            m_agentActedRecently = true;
+        return {
+            {QStringLiteral("ok"), ok},
+            {QStringLiteral("channelId"), chId},
+            {QStringLiteral("index"), idx},
+            {QStringLiteral("trackTitle"), ok ? m_backend->currentSmartTrackTitle() : QString()},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_undo_playlist_change")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const QString label = m_backend->undoLabel();
+        const bool ok = m_backend->undoLastPlaylistChange();
+        if (ok)
+            m_agentActedRecently = true;
+        return {
+            {QStringLiteral("ok"), ok},
+            {QStringLiteral("undoneLabel"), ok ? label : QString()},
+            {QStringLiteral("canUndoMore"), m_backend->canUndoPlaylist()},
+        };
     }
 
     if (toolName == QStringLiteral("bezz_list_cast_targets")) {
@@ -1502,7 +1910,6 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("activeProtocol"), m_cast->activeProtocol()},
             {QStringLiteral("activeState"), m_cast->activeState()},
             {QStringLiteral("relayActive"), m_cast->relayActive()},
-            {QStringLiteral("relayUrl"), m_cast->relayUrl()},
             {QStringLiteral("devices"), arr},
         };
     }
@@ -1517,6 +1924,9 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_device_id")}};
         m_agentActedRecently = true;
         const bool ok = m_cast->castToDevice(deviceId);
+        QString safeStatus = m_cast->statusMessage();
+        static const QRegularExpression relayTokenRe(QStringLiteral("([?&]t=)[A-Za-z0-9_-]+"));
+        safeStatus.replace(relayTokenRe, QStringLiteral("\\1REDACTED"));
         return {
             {QStringLiteral("ok"), ok},
             {QStringLiteral("casting"), m_cast->casting()},
@@ -1524,8 +1934,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("activeDeviceName"), m_cast->activeDeviceName()},
             {QStringLiteral("activeProtocol"), m_cast->activeProtocol()},
             {QStringLiteral("relayActive"), m_cast->relayActive()},
-            {QStringLiteral("relayUrl"), m_cast->relayUrl()},
-            {QStringLiteral("statusMessage"), m_cast->statusMessage()},
+            {QStringLiteral("lanIp"), m_cast->lanIp()},
+            {QStringLiteral("statusMessage"), safeStatus},
         };
     }
 

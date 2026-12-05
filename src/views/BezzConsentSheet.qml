@@ -31,6 +31,12 @@ ModalSheet {
             scopeMcp = Boolean(bezz.consent.scopeExternalMcpRegister)
             scopeTelemetry = Boolean(bezz.consent.scopeLiveTelemetrySpotlight)
             scopeSafeWrites = Boolean(bezz.consent.scopeSafeLocalWrites)
+        } else {
+            selectedMode = "codrive"
+            scopeAcp = true
+            scopeMcp = true
+            scopeTelemetry = true
+            scopeSafeWrites = true
         }
     }
 
@@ -178,10 +184,7 @@ ModalSheet {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.selectedModel = modelData.modelId
-                                bezz.setPreferredModel(modelData.modelId)
-                            }
+                            onClicked: root.selectedModel = modelData.modelId
                         }
                     }
                 }

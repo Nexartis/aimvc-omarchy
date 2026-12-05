@@ -83,6 +83,7 @@ ModalSheet {
                         Text {
                             id: dText
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: modelData
                             font.family: Tokens.monoFamily
                             font.pixelSize: 11
@@ -135,6 +136,7 @@ ModalSheet {
 
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: modelData.title || ""
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontBodySmall

@@ -44,15 +44,19 @@ Item {
         )
     }
 
+    property bool commentFocused: false
+    property Item activeCommentField: null
     readonly property bool searchFocused: root.open && (searchField.activeFocusField
                                                         || discoverSearchField.activeFocusField
-                                                        || communityCommentInput.activeFocusField)
+                                                        || root.commentFocused)
 
     onOpenChanged: {
         if (!open) {
             searchField.clearFocus()
             discoverSearchField.clearFocus()
-            communityCommentInput.clearFocus()
+            if (activeCommentField)
+                activeCommentField.clearFocus()
+            commentFocused = false
             draggingChannelId = ""
         } else if (activeTab === "discover" && backend.communityPlaylists.length === 0) {
             refreshDiscover()
@@ -89,6 +93,11 @@ Item {
         fillColor: theme.glassFillStrong
         borderColor: theme.glassBorder
         cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 14
+
+        // Absorb stray clicks on drawer whitespace so they never fall through to CinemaStage.
+        MouseArea {
+            anchors.fill: parent
+        }
 
         ColumnLayout {
             anchors.fill: parent
@@ -148,15 +157,6 @@ Item {
                     circular: true
                     tooltip: qsTr("Add M3U or import link (A)")
                     onClicked: root.openAddPlaylistRequested()
-                }
-
-                IconButton {
-                    iconName: "settings"
-                    iconSize: 14
-                    buttonSize: 28
-                    circular: true
-                    tooltip: qsTr("Channel settings (S)")
-                    onClicked: root.openSettingsRequested()
                 }
 
                 IconButton {
@@ -303,7 +303,6 @@ Item {
                 visible: root.activeTab === "archive"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Filter archive & channels...")
-                shortcutHint: "/"
                 text: backend.filteredChannels.searchQuery
                 onTextChanged: backend.filteredChannels.searchQuery = text
                 onAccepted: {
@@ -341,6 +340,7 @@ Item {
                         Rectangle {
                             required property var modelData
                             readonly property bool selected: backend.filteredChannels.categoryFilter === modelData.key
+                            visible: modelData.key !== "m3u" || backend.customPlaylistCount > 0
 
                             height: 28
                             width: chipText.implicitWidth + 22
@@ -510,6 +510,11 @@ Item {
                                 color: theme.accent
                             }
 
+                            HoverHandler {
+                                id: rowHoverHandler
+                                blocking: false
+                            }
+
                             MouseArea {
                                 id: cardHover
                                 anchors.fill: parent
@@ -524,7 +529,7 @@ Item {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: rowWrap.isSmart ? 6 : (rowWrap.isCurrent ? 16 : 12)
+                                anchors.leftMargin: rowWrap.isCurrent ? 16 : (rowWrap.isSmart ? 6 : 12)
                                 anchors.rightMargin: 8
                                 spacing: 6
 
@@ -589,6 +594,7 @@ Item {
 
                                     Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: rowWrap.title
                                         font.family: Tokens.sansFamily
                                         font.pixelSize: Tokens.fontBody
@@ -599,6 +605,7 @@ Item {
 
                                     Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: rowWrap.subtitle.length > 0 ? rowWrap.subtitle : rowWrap.category
                                         font.family: Tokens.sansFamily
                                         font.pixelSize: Tokens.fontCaption
@@ -607,9 +614,9 @@ Item {
                                     }
                                 }
 
-                                // Smart playlist quick Edit & Share buttons on hover
+                                // Smart playlist quick Edit & Share buttons on hover (driven by non-stolen HoverHandler!)
                                 IconButton {
-                                    visible: rowWrap.isSmart && cardHover.containsMouse
+                                    visible: rowWrap.isSmart && rowHoverHandler.hovered
                                     iconName: "edit-3"
                                     iconSize: 13
                                     buttonSize: 26
@@ -619,7 +626,7 @@ Item {
                                 }
 
                                 IconButton {
-                                    visible: rowWrap.isSmart && cardHover.containsMouse
+                                    visible: rowWrap.isSmart && rowHoverHandler.hovered
                                     iconName: "share-2"
                                     iconSize: 13
                                     buttonSize: 26
@@ -629,7 +636,7 @@ Item {
                                 }
 
                                 PillBadge {
-                                    visible: !(rowWrap.isSmart && cardHover.containsMouse)
+                                    visible: !(rowWrap.isSmart && rowHoverHandler.hovered)
                                     text: rowWrap.badge
                                     variant: rowWrap.live ? "live" : "subtle"
                                     pulsing: rowWrap.live && rowWrap.isCurrent
@@ -641,7 +648,7 @@ Item {
                                     buttonSize: 26
                                     circular: true
                                     active: rowWrap.favorite
-                                    opacity: rowWrap.favorite || cardHover.containsMouse ? 1.0 : 0.35
+                                    opacity: rowWrap.favorite || rowHoverHandler.hovered ? 1.0 : 0.35
                                     tooltip: qsTr("Toggle favorite")
                                     onClicked: backend.toggleFavorite(rowWrap.channelId)
                                 }
@@ -700,6 +707,7 @@ Item {
                             variant: "ghost"
                             text: qsTr("Reset filters")
                             onClicked: {
+                                searchField.text = ""
                                 backend.filteredChannels.searchQuery = ""
                                 backend.filteredChannels.categoryFilter = "all"
                             }
@@ -1066,6 +1074,7 @@ Item {
 
                                             Text {
                                                 text: "@" + (modelData.authorHandle || "member")
+                                                textFormat: Text.PlainText
                                                 font.family: Tokens.monoFamily
                                                 font.pixelSize: 10
                                                 font.weight: Font.Bold
@@ -1075,6 +1084,7 @@ Item {
                                             Text {
                                                 Layout.fillWidth: true
                                                 text: modelData.body || ""
+                                                textFormat: Text.PlainText
                                                 font.family: Tokens.sansFamily
                                                 font.pixelSize: 11
                                                 color: theme.foreground
@@ -1104,6 +1114,21 @@ Item {
                                         Layout.fillWidth: true
                                         iconName: "edit-3"
                                         placeholderText: qsTr("Add a comment...")
+                                        onActiveFocusFieldChanged: {
+                                            if (activeFocusField) {
+                                                root.activeCommentField = commentBox
+                                                root.commentFocused = true
+                                            } else if (root.activeCommentField === commentBox) {
+                                                root.commentFocused = false
+                                                root.activeCommentField = null
+                                            }
+                                        }
+                                        Component.onDestruction: {
+                                            if (root.activeCommentField === commentBox) {
+                                                root.activeCommentField = null
+                                                root.commentFocused = false
+                                            }
+                                        }
                                         onAccepted: {
                                             if (text.trim().length >= 2) {
                                                 backend.commentCommunityPlaylist(commCard.plId, text)
@@ -1129,6 +1154,7 @@ Item {
 
                                 ActionButton {
                                     visible: !backend.enrolled
+                                    Layout.fillWidth: true
                                     variant: "ghost"
                                     iconName: "shield"
                                     text: qsTr("Enroll machine to rate & comment")
@@ -1165,12 +1191,6 @@ Item {
                             onClicked: root.refreshDiscover()
                         }
                     }
-                }
-
-                // Hidden focus-tracker placeholder for root.searchFocused compatibility
-                SearchField {
-                    id: communityCommentInput
-                    visible: false
                 }
             }
 

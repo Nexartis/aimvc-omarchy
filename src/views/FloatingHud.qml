@@ -55,7 +55,7 @@ Item {
     readonly property bool dockCanOffset: root.width >= 960
     readonly property bool controlsHovered: topChannelHover.hovered || topActionsHover.hovered
                                             || scrubberHover.hovered || dockHover.hovered
-                                            || seekSlider.pressed
+                                            || seekSlider.pressed || hudVolumeCtrl.dragging
 
     opacity: hudVisible ? 1.0 : 0.0
     visible: opacity > 0.01
@@ -64,7 +64,7 @@ Item {
         NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
     }
 
-    // Soft top & bottom gradient scrims when video is playing.
+    // Soft top & bottom gradient scrims when video is playing in Fullscreen/Cinema mode.
     EdgeScrim {
         anchors.top: parent.top
         anchors.left: parent.left
@@ -72,7 +72,7 @@ Item {
         height: root.miniMode ? 52 : 108
         edge: "top"
         tint: "#000000"
-        maxOpacity: (backend.playbackRequested && !backend.homeMode) ? 0.68 : 0.0
+        maxOpacity: (backend.playbackRequested && (root.fullscreen || !backend.homeMode)) ? 0.68 : 0.0
     }
 
     EdgeScrim {
@@ -82,7 +82,7 @@ Item {
         height: root.miniMode ? 60 : 124
         edge: "bottom"
         tint: "#000000"
-        maxOpacity: (backend.playbackRequested && !backend.homeMode) ? 0.78 : 0.0
+        maxOpacity: (backend.playbackRequested && (root.fullscreen || !backend.homeMode)) ? 0.78 : 0.0
     }
 
     // TOP BAR: Channel pill (left) + Quick Actions pill (right)
@@ -97,13 +97,11 @@ Item {
 
         // Active channel floating glass pill with Home button (keeps video playing on the Lunar TV)
         GlassPanel {
-            visible: backend.playbackRequested && !backend.homeMode && backend.currentTitle.length > 0
+            visible: backend.playbackRequested && (root.fullscreen || !backend.homeMode) && backend.currentTitle.length > 0
             backdropSource: root.backdropSource
             implicitWidth: Math.min(channelPillRow.implicitWidth + 24, root.width * (root.veryCompact ? 0.62 : 0.56))
             implicitHeight: root.miniMode ? 36 : 44
             cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 22) : 22
-
-            HoverHandler { id: topChannelHover }
 
             RowLayout {
                 id: channelPillRow
@@ -130,8 +128,9 @@ Item {
                 }
 
                 PillBadge {
-                    text: backend.currentLive ? "LIVE" : backend.currentBadge
-                    variant: backend.currentLive ? "live" : "subtle"
+                    visible: backend.currentLive
+                    text: "LIVE"
+                    variant: "live"
                 }
 
                 ColumnLayout {
@@ -140,6 +139,7 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: backend.currentTitle
                         font.family: Tokens.sansFamily
                         font.pixelSize: root.miniMode ? Tokens.fontBodySmall : Tokens.fontBody
@@ -151,6 +151,7 @@ Item {
                     Text {
                         visible: !root.miniMode && (backend.currentCategory.length > 0 || backend.currentSmartTrackTitle.length > 0 || backend.liveShowTitle.length > 0)
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: {
                             if (backend.currentChannelId === "mvc-live" && backend.liveTrackTitle.length > 0)
                                 return "♫ " + backend.liveTrackTitle + (backend.liveTrackCreator.length > 0 ? (" · " + backend.liveTrackCreator) : "")
@@ -165,12 +166,6 @@ Item {
                         color: theme.mutedText
                         elide: Text.ElideRight
                     }
-                }
-
-                PillBadge {
-                    visible: !root.miniMode && !root.compactWidth && backend.videoResolution.length > 0
-                    text: backend.videoResolution
-                    variant: "mono"
                 }
 
                 IconButton {
@@ -194,6 +189,12 @@ Item {
                     onClicked: backend.toggleFavorite(backend.currentChannelId)
                 }
             }
+
+            Item {
+                anchors.fill: parent
+                z: 50
+                HoverHandler { id: topChannelHover; blocking: false }
+            }
         }
 
         Item { Layout.fillWidth: true }
@@ -205,8 +206,6 @@ Item {
             implicitWidth: topActionsRow.implicitWidth + 12
             implicitHeight: 42
             cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 21) : 10
-
-            HoverHandler { id: topActionsHover }
 
             RowLayout {
                 id: topActionsRow
@@ -221,28 +220,6 @@ Item {
                     active: root.bezzOpen
                     tooltip: qsTr("Ask Bezz curator (J)")
                     onClicked: root.toggleBezzRequested()
-                }
-
-                IconButton {
-                    visible: !root.veryCompact
-                    iconName: "sparkles"
-                    iconSize: 15
-                    buttonSize: 32
-                    circular: true
-                    active: backend.ambientMode
-                    tooltip: qsTr("Ambient glow (B)")
-                    onClicked: backend.ambientMode = !backend.ambientMode
-                }
-
-                IconButton {
-                    visible: !root.veryCompact
-                    iconName: "activity"
-                    iconSize: 15
-                    buttonSize: 32
-                    circular: true
-                    active: root.statsOpen
-                    tooltip: qsTr("Stream stats (I)")
-                    onClicked: root.toggleStatsRequested()
                 }
 
                 IconButton {
@@ -262,6 +239,12 @@ Item {
                     tooltip: qsTr("Channel settings (S)")
                     onClicked: root.openSettingsRequested()
                 }
+            }
+
+            Item {
+                anchors.fill: parent
+                z: 50
+                HoverHandler { id: topActionsHover; blocking: false }
             }
         }
 
@@ -297,8 +280,6 @@ Item {
         implicitHeight: 34
         cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 17) : 10
 
-        HoverHandler { id: scrubberHover }
-
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 14
@@ -319,7 +300,12 @@ Item {
                 implicitHeight: 24
                 from: 0
                 to: Math.max(1, backend.mediaDurationMs)
-                value: pressed ? value : backend.mediaPositionMs
+                Binding {
+                    target: seekSlider
+                    property: "value"
+                    value: backend.mediaPositionMs
+                    when: !seekSlider.pressed
+                }
                 onMoved: seekDebounce.restart()
                 onPressedChanged: {
                     if (!pressed) {
@@ -381,6 +367,12 @@ Item {
                 color: theme.mutedText
             }
         }
+
+        Item {
+            anchors.fill: parent
+            z: 50
+            HoverHandler { id: scrubberHover; blocking: false }
+        }
     }
 
     // BOTTOM FLOATING GLASS TRANSPORT DOCK
@@ -403,8 +395,6 @@ Item {
         implicitWidth: Math.min(dockRow.implicitWidth + 20, parent.width - 24)
         implicitHeight: root.miniMode ? 44 : 54
         cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 27) : 12
-
-        HoverHandler { id: dockHover }
 
         Behavior on anchors.horizontalCenterOffset {
             NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
@@ -482,6 +472,7 @@ Item {
             }
 
             VolumeControl {
+                id: hudVolumeCtrl
                 compact: root.miniMode
                 showSlider: !root.miniMode && !root.compactWidth
                 sliderWidth: 82
@@ -502,49 +493,6 @@ Item {
                 implicitWidth: 1
                 implicitHeight: 20
                 color: theme.hairline
-            }
-
-            IconButton {
-                visible: !root.miniMode && !root.veryCompact
-                iconName: "refresh"
-                iconSize: 15
-                buttonSize: 36
-                circular: true
-                tooltip: qsTr("Reload stream (R)")
-                onClicked: backend.reloadCurrent()
-            }
-
-            // Full-bleed Fill / Original Fit aspect toggle (ideal for vertical splits & non-16:9 tiles)
-            Rectangle {
-                id: fillPill
-                visible: !root.miniMode && !root.veryCompact
-                implicitWidth: fillLbl.implicitWidth + 14
-                implicitHeight: 28
-                radius: 14
-                color: backend.fillScreen ? theme.accentSoft : (fillHover.hovered ? theme.surface2 : "transparent")
-                border.width: 1
-                border.color: backend.fillScreen ? theme.accent : theme.hairline
-
-                Text {
-                    id: fillLbl
-                    anchors.centerIn: parent
-                    text: backend.fillScreen ? qsTr("FILL") : qsTr("FIT")
-                    font.family: Tokens.monoFamily
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                    color: backend.fillScreen ? theme.accent : theme.foreground
-                }
-
-                HoverHandler {
-                    id: fillHover
-                    cursorShape: Qt.PointingHandCursor
-                }
-                TapHandler {
-                    onTapped: backend.fillScreen = !backend.fillScreen
-                }
-                Basic.ToolTip.visible: fillHover.hovered
-                Basic.ToolTip.delay: 500
-                Basic.ToolTip.text: qsTr("Toggle full-bleed fill / aspect fit (Z)")
             }
 
             // VoD playback speed pill (cycles 1× -> 1.25× -> 1.5× -> 2× -> 0.75×)
@@ -659,16 +607,12 @@ Item {
                 tooltip: qsTr("Toggle fullscreen (F)")
                 onClicked: root.toggleFullscreenRequested()
             }
+        }
 
-            IconButton {
-                visible: !root.miniMode && !root.compactWidth
-                iconName: "keyboard"
-                iconSize: 15
-                buttonSize: 34
-                circular: true
-                tooltip: qsTr("Keyboard shortcuts (?)")
-                onClicked: root.openShortcutsRequested()
-            }
+        Item {
+            anchors.fill: parent
+            z: 50
+            HoverHandler { id: dockHover; blocking: false }
         }
     }
 }

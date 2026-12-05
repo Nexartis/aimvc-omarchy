@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include "platform/fs_util.h"
@@ -43,22 +44,28 @@ HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(const QString
                                                                    const QString &userMessage) {
     CommandSpec spec;
     const QString id = harnessId.trimmed().toLower();
+    static const QRegularExpression safeModelRe(QStringLiteral(R"(^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$)"));
+    const QString safeModel = safeModelRe.match(modelId.trimmed()).hasMatch() ? modelId.trimmed() : QString();
     if (id == QStringLiteral("claude")) {
         spec.program = QStringLiteral("claude");
         spec.args << QStringLiteral("-p") << QStringLiteral("--output-format") << QStringLiteral("text");
         if (!systemContext.isEmpty())
             spec.args << QStringLiteral("--append-system-prompt") << systemContext;
-        if (!modelId.isEmpty())
-            spec.args << QStringLiteral("--model") << modelId;
-        if (!mcpConfigPath.isEmpty())
-            spec.args << QStringLiteral("--mcp-config") << mcpConfigPath;
+        if (!safeModel.isEmpty())
+            spec.args << QStringLiteral("--model") << safeModel;
+        if (!mcpConfigPath.isEmpty()) {
+            spec.args << QStringLiteral("--strict-mcp-config")
+                      << QStringLiteral("--mcp-config") << mcpConfigPath
+                      << QStringLiteral("--allowedTools") << QStringLiteral("mcp__aimvc__*");
+        }
         spec.args << QStringLiteral("--") << userMessage;
         spec.valid = true;
     } else if (id == QStringLiteral("codex")) {
         spec.program = QStringLiteral("codex");
-        spec.args << QStringLiteral("exec") << QStringLiteral("--skip-git-repo-check");
-        if (!modelId.isEmpty())
-            spec.args << QStringLiteral("--model") << modelId;
+        spec.args << QStringLiteral("exec") << QStringLiteral("--skip-git-repo-check")
+                  << QStringLiteral("--sandbox") << QStringLiteral("read-only");
+        if (!safeModel.isEmpty())
+            spec.args << QStringLiteral("--model") << safeModel;
         spec.args << QStringLiteral("--") << (systemContext + QStringLiteral("\n\nOperator request: ") + userMessage);
         spec.valid = true;
     } else if (id == QStringLiteral("pi")) {
@@ -66,8 +73,8 @@ HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(const QString
         spec.args << QStringLiteral("-p");
         if (!systemContext.isEmpty())
             spec.args << QStringLiteral("--system-prompt") << systemContext;
-        if (!modelId.isEmpty())
-            spec.args << QStringLiteral("--model") << modelId;
+        if (!safeModel.isEmpty())
+            spec.args << QStringLiteral("--model") << safeModel;
         spec.args << QStringLiteral("--") << userMessage;
         spec.valid = true;
     }
@@ -104,7 +111,8 @@ void HeadlessCliClient::runPrompt(const QString &harnessId, const QString &model
     cancel();
     QDir().mkpath(workspaceDir);
 
-    const QString mcpCfg = harnessId == QStringLiteral("claude")
+    const QString normHarness = harnessId.trimmed().toLower();
+    const QString mcpCfg = normHarness == QStringLiteral("claude")
                                ? writeTempMcpConfig(workspaceDir, selfExePath, liveOrigin, bearerToken)
                                : QString();
     const CommandSpec spec = buildCommandSpec(harnessId, modelId, mcpCfg, systemContext, userMessage);

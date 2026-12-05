@@ -17,6 +17,9 @@ Basic.AbstractButton {
     implicitWidth: buttonSize
     implicitHeight: buttonSize
     hoverEnabled: true
+    opacity: control.enabled ? 1.0 : 0.38
+    Accessible.role: Accessible.Button
+    Accessible.name: control.tooltip.length > 0 ? control.tooltip : control.iconName
 
     scale: control.down ? 0.92 : (control.hovered ? 1.05 : 1.0)
     Behavior on scale {

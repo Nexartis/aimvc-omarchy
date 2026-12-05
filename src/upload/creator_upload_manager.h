@@ -5,8 +5,12 @@
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 #include <QTimer>
 #include <QVariantList>
+#include <atomic>
+#include <memory>
+#include <mutex>
 
 class Backend;
 class QNetworkReply;
@@ -236,6 +240,15 @@ private:
     QList<PendingPart> m_uploadedParts;
     QList<int> m_remainingChunkIndices;
     QString m_asyncFinalizeJobId;
+    bool m_finalizePollInFlight = false;
+    QPointer<QNetworkReply> m_finalizePollReply;
+    QPointer<QThread> m_probeThread;
+    struct LifecycleGuard {
+        std::mutex mutex;
+        std::atomic_bool destroyed{false};
+        CreatorUploadManager *owner = nullptr;
+    };
+    std::shared_ptr<LifecycleGuard> m_lifecycle;
     qint64 m_uploadStartMs = 0;
     qint64 m_bytesSentTotal = 0;
     QVariantList m_targetSitesQueue;

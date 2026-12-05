@@ -266,10 +266,17 @@ QSGNode *WavingFlag::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) {
         m_dirtyFrame = true;
     }
 
-    if (m_dirtyFrame || m_frame.isNull()) {
+    if (m_dirtyFrame || m_frame.isNull() || !node->texture()) {
         rebuildFrame();
-        if (!m_frame.isNull())
-            node->setTexture(window()->createTextureFromImage(m_frame));
+        if (!m_frame.isNull()) {
+            if (QSGTexture *tex = window()->createTextureFromImage(m_frame))
+                node->setTexture(tex);
+        }
+    }
+
+    if (!node->texture()) {
+        delete node;
+        return nullptr;
     }
 
     node->setRect(boundingRect());

@@ -18,12 +18,21 @@ QString normalizeHubBase(const QString &raw) {
     QString trimmed = raw.trimmed();
     while (trimmed.endsWith(QLatin1Char('/')))
         trimmed.chop(1);
-    return trimmed;
+    const QUrl u(trimmed);
+    if (!u.isValid())
+        return {};
+    const QString scheme = u.scheme().toLower();
+    const QString host = u.host().toLower();
+    const bool isLoopback = (host == QStringLiteral("127.0.0.1") || host == QStringLiteral("localhost"));
+    if (scheme == QStringLiteral("https") || (scheme == QStringLiteral("http") && isLoopback))
+        return trimmed;
+    return {};
 }
 
 QNetworkRequest makeJsonRequest(const QUrl &url, const QString &bearerToken = {},
                                 const QString &deviceId = {}, const QString &creatorDid = {}) {
     QNetworkRequest req(url);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setTransferTimeout(kRequestTimeoutMs);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     req.setRawHeader("Accept", "application/json");
@@ -59,9 +68,9 @@ PlaylistHubClient::PlaylistHubClient(QObject *parent)
     : QObject(parent), m_hubUrl(defaultHubUrl()) {}
 
 QString PlaylistHubClient::defaultHubUrl() {
-    const QString envUrl = qEnvironmentVariable("AIMVC_PLAYLIST_HUB_URL").trimmed();
+    const QString envUrl = normalizeHubBase(qEnvironmentVariable("AIMVC_PLAYLIST_HUB_URL"));
     if (!envUrl.isEmpty())
-        return normalizeHubBase(envUrl);
+        return envUrl;
     return QString::fromLatin1(kDefaultPlaylistHubUrl);
 }
 

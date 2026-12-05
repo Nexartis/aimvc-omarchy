@@ -5,23 +5,65 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QtEndian>
 #include <algorithm>
 #include <memory>
+#include <zlib.h>
 
 namespace {
+
+constexpr int kMaxM3uImportChars = 2 * 1024 * 1024;
+constexpr int kGistTimeoutMs = 25000;
 
 QString sanitizeLine(QString s) {
     s.replace(QLatin1Char('\r'), QLatin1Char(' '));
     s.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return s.trimmed();
+}
+
+// Streaming zlib inflate of Qt's qCompress format (4-byte big-endian length prefix + zlib stream)
+// with a hard output cap so forged small length headers cannot trigger zip-bomb allocations.
+QByteArray boundedInflateQtCompressed(const QByteArray &compressed, quint32 maxBytes) {
+    if (compressed.size() < 6)
+        return {};
+    const quint32 expectedLen = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(compressed.constData()));
+    if (expectedLen == 0 || expectedLen > maxBytes)
+        return {};
+
+    z_stream strm{};
+    strm.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(compressed.constData() + 4));
+    strm.avail_in = static_cast<uInt>(compressed.size() - 4);
+    if (inflateInit(&strm) != Z_OK)
+        return {};
+
+    QByteArray out;
+    out.reserve(static_cast<qsizetype>(qMin<quint32>(expectedLen, 64 * 1024)));
+    char chunk[16384];
+    int ret = Z_OK;
+    while (ret == Z_OK) {
+        strm.next_out = reinterpret_cast<Bytef *>(chunk);
+        strm.avail_out = static_cast<uInt>(sizeof(chunk));
+        ret = inflate(&strm, Z_NO_FLUSH);
+        const qsizetype produced = static_cast<qsizetype>(sizeof(chunk) - strm.avail_out);
+        if (produced > 0) {
+            if (static_cast<quint64>(out.size()) + static_cast<quint64>(produced) > maxBytes) {
+                inflateEnd(&strm);
+                return {};
+            }
+            out.append(chunk, produced);
+        }
+    }
+    inflateEnd(&strm);
+    return (ret == Z_STREAM_END) ? out : QByteArray();
 }
 
 } // namespace
@@ -174,14 +216,15 @@ PlaylistDecodeResult PlaylistCodec::decodeShareUri(const QString &uri) {
         return out;
     }
 
-    // Anti-zip-bomb guard: check Qt qCompress 4-byte big-endian expected length before inflating.
+    // Anti-zip-bomb guard: bounded streaming zlib inflate enforces kMaxUncompressedBytes
+    // regardless of whether the 4-byte length prefix was forged.
     const quint32 expectedLen = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(compressed.constData()));
     if (expectedLen == 0 || expectedLen > kMaxUncompressedBytes) {
         out.error = QStringLiteral("Share link payload exceeds safe decompression limit");
         return out;
     }
 
-    const QByteArray raw = qUncompress(compressed);
+    const QByteArray raw = boundedInflateQtCompressed(compressed, kMaxUncompressedBytes);
     if (raw.isEmpty() || static_cast<quint32>(raw.size()) > kMaxUncompressedBytes) {
         out.error = QStringLiteral("Could not decompress share link");
         return out;
@@ -355,9 +398,13 @@ PlaylistDecodeResult PlaylistCodec::fromExtendedM3u8(const QString &m3uText, con
                                                      bool allowLocalFiles) {
     PlaylistDecodeResult out;
     out.format = QStringLiteral("m3u8");
+    if (m3uText.size() > kMaxM3uImportChars) {
+        out.error = QStringLiteral("M3U8 playlist exceeds maximum safe size (2 MiB)");
+        return out;
+    }
 
     SmartChannel sc;
-    sc.title = fallbackTitle.trimmed();
+    sc.title = fallbackTitle.trimmed().left(120);
 
     const QStringList lines = m3uText.split(QRegularExpression(QStringLiteral("\\r?\\n")));
     static const QRegularExpression groupRe(QStringLiteral("group-title=\"([^\"]*)\""));
@@ -387,15 +434,15 @@ PlaylistDecodeResult PlaylistCodec::fromExtendedM3u8(const QString &m3uText, con
         } else if (line.startsWith(QStringLiteral("#EXT-OMARCHY-QUERY:"), Qt::CaseInsensitive)) {
             sc.query = line.mid(19).trimmed().left(120);
         } else if (line.startsWith(QStringLiteral("#EXT-OMARCHY-CONNECTOR:"), Qt::CaseInsensitive)) {
-            pendingConnector = line.mid(23).trimmed().toLower();
+            pendingConnector = line.mid(23).trimmed().toLower().left(32);
         } else if (line.startsWith(QStringLiteral("#EXT-OMARCHY-CREATOR:"), Qt::CaseInsensitive)) {
             pendingCreator = line.mid(21).trimmed().left(80);
         } else if (line.startsWith(QStringLiteral("#EXT-OMARCHY-SOURCE:"), Qt::CaseInsensitive)) {
-            pendingSource = line.mid(20).trimmed();
+            pendingSource = line.mid(20).trimmed().left(1024);
         } else if (line.startsWith(QStringLiteral("#EXTINF:"), Qt::CaseInsensitive)) {
             const qsizetype comma = line.indexOf(QLatin1Char(','));
             const QString header = comma >= 0 ? line.left(comma) : line;
-            pendingTitle = comma >= 0 ? line.mid(comma + 1).trimmed() : QString();
+            pendingTitle = comma >= 0 ? line.mid(comma + 1).trimmed().left(180) : QString();
             const QString durPart = header.mid(8).section(QLatin1Char(' '), 0, 0).trimmed();
             bool ok = false;
             const int parsedDur = durPart.toInt(&ok);
@@ -452,55 +499,115 @@ PlaylistDecodeResult PlaylistCodec::fromExtendedM3u8(const QString &m3uText, con
     return out;
 }
 
-void PlaylistCodec::publishGistAsync(const SmartChannel &channel, GistCallback cb) {
+void PlaylistCodec::publishGistAsync(const SmartChannel &channel, GistCallback cb, QObject *context) {
     const QString gh = QStandardPaths::findExecutable(QStringLiteral("gh"));
     if (gh.isEmpty()) {
-        cb(false, {}, QStringLiteral("GitHub CLI (`gh`) is not installed"));
+        if (cb)
+            cb(false, {}, QStringLiteral("GitHub CLI (`gh`) is not installed"));
+        return;
+    }
+
+    // Never leak local file:// paths into a public GitHub Gist.
+    SmartChannel sanitized = channel;
+    sanitized.items.clear();
+    for (const MediaItem &item : channel.items) {
+        const QString uri = item.sourceUri.isEmpty() ? item.playableUrl : item.sourceUri;
+        if (!isSafeExternalUrl(uri, /*allowLocalFiles=*/false))
+            continue;
+        MediaItem clean = item;
+        if (!clean.playableUrl.isEmpty() && !isSafeExternalUrl(clean.playableUrl, /*allowLocalFiles=*/false))
+            clean.playableUrl.clear();
+        sanitized.items.append(clean);
+    }
+    if (sanitized.items.isEmpty()) {
+        if (cb)
+            cb(false, {}, QStringLiteral("Playlist has no shareable web tracks (local files are never published to Gist)"));
         return;
     }
 
     auto tempDir = std::make_shared<QTemporaryDir>();
     if (!tempDir->isValid()) {
-        cb(false, {}, QStringLiteral("Could not create temporary directory for Gist upload"));
+        if (cb)
+            cb(false, {}, QStringLiteral("Could not create temporary directory for Gist upload"));
         return;
     }
 
-    const QString filename = slugifyFilename(channel.title) + QStringLiteral(".omarchytv.json");
+    const QString filename = slugifyFilename(sanitized.title) + QStringLiteral(".aimvc.json");
     const QString filePath = tempDir->path() + QLatin1Char('/') + filename;
     QFile f(filePath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        cb(false, {}, QStringLiteral("Could not write temporary playlist file"));
+        if (cb)
+            cb(false, {}, QStringLiteral("Could not write temporary playlist file"));
         return;
     }
-    f.write(toBundleJson(channel));
+    f.write(toBundleJson(sanitized));
     f.close();
 
-    auto *proc = new QProcess();
+    auto *proc = new QProcess(context);
     proc->setProgram(gh);
     proc->setArguments({
         QStringLiteral("gist"),
         QStringLiteral("create"),
         QStringLiteral("--public"),
         QStringLiteral("--desc"),
-        QStringLiteral("OmarchyTV Playlist: ") + sanitizeLine(channel.title),
+        QStringLiteral("AIMVC Playlist: ") + sanitizeLine(sanitized.title),
+        QStringLiteral("--"),
         filePath,
     });
 
-    QObject::connect(proc, &QProcess::finished, proc, [proc, tempDir, cb = std::move(cb)](int code, QProcess::ExitStatus st) {
-        const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
-        const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+    auto sharedCb = std::make_shared<GistCallback>(std::move(cb));
+    auto done = std::make_shared<bool>(false);
+    QPointer<QObject> safeCtx(context);
+    const bool hasCtx = (context != nullptr);
+
+    auto *killTimer = new QTimer(proc);
+    killTimer->setSingleShot(true);
+    killTimer->setInterval(kGistTimeoutMs);
+    QObject::connect(killTimer, &QTimer::timeout, proc, [proc, tempDir, sharedCb, done, safeCtx, hasCtx] {
+        if (*done)
+            return;
+        *done = true;
+        proc->kill();
         proc->deleteLater();
-        if (st == QProcess::NormalExit && code == 0 && out.startsWith(QStringLiteral("https://"))) {
-            cb(true, out.section(QLatin1Char('\n'), 0, 0).trimmed(), {});
-        } else {
-            cb(false, {}, err.isEmpty() ? QStringLiteral("gh gist create failed (check `gh auth status`)") : err.left(180));
-        }
+        if (hasCtx && !safeCtx)
+            return;
+        if (sharedCb && *sharedCb)
+            (*sharedCb)(false, {}, QStringLiteral("GitHub Gist upload timed out"));
     });
-    QObject::connect(proc, &QProcess::errorOccurred, proc, [proc, tempDir, cb](QProcess::ProcessError) {
-        if (proc->state() == QProcess::NotRunning) {
-            proc->deleteLater();
-            cb(false, {}, QStringLiteral("Failed to launch GitHub CLI (`gh`)"));
-        }
-    });
+    killTimer->start();
+
+    QObject::connect(proc, &QProcess::finished, proc,
+                     [proc, killTimer, tempDir, sharedCb, done, safeCtx, hasCtx](int code, QProcess::ExitStatus st) {
+                         killTimer->stop();
+                         if (*done)
+                             return;
+                         *done = true;
+                         const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                         const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                         proc->deleteLater();
+                         if (hasCtx && !safeCtx)
+                             return;
+                         if (!sharedCb || !*sharedCb)
+                             return;
+                         if (st == QProcess::NormalExit && code == 0 && out.startsWith(QStringLiteral("https://"))) {
+                             (*sharedCb)(true, out.section(QLatin1Char('\n'), 0, 0).trimmed(), {});
+                         } else {
+                             (*sharedCb)(false, {},
+                                         err.isEmpty() ? QStringLiteral("gh gist create failed (check `gh auth status`)")
+                                                       : err.left(180));
+                         }
+                     });
+    QObject::connect(proc, &QProcess::errorOccurred, proc,
+                     [proc, killTimer, tempDir, sharedCb, done, safeCtx, hasCtx](QProcess::ProcessError err) {
+                         if (err != QProcess::FailedToStart || *done)
+                             return;
+                         killTimer->stop();
+                         *done = true;
+                         proc->deleteLater();
+                         if (hasCtx && !safeCtx)
+                             return;
+                         if (sharedCb && *sharedCb)
+                             (*sharedCb)(false, {}, QStringLiteral("Failed to launch GitHub CLI (`gh`)"));
+                     });
     proc->start();
 }

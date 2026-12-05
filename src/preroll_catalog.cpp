@@ -153,15 +153,18 @@ void PrerollCatalog::loadDirectory(const QString &dirPath, bool markCustom) {
         if (mf.open(QIODevice::ReadOnly)) {
             const QJsonObject root = QJsonDocument::fromJson(mf.readAll()).object();
             const QJsonArray arr = root.value(QStringLiteral("clips")).toArray();
+            const QString rootCanon = QFileInfo(dir.absolutePath()).canonicalFilePath();
             for (const QJsonValue &v : arr) {
                 const QJsonObject obj = v.toObject();
                 const QString rel = obj.value(QStringLiteral("file")).toString().trimmed();
-                if (rel.isEmpty() || rel.contains(QStringLiteral("..")))
+                if (rel.isEmpty() || rel.contains(QStringLiteral("..")) || QDir::isAbsolutePath(rel))
                     continue;
                 const QFileInfo fi(dir.filePath(rel));
                 if (!fi.exists() || !fi.isFile() || !isSupportedVideoExt(fi.suffix()))
                     continue;
                 const QString canon = fi.canonicalFilePath();
+                if (rootCanon.isEmpty() || canon.isEmpty() || !canon.startsWith(rootCanon + QLatin1Char('/')))
+                    continue;
                 const QString id = obj.value(QStringLiteral("id")).toString().trimmed().isEmpty()
                                        ? fi.completeBaseName().toLower()
                                        : obj.value(QStringLiteral("id")).toString().trimmed();

@@ -1,6 +1,7 @@
 #include "agent/acp_client.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
@@ -69,15 +70,22 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
         return !server.isEmpty() && srv == server;
     }
 
-    // 3. Read-only MCP schema lookup inside `/mcp/<server>/` (with traversal check).
+    // 3. Read-only MCP schema lookup inside `/mcp/<server>/` (with canonical symlink + extension check).
     if (effectiveName == QStringLiteral("read_file")) {
-        const QString path = toolCall.value(QStringLiteral("path"))
-                                 .toString(args.value(QStringLiteral("Path"))
-                                               .toString(args.value(QStringLiteral("path")).toString()))
+        const QString path = args.value(QStringLiteral("Path"))
+                                 .toString(args.value(QStringLiteral("path"))
+                                               .toString(toolCall.value(QStringLiteral("path")).toString()))
                                  .trimmed();
-        if (path.contains(QStringLiteral("..")))
+        if (path.isEmpty() || path.contains(QStringLiteral("..")))
             return false;
-        return !server.isEmpty() && path.toLower().contains(QStringLiteral("/mcp/") + server + QStringLiteral("/"));
+        const QString lowerPath = path.toLower();
+        const bool allowedExt = lowerPath.endsWith(QStringLiteral(".json"))
+                                || lowerPath.endsWith(QStringLiteral("/instructions.md"));
+        if (!allowedExt)
+            return false;
+        const QFileInfo fi(path);
+        const QString checkPath = fi.exists() ? fi.canonicalFilePath().toLower() : lowerPath;
+        return !server.isEmpty() && checkPath.contains(QStringLiteral("/mcp/") + server + QStringLiteral("/"));
     }
 
     return false;
@@ -87,6 +95,10 @@ void AcpClient::connectAsync(const QString &harness, const QString &workspaceDir
                              const QString &liveOrigin, const QString &bearerToken, bool mcpAlreadyRegistered,
                              const QString &preferredModel, bool mockMode) {
     const QString targetHarness = harness.trimmed().isEmpty() ? QStringLiteral("agy") : harness.trimmed().toLower();
+    if (targetHarness != QStringLiteral("agy") && targetHarness != QStringLiteral("opencode")) {
+        disconnectClient();
+        return;
+    }
     if (m_connected && m_activeHarness == targetHarness) {
         if (!preferredModel.isEmpty() && preferredModel != m_modelId)
             setModel(preferredModel);
@@ -469,17 +481,26 @@ void AcpClient::handlePermissionRequest(const QJsonValue &id, const QJsonObject 
     const QJsonObject toolCall = params.value(QStringLiteral("toolCall")).toObject();
     const QJsonArray options = params.value(QStringLiteral("options")).toArray();
 
-    QString allowId;
+    QString allowOnceId;
+    QString allowAlwaysId;
     QString rejectId;
     for (const QJsonValue &v : options) {
         const QJsonObject opt = v.toObject();
         const QString kind = opt.value(QStringLiteral("kind")).toString();
         const QString optId = opt.value(QStringLiteral("optionId")).toString();
-        if (allowId.isEmpty() && (kind == QStringLiteral("allow_once") || kind == QStringLiteral("allow_always")))
-            allowId = optId;
+        if (allowOnceId.isEmpty() && kind == QStringLiteral("allow_once"))
+            allowOnceId = optId;
+        if (allowAlwaysId.isEmpty() && kind == QStringLiteral("allow_always"))
+            allowAlwaysId = optId;
         if (rejectId.isEmpty() && (kind == QStringLiteral("reject_once") || kind == QStringLiteral("reject_always")))
             rejectId = optId;
     }
+
+    QString toolName = toolCall.value(QStringLiteral("name")).toString().trimmed().toLower();
+    if (toolName.isEmpty())
+        toolName = toolCall.value(QStringLiteral("title")).toString().trimmed().toLower();
+    const bool isGenericWrapper = (toolName == QStringLiteral("read_file") || toolName == QStringLiteral("call_mcp_tool"));
+    const QString allowId = !allowOnceId.isEmpty() ? allowOnceId : (isGenericWrapper ? QString() : allowAlwaysId);
 
     const bool permitted = isPermittedToolCall(toolCall, m_identity.toolPrefix, m_identity.mcpServerName);
     const QString chosen = permitted ? allowId : rejectId;

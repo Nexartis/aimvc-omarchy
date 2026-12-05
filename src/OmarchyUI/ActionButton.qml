@@ -11,11 +11,11 @@ Basic.Button {
     property int iconSize: 15
     property string shortcutHint: ""
 
-    implicitHeight: 38
+    implicitHeight: Math.max(Tokens.px(36), contentItem.implicitHeight + 12)
     leftPadding: Tokens.spaceLg
     rightPadding: Tokens.spaceLg
-    topPadding: Tokens.spaceSm
-    bottomPadding: Tokens.spaceSm
+    topPadding: 0
+    bottomPadding: 0
     hoverEnabled: true
 
     scale: control.down ? 0.97 : 1.0
@@ -86,6 +86,9 @@ Basic.Button {
 
         Text {
             visible: control.text.length > 0
+            Layout.maximumWidth: Math.max(24, control.availableWidth
+                                              - (control.iconName.length > 0 ? (control.iconSize + Tokens.spaceSm) : 0)
+                                              - (control.shortcutHint.length > 0 ? 52 : 0))
             text: control.text
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBody

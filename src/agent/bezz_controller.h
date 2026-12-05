@@ -151,6 +151,7 @@ private:
     SkinManager *m_skin = nullptr;
     QString m_dataDir;
     bool m_mockHost = false;
+    bool m_startServer = true;
     OmarchyHostInfo m_hostInfo;
     OmarchyAgentWatcher m_osAgentWatcher;
     ConsentStore m_consentStore;

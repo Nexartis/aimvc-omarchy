@@ -52,6 +52,7 @@ public:
     void shuffle();
     int deduplicate();
     void setHealthStatus(int row, const QString &status);
+    void setHealthStatusByKey(const QString &canonicalKey, const QString &status);
     void clearHealthStatuses();
 
 signals:

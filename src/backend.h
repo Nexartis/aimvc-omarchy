@@ -151,6 +151,7 @@ class Backend : public QObject {
 
 public:
     explicit Backend(const QString &configDir = QString(), QObject *parent = nullptr);
+    ~Backend() override;
 
     QString configDir() const { return m_configDir; }
     ConnectorManager *connectors() { return &m_connectors; }
@@ -316,6 +317,16 @@ public:
                                         const QString &genre = QString(), const QString &mood = QString(),
                                         const QString &tagsCsv = QString(), const QString &curatorNote = QString());
     Q_INVOKABLE bool reorderSmartChannels(const QString &sourceId, const QString &targetId);
+    Q_INVOKABLE bool reorderSmartChannelOrder(const QStringList &orderedIds);
+    Q_INVOKABLE bool moveSmartChannelTrack(const QString &channelId, int fromIndex, int toIndex);
+    Q_INVOKABLE bool reorderSmartChannelTracks(const QString &channelId, const QList<int> &newOrder);
+    Q_INVOKABLE bool sortSmartChannelTracks(const QString &channelId, const QString &sortBy);
+    Q_INVOKABLE bool shuffleSmartChannel(const QString &channelId, bool keepCurrentFirst = true,
+                                         bool setPlayModeShuffle = false);
+    Q_INVOKABLE int removeSmartChannelTracks(const QString &channelId, const QList<int> &indices,
+                                             const QStringList &sourceUris = {});
+    Q_INVOKABLE int deduplicateSmartChannel(const QString &channelId);
+    Q_INVOKABLE bool playSmartChannelTrack(const QString &channelId, int trackIndex, bool fromAgent = false);
     Q_INVOKABLE bool mergePlaylists(const QString &sourceId, const QString &targetId, bool removeSource = false);
     Q_INVOKABLE bool deleteSmartChannel(const QString &channelId);
     Q_INVOKABLE bool undoLastPlaylistChange();
@@ -358,6 +369,7 @@ public:
     Q_INVOKABLE void previousSmartTrack();
     Q_INVOKABLE void handleMediaEnded();
     Q_INVOKABLE void toggleFavorite(const QString &channelId);
+    Q_INVOKABLE bool setFavorite(const QString &channelId, bool favorite);
     Q_INVOKABLE bool isFavorite(const QString &channelId) const;
     Q_INVOKABLE void nextChannel();
     Q_INVOKABLE void previousChannel();
@@ -500,6 +512,8 @@ private:
     QVariantList m_communityComments;
     bool m_communityCommentsLoading = false;
     QString m_activeCommentsPlaylistId;
+    int m_communitySearchGen = 0;
+    int m_m3uGen = 0;
 
     int m_currentIndex = -1;
     QString m_adHocTitle;
@@ -568,9 +582,12 @@ private:
     QString m_enrollError;
     QTimer m_enrollPollTimer;
     QTimer m_sessionRefreshTimer;
+    QTimer m_volumeSaveTimer;
     QElapsedTimer m_lastBootstrapTimer;
     bool m_hasBootstrapped = false;
     int m_requestGen = 0;
+    int m_enrollGen = 0;
+    bool m_enrollPollInFlight = false;
     int m_smartRetryCount = 0;
     int m_smartConsecutiveSkips = 0;
     QString m_activeSmartSourceUri;

@@ -105,6 +105,8 @@ Item {
     readonly property bool showHomeScene: !root.compactShell && !root.fullscreenMode && backend.homeMode
                                           && !(root.tiledBottomOpen && backend.playbackRequested)
     readonly property bool videoInHome: showHomeScene && backend.playbackRequested
+    readonly property bool tiledBottomPlayer: root.tiledBottomOpen && backend.playbackRequested && !root.fullscreenMode && !root.compactShell
+    readonly property bool inlinePlayerControls: root.videoInHome || root.compactShell || root.tiledBottomPlayer
     readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode || !backend.homeMode
                                            || (root.tiledBottomOpen && backend.playbackRequested)
     readonly property bool portraitLike: height > width * 1.04 || width < 680
@@ -622,8 +624,14 @@ Item {
                     }
                     function onExternalPlayRequested() { mediaPlayer.play() }
                     function onExternalPauseRequested() { mediaPlayer.pause() }
-                    function onExternalSeekRequested(posMs) { mediaPlayer.performSeek(posMs) }
-                    function onExternalSeekDeltaRequested(deltaMs) { mediaPlayer.performSeek(mediaPlayer.position + deltaMs) }
+                    function onExternalSeekRequested(posMs) {
+                        if (!backend.currentLive)
+                            mediaPlayer.performSeek(posMs)
+                    }
+                    function onExternalSeekDeltaRequested(deltaMs) {
+                        if (!backend.currentLive)
+                            mediaPlayer.performSeek(mediaPlayer.position + deltaMs)
+                    }
                 }
 
                 ShaderEffectSource {
@@ -756,12 +764,20 @@ Item {
             enabled: backend.playbackRequested && backend.wheelVolumeEnabled
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             property real pixelAccum: 0
+            property double lastWheelMs: 0
             onWheel: function(event) {
+                const now = Date.now()
+                if (now - lastWheelMs > 250)
+                    pixelAccum = 0
+                lastWheelMs = now
                 if (event.pixelDelta && Math.abs(event.pixelDelta.y) > 0) {
+                    if ((pixelAccum > 0 && event.pixelDelta.y < 0) || (pixelAccum < 0 && event.pixelDelta.y > 0))
+                        pixelAccum = 0
                     pixelAccum += event.pixelDelta.y
                     if (Math.abs(pixelAccum) >= 36) {
-                        const steps = Math.trunc(pixelAccum / 36)
-                        pixelAccum -= steps * 36
+                        const rawSteps = Math.trunc(pixelAccum / 36)
+                        const steps = Math.max(-2, Math.min(2, rawSteps))
+                        pixelAccum -= rawSteps * 36
                         backend.adjustVolume(steps * 0.05)
                         root.volumeWheelAdjusted()
                     }
@@ -777,7 +793,8 @@ Item {
             }
         }
 
-        // Sleek floating player bezel & inline controls (Home Lunar TV + Compact Detached Player!).
+        // Sleek floating player bezel & inline controls (Home Lunar TV, Compact Detached Player,
+        // and Tiled-Bottom Bezz Split Player — consistent hover controls across every view!).
         Rectangle {
             id: playerBezel
             objectName: "playerBezel"
@@ -789,7 +806,15 @@ Item {
             border.color: (playerBezel.pointerInside || (root.compactShell && playerBezel.showPlayerControls))
                           ? theme.accent
                           : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
-            visible: root.videoInHome || root.compactShell
+            visible: root.inlinePlayerControls
+            onVisibleChanged: {
+                if (!visible) {
+                    pointerInside = false
+                    compactMotionActive = false
+                    playerIdleTimer.stop()
+                    playerHoverGrace.stop()
+                }
+            }
             Behavior on border.color { ColorAnimation { duration: Tokens.durationFast } }
 
             // Wayland-proof hover & reveal state: driven by a top-layer non-blocking HoverHandler
@@ -821,7 +846,7 @@ Item {
                 interval: 2600
                 repeat: false
                 onTriggered: {
-                    if (root.compactShell && !inlineScrubber.pressed)
+                    if (root.compactShell && !inlineScrubber.pressed && !inlineVolumeCtrl.dragging)
                         playerBezel.compactMotionActive = false
                 }
             }
@@ -829,7 +854,7 @@ Item {
             readonly property bool pausedVisible: !root.isPlaying && root.mainVideoReady
                                                   && !backend.loading && !root.isBuffering
             readonly property bool showPlayerControls: {
-                if (arrivalPulseTimer.running || inlineScrubber.pressed || pausedVisible)
+                if (arrivalPulseTimer.running || inlineScrubber.pressed || inlineVolumeCtrl.dragging || pausedVisible)
                     return true
                 if (root.compactShell)
                     return (tvHover.hovered || pointerInside || playerHoverGrace.running)
@@ -852,28 +877,46 @@ Item {
             }
 
             // Interactive surface:
-            // - In Compact Shell ("Minimize UI"): drag ANYWHERE on the video to move the floating
-            //   desktop player anywhere on screen! Right-click restores the full app shell;
-            //   double-click toggles fullscreen.
-            // - In Home Lunar TV: click toggles play/pause, double-click toggles fullscreen.
+            // - In Compact Shell ("Minimize UI"): drag ANYWHERE past 6px to move the floating
+            //   desktop player (preserving clean double-click-to-fullscreen on Wayland!);
+            //   right-click restores the full app shell; double-click toggles fullscreen.
+            // - In Home Lunar TV & Tiled-Bottom split: click toggles play/pause, double-click toggles fullscreen.
             MouseArea {
                 anchors.fill: parent
-                enabled: root.videoInHome || root.compactShell
+                enabled: root.inlinePlayerControls
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: root.compactShell ? Qt.OpenHandCursor : Qt.PointingHandCursor
+                property real pressX: 0
+                property real pressY: 0
+                property bool dragStarted: false
                 onPressed: function(mouse) {
+                    pressX = mouse.x
+                    pressY = mouse.y
+                    dragStarted = false
                     if (root.compactShell && mouse.button === Qt.LeftButton) {
+                        playerBezel.pointerInside = true
                         playerBezel.compactMotionActive = true
                         playerIdleTimer.restart()
-                        root.startDragWindowRequested()
+                    }
+                }
+                onPositionChanged: function(mouse) {
+                    if (root.compactShell && pressed && !dragStarted && (mouse.buttons & Qt.LeftButton)) {
+                        const dx = mouse.x - pressX
+                        const dy = mouse.y - pressY
+                        if (dx * dx + dy * dy >= 36) {
+                            dragStarted = true
+                            root.startDragWindowRequested()
+                        }
                     }
                 }
                 onClicked: function(mouse) {
+                    if (dragStarted)
+                        return
                     if (root.compactShell && mouse.button === Qt.RightButton) {
                         root.toggleCompactShellRequested()
                         return
                     }
-                    if (root.videoInHome && mouse.button === Qt.LeftButton)
+                    if (!root.compactShell && mouse.button === Qt.LeftButton)
                         root.togglePlayPauseSignal()
                 }
                 onDoubleClicked: function(mouse) {
@@ -944,7 +987,7 @@ Item {
                         color: backend.currentLive ? theme.liveColor : theme.accent
 
                         SequentialAnimation on opacity {
-                            running: (root.videoInHome || root.compactShell) && root.isPlaying
+                            running: root.inlinePlayerControls && root.isPlaying
                             loops: Animation.Infinite
                             NumberAnimation { from: 1.0; to: 0.35; duration: 900; easing.type: Easing.InOutSine }
                             NumberAnimation { from: 0.35; to: 1.0; duration: 900; easing.type: Easing.InOutSine }
@@ -953,6 +996,7 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
                               ? (backend.currentTitle + " · " + backend.currentSmartTrackTitle)
                               : (backend.currentTitle.length > 0 ? backend.currentTitle : qsTr("Now Playing"))
@@ -976,7 +1020,7 @@ Item {
                 }
             }
 
-            // Top-right quick actions pill (Compact Shell: prominent Restore button! Home: Edit + Cast)
+            // Top-right contextual action pill (Compact Shell: Restore; Smart Playlist: Edit)
             Rectangle {
                 anchors.top: parent.top
                 anchors.right: parent.right
@@ -987,7 +1031,7 @@ Item {
                 color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.84)
                 border.width: 1
                 border.color: root.compactShell ? theme.accent : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
-                opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
+                opacity: (playerBezel.showPlayerControls && (root.compactShell || backend.currentIsSmart)) ? 1.0 : 0.0
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
 
@@ -1051,17 +1095,6 @@ Item {
                         tooltip: qsTr("Edit smart playlist (E)")
                         onClicked: root.editPlaylistRequested(backend.currentChannelId)
                     }
-
-                    IconButton {
-                        visible: !root.compactShell
-                        iconName: "cast"
-                        iconSize: 12
-                        buttonSize: 24
-                        circular: true
-                        active: castManager.casting
-                        tooltip: qsTr("Cast to TV or screen (C)")
-                        onClicked: root.openCastRequested()
-                    }
                 }
             }
 
@@ -1078,7 +1111,7 @@ Item {
 
                 // Smooth draggable VoD timeline scrubber right inside the floating player!
                 RowLayout {
-                    visible: playerBezel.showPlayerControls && backend.mediaSeekable && backend.mediaDurationMs > 0 && !backend.currentLive
+                    visible: backend.mediaSeekable && backend.mediaDurationMs > 0 && !backend.currentLive
                     Layout.fillWidth: true
                     spacing: 6
 
@@ -1097,7 +1130,12 @@ Item {
                         implicitHeight: 18
                         from: 0
                         to: Math.max(1, backend.mediaDurationMs)
-                        value: pressed ? value : backend.mediaPositionMs
+                        Binding {
+                            target: inlineScrubber
+                            property: "value"
+                            value: backend.mediaPositionMs
+                            when: !inlineScrubber.pressed
+                        }
                         onMoved: inlineSeekDebounce.restart()
                         onPressedChanged: {
                             if (!pressed) {
@@ -1178,7 +1216,7 @@ Item {
                             spacing: 2
 
                             IconButton {
-                                visible: backend.currentIsSmart
+                                visible: backend.currentIsSmart && videoFrame.width >= 310
                                 iconName: "skip-back"
                                 iconSize: 13
                                 buttonSize: 28
@@ -1197,7 +1235,7 @@ Item {
                             }
 
                             IconButton {
-                                visible: backend.currentIsSmart
+                                visible: backend.currentIsSmart && videoFrame.width >= 310
                                 iconName: "skip-forward"
                                 iconSize: 13
                                 buttonSize: 28
@@ -1207,6 +1245,7 @@ Item {
                             }
 
                             VolumeControl {
+                                id: inlineVolumeCtrl
                                 compact: true
                                 showSlider: videoFrame.width >= 380
                                 sliderWidth: videoFrame.width >= 500 ? 68 : 52
@@ -1250,7 +1289,6 @@ Item {
                             spacing: 2
 
                             IconButton {
-                                visible: root.compactShell
                                 iconName: "cast"
                                 iconSize: 13
                                 buttonSize: 28
@@ -1313,7 +1351,10 @@ Item {
                     }
                     onPointChanged: {
                         // Wayland/Hyprland safeguard: wake immediately on first pixel of motion
-                        // even if HoverEnter was dropped across a window resize/collapse transition!
+                        // inside bounds even if HoverEnter was dropped across a resize/collapse transition!
+                        const p = point.position
+                        if (!hovered && (p.x <= 0 || p.y <= 0 || p.x >= playerHoverOverlay.width || p.y >= playerHoverOverlay.height))
+                            return
                         playerBezel.pointerInside = true
                         playerBezel.compactMotionActive = true
                         playerHoverGrace.stop()
@@ -1329,7 +1370,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         z: 3
-        enabled: backend.playbackRequested && !root.showHomeScene && !root.compactShell
+        enabled: backend.playbackRequested && !root.showHomeScene && !root.inlinePlayerControls
         acceptedButtons: Qt.LeftButton
         onClicked: root.stageClicked()
         onDoubleClicked: root.stageDoubleClicked()
@@ -1400,18 +1441,10 @@ Item {
                 }
 
                 PillBadge {
-                    text: root.videoInHome
-                          ? (backend.currentLive ? qsTr("NOW PLAYING · LIVE") : qsTr("NOW PLAYING"))
-                          : (backend.liveOnAir ? qsTr("NOW STREAMING") : qsTr("READY"))
-                    variant: (root.videoInHome ? backend.currentLive : backend.liveOnAir) ? "live" : "accent"
+                    visible: (!root.videoInHome && backend.liveOnAir) || (root.videoInHome && backend.currentLive)
+                    text: root.videoInHome ? qsTr("NOW PLAYING · LIVE") : qsTr("NOW STREAMING")
+                    variant: "live"
                     pulsing: root.videoInHome ? root.isPlaying : backend.liveOnAir
-                }
-
-                PillBadge {
-                    visible: root.videoInHome && backend.currentTitle.length > 0 && heroCol.width >= 420
-                    maxWidth: 280
-                    text: backend.currentTitle
-                    variant: "mono"
                 }
             }
 
@@ -1483,7 +1516,7 @@ Item {
                 }
             }
 
-            // Touch & mouse friendly floating Liquid Glass action pills
+            // Touch & mouse friendly floating Liquid Glass action pills (clean, zero keycap clutter)
             Flow {
                 Layout.fillWidth: true
                 spacing: Tokens.spaceSm
@@ -1494,7 +1527,6 @@ Item {
                     variant: "primary"
                     iconName: "play"
                     text: skin.defaultChannelId === "mvc-live" ? qsTr("Watch Live") : qsTr("Play Featured")
-                    shortcutHint: root.portraitLike ? "" : "Enter"
                     enabled: backend.totalChannelCount > 0
                     onClicked: root.watchFirstRequested()
                 }
@@ -1505,7 +1537,6 @@ Item {
                     variant: "primary"
                     iconName: "minimize"
                     text: qsTr("Minimize UI")
-                    shortcutHint: root.portraitLike ? "" : "X"
                     onClicked: root.toggleCompactShellRequested()
                 }
 
@@ -1513,7 +1544,6 @@ Item {
                     variant: "subtle"
                     iconName: "guide"
                     text: qsTr("Channels")
-                    shortcutHint: root.portraitLike ? "" : "G"
                     onClicked: root.openGuideRequested()
                 }
 
@@ -1521,7 +1551,6 @@ Item {
                     variant: "subtle"
                     iconName: "bot"
                     text: qsTr("Ask Bezz")
-                    shortcutHint: root.portraitLike ? "" : "J"
                     onClicked: root.openBezzRequested()
                 }
 
@@ -1529,7 +1558,6 @@ Item {
                     variant: "subtle"
                     iconName: "cast"
                     text: qsTr("Cast")
-                    shortcutHint: root.portraitLike ? "" : "C"
                     onClicked: root.openCastRequested()
                 }
 
@@ -1538,7 +1566,6 @@ Item {
                     variant: "subtle"
                     iconName: "upload"
                     text: qsTr("Share Video")
-                    shortcutHint: root.portraitLike ? "" : "U"
                     onClicked: root.openShareVideoRequested()
                 }
 
@@ -1561,15 +1588,6 @@ Item {
                 spacing: Tokens.spaceSm
                 visible: backend.totalChannelCount > 1 && !(root.videoInHome && root.tightTile)
 
-                Text {
-                    text: qsTr("PERSONAL ARCHIVE & CHANNELS")
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.px(10)
-                    font.weight: Font.Medium
-                    font.letterSpacing: 2.2
-                    color: theme.mutedText
-                }
-
                 GridLayout {
                     Layout.fillWidth: true
                     columns: heroCol.width < 520 ? 1 : (heroCol.width < 760 ? 2 : 3)
@@ -1585,7 +1603,7 @@ Item {
                             readonly property bool isActiveCh: root.videoInHome && ch.id === backend.currentChannelId
 
                             Layout.fillWidth: true
-                            implicitHeight: Tokens.px(root.videoInHome ? 64 : 74)
+                            implicitHeight: Tokens.px(root.videoInHome ? 58 : 68)
                             radius: theme.controlRadius > 0 ? theme.controlRadius : 10
                             color: cardMouse.containsMouse ? theme.surfaceRaised : theme.glassFill
                             border.width: isActiveCh ? 1.5 : 1

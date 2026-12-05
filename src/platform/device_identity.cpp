@@ -1,6 +1,9 @@
 #include "platform/device_identity.h"
 
+#include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 
 #include "platform/app_identity.h"
@@ -9,8 +12,18 @@
 DeviceIdentity::DeviceIdentity(const QString &storageDir) {
     const QString baseDir = storageDir.isEmpty() ? omarchy::fs::xdgDataDir(AppIdentity{}.appId) : storageDir;
     m_keyPath = baseDir + QStringLiteral("/device.key");
-    if (!loadFromDisk())
+    if (!loadFromDisk()) {
+        if (QFileInfo::exists(m_keyPath)) {
+            QFile::rename(m_keyPath, m_keyPath + QStringLiteral(".corrupt-")
+                                         + QString::number(QDateTime::currentSecsSinceEpoch()));
+        }
         generateAndSave();
+    }
+}
+
+DeviceIdentity::~DeviceIdentity() {
+    if (!m_seed.isEmpty())
+        OPENSSL_cleanse(m_seed.data(), static_cast<size_t>(m_seed.size()));
 }
 
 QString DeviceIdentity::toBase64Url(const QByteArray &bytes) {
@@ -27,6 +40,8 @@ bool DeviceIdentity::loadFromDisk() {
     QFile f(m_keyPath);
     if (!f.open(QIODevice::ReadOnly))
         return false;
+    // Tighten pre-existing key permissions to owner-only (0600).
+    QFile::setPermissions(m_keyPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     const QByteArray seed = fromBase64Url(QString::fromUtf8(f.readAll()).trimmed());
     if (seed.size() != 32)
         return false;
@@ -59,8 +74,8 @@ bool DeviceIdentity::generateAndSave() {
 
     m_seed = priv;
     m_pubKey = pub;
-    omarchy::fs::writeAtomicFile(m_keyPath, toBase64Url(m_seed).toUtf8() + '\n', /*ownerOnly=*/true);
-    return true;
+    OPENSSL_cleanse(priv.data(), static_cast<size_t>(priv.size()));
+    return omarchy::fs::writeAtomicFile(m_keyPath, toBase64Url(m_seed).toUtf8() + '\n', /*ownerOnly=*/true);
 }
 
 bool DeviceIdentity::derivePublicKey() {

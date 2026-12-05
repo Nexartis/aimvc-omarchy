@@ -2,6 +2,7 @@
 
 #include <QRandomGenerator>
 #include <QSet>
+#include <limits>
 
 #include "playlist_codec.h"
 
@@ -80,12 +81,12 @@ QHash<int, QByteArray> PlaylistItemsModel::roleNames() const {
 }
 
 int PlaylistItemsModel::totalDurationSec() const {
-    int total = 0;
+    qint64 total = 0;
     for (const MediaItem &item : m_items) {
         if (item.durationSec > 0)
             total += item.durationSec;
     }
-    return total;
+    return static_cast<int>(qMin<qint64>(total, std::numeric_limits<int>::max()));
 }
 
 QString PlaylistItemsModel::totalDurationLabel() const {
@@ -129,9 +130,21 @@ bool PlaylistItemsModel::moveItem(int from, int to) {
 bool PlaylistItemsModel::removeItem(int row) {
     if (row < 0 || row >= m_items.size())
         return false;
+    const QString removedKey = m_items.at(row).canonicalKey();
     beginRemoveRows(QModelIndex(), row, row);
     m_items.removeAt(row);
     endRemoveRows();
+    if (!removedKey.isEmpty()) {
+        bool stillPresent = false;
+        for (const MediaItem &item : m_items) {
+            if (item.canonicalKey() == removedKey) {
+                stillPresent = true;
+                break;
+            }
+        }
+        if (!stillPresent)
+            m_healthByKey.remove(removedKey);
+    }
     if (row < m_items.size())
         emit dataChanged(index(row), index(static_cast<int>(m_items.size()) - 1), {RowIndexRole});
     emit summaryChanged();
@@ -204,6 +217,16 @@ void PlaylistItemsModel::setHealthStatus(int row, const QString &status) {
         return;
     m_healthByKey.insert(m_items.at(row).canonicalKey(), status);
     emit dataChanged(index(row), index(row), {HealthStatusRole});
+}
+
+void PlaylistItemsModel::setHealthStatusByKey(const QString &canonicalKey, const QString &status) {
+    if (canonicalKey.isEmpty())
+        return;
+    m_healthByKey.insert(canonicalKey, status);
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (m_items.at(i).canonicalKey() == canonicalKey)
+            emit dataChanged(index(i), index(i), {HealthStatusRole});
+    }
 }
 
 void PlaylistItemsModel::clearHealthStatuses() {

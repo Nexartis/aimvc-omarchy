@@ -49,16 +49,22 @@ Basic.ApplicationWindow {
     // - Wide screens (>= 760px): horizontal split (Video Stage left | Bezz right, draggable divider)
     // - Narrow / portrait tiles (< 760px): vertical split (Video Stage top | Bezz bottom)
     // Zero overlay collision with the floating video player at every aspect ratio!
-    readonly property bool bezzActive: win.bezzOpen && !win.compactShell && !win.miniMode
+    readonly property bool bezzActive: win.bezzOpen && !win.compactShell
     readonly property bool bezzTiledRight: bezzActive && !win.isFullscreen && win.width >= 760
     readonly property bool bezzTiledBottom: bezzActive && !win.isFullscreen && win.width < 760
     readonly property real bezzReserveW: bezzTiledRight
                                          ? Math.round(Math.max(300, Math.min(Tokens.px(win.bezzPreferredWidth), win.width * 0.44)))
                                          : 0
     readonly property real bezzReserveH: bezzTiledBottom
-                                         ? Math.round(Math.max(210, Math.min(win.height * 0.50,
-                                                                              win.height - Math.max(180, Math.round(win.width * 9.0 / 16.0)))))
+                                         ? Math.round(Math.max(0, Math.min(win.height - 160,
+                                                                           Math.max(180, Math.min(win.height * 0.50,
+                                                                                                  win.height - Math.max(180, Math.round(win.width * 9.0 / 16.0)))))))
                                          : 0
+
+    onIsFullscreenChanged: {
+        if (!isFullscreen)
+            zenMode = false
+    }
 
     onDrawerOpenChanged: {
         if (drawerOpen && singleDrawerMode)
@@ -92,8 +98,9 @@ Basic.ApplicationWindow {
             return true
         if (!stage.isPlaying && stage.mainVideoReady && !backend.loading)
             return true
-        return (stageHover.hovered || stagePointerSeen || hud.controlsHovered)
-               && (hudActive || hud.controlsHovered || !backend.autoHideHud)
+        return !backend.autoHideHud
+               || ((stageHover.hovered || stagePointerSeen || hud.controlsHovered)
+                   && (hudActive || hud.controlsHovered))
     }
 
     function ensureExpandedShell() {
@@ -114,18 +121,26 @@ Basic.ApplicationWindow {
     }
 
     function toggleCompactShell() {
-        if (!backend.playbackRequested)
-            return
-        if (win.visibility === Window.FullScreen)
-            win.showNormal()
         if (!desktopWin.compactShell) {
+            if (!backend.playbackRequested)
+                return
+            const wasFullscreen = (win.visibility === Window.FullScreen)
+            // Capture the active video rect BEFORE closing Bezz (which triggers a 250ms animation).
+            const collapseX = wasFullscreen ? Math.round(win.width * 0.25) : (stage.x + (stage.videoInHome ? stage.tvX : 0))
+            const collapseY = wasFullscreen ? Math.round(win.height * 0.25) : (stage.y + (stage.videoInHome ? stage.tvY : 0))
+            const collapseW = wasFullscreen ? Math.min(640, Math.max(360, Math.round(win.width * 0.45))) : (stage.videoInHome ? stage.tvW : stage.width)
+            const collapseH = wasFullscreen ? Math.round(collapseW * 9.0 / 16.0) : (stage.videoInHome ? stage.tvH : stage.height)
+            if (wasFullscreen)
+                win.showNormal()
             zenMode = false
             drawerOpen = false
             bezzOpen = false
             statsOpen = false
             backend.returnHome()
-            desktopWin.collapseToPlayer(win, stage.tvX, stage.tvY, stage.tvW, stage.tvH)
+            desktopWin.collapseToPlayer(win, collapseX, collapseY, collapseW, collapseH)
         } else {
+            if (win.visibility === Window.FullScreen)
+                win.showNormal()
             const expSz = desktopWin.contextualExpandedSize(win.width, win.height)
             const tv = stage.computeTvRect(expSz.width, expSz.height)
             backend.returnHome()
@@ -135,6 +150,10 @@ Basic.ApplicationWindow {
     }
 
     function toggleZenMode() {
+        if (desktopWin.compactShell) {
+            toggleCompactShell()
+            return
+        }
         if (!backend.playbackRequested)
             return
         if (!isFullscreen && backend.homeMode) {
@@ -164,7 +183,10 @@ Basic.ApplicationWindow {
             win.showNormal()
             zenMode = false
         } else {
-            ensureExpandedShell()
+            if (desktopWin.compactShell)
+                desktopWin.exitCompactForFullscreen(win)
+            else
+                desktopWin.cancelPendingDispatch()
             drawerOpen = false
             bezzOpen = false
             win.showFullScreen()
@@ -282,19 +304,20 @@ Basic.ApplicationWindow {
         interval: 2800
         onTriggered: {
             if (backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && backend.autoHideHud
-                    && !win.drawerOpen && !win.modalOpen && !hud.controlsHovered)
+                    && !win.drawerOpen && !win.modalOpen && !hud.controlsHovered && !zenPillHover.hovered)
                 win.hudActive = false
         }
     }
 
-    // Stage-bounded pointer tracking for Fullscreen / Cinema HUD (disabled in Home & Compact Shell
-    // where CinemaStage's own top-layer playerHoverOverlay owns floating player controls cleanly).
+    // Stage-bounded pointer tracking for Fullscreen / Cinema HUD (sits below HUD at z: 5 so it
+    // never overrides interactive button/input cursors, and keeps cursor visible in Zen mode).
     Item {
+        id: stageHoverOverlay
         x: stage.x
         y: stage.y
         width: stage.width
         height: stage.height
-        z: 12
+        z: 5
         visible: backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.modalOpen
 
         HoverHandler {
@@ -305,26 +328,44 @@ Basic.ApplicationWindow {
                 win.stagePointerSeen = hovered
                 if (hovered) {
                     win.pokeHud()
-                } else if (!hud.controlsHovered) {
+                } else if (!hud.controlsHovered && !zenPillHover.hovered) {
                     hudHideTimer.stop()
                     win.hudActive = false
                 }
             }
             onPointChanged: {
+                const p = point.position
+                if (!hovered && (p.x <= 0 || p.y <= 0 || p.x >= stageHoverOverlay.width || p.y >= stageHoverOverlay.height))
+                    return
                 // Wayland/Hyprland safeguard: wake HUD on first pixel of mouse movement even
                 // if HoverEnter was not delivered after entering Fullscreen.
                 win.stagePointerSeen = true
                 win.pokeHud()
             }
-            cursorShape: (!win.shouldShowHud && !win.modalOpen) ? Qt.BlankCursor : Qt.ArrowCursor
+            cursorShape: (!win.shouldShowHud && !win.zenMode && !win.hudActive && !win.modalOpen && !hud.controlsHovered)
+                         ? Qt.BlankCursor : Qt.ArrowCursor
         }
     }
 
-    // Open Safe Import Preview & flash retro-modern Channel Zap OSD on channel switch.
+    // Open Safe Import Preview, auto-expand if playback stops while minimized, handle MPRIS/MCP
+    // Play when stopped, and flash retro-modern Channel Zap OSD on channel switch.
     Connections {
         target: backend
         function onImportPreviewReady() {
+            win.ensureExpandedShell()
             importPlaylistSheet.open()
+        }
+        function onStreamChanged() {
+            if (!backend.playbackRequested && desktopWin.compactShell)
+                win.ensureExpandedShell()
+        }
+        function onExternalPlayRequested() {
+            if (!backend.playbackRequested)
+                win.watchFirst()
+        }
+        function onExternalPlayPauseRequested() {
+            if (!backend.playbackRequested)
+                win.watchFirst()
         }
         function onCurrentChannelChanged() {
             if (backend.playbackRequested && win.isFullscreen && backend.currentTitle.length > 0 && !win.compactShell) {
@@ -353,9 +394,9 @@ Basic.ApplicationWindow {
     }
 
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
-    Shortcut { sequence: "Ctrl+K"; onActivated: { if (!commandPalette.opened) win.ensureExpandedShell(); commandPalette.opened ? commandPalette.close() : commandPalette.open() } }
-    Shortcut { sequence: "Ctrl+J"; onActivated: { win.ensureExpandedShell(); win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
-    Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
+    Shortcut { sequence: "Ctrl+K"; enabled: !win.modalOpen || commandPalette.opened; onActivated: { if (!commandPalette.opened) win.ensureExpandedShell(); commandPalette.opened ? commandPalette.close() : commandPalette.open() } }
+    Shortcut { sequence: "Ctrl+J"; enabled: !win.modalOpen; onActivated: { win.ensureExpandedShell(); win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing && backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
     Shortcut { sequence: "Ctrl++"; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+="; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+-"; onActivated: backend.zoomOut() }
@@ -372,14 +413,15 @@ Basic.ApplicationWindow {
         }
     }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
+    Shortcut { sequence: "Shift+P"; enabled: !win.typing; onActivated: backend.previousSmartTrack() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.drawerOpen = true; drawer.focusSearch() } }
     Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
-    Shortcut { sequence: "I"; enabled: !win.typing; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
+    Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
     Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
     Shortcut { sequence: "H"; enabled: !win.typing && backend.playbackRequested; onActivated: win.returnHome() }
-    Shortcut { sequence: "X"; enabled: !win.typing && backend.playbackRequested; onActivated: win.toggleCompactShell() }
+    Shortcut { sequence: "X"; enabled: !win.typing && (backend.playbackRequested || win.compactShell); onActivated: win.toggleZenMode() }
     Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
     Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.volOsdVisible = true; volOsdTimer.restart(); win.pokeHud() } }
     Shortcut { sequence: "="; enabled: !win.typing; onActivated: win.nudgePlayerVolume(0.05) }
@@ -395,7 +437,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: win.togglePlayPause() }
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && backend.totalChannelCount > 0
+        enabled: !win.typing && backend.totalChannelCount > 0 && (!backend.playbackRequested || win.drawerOpen)
         onActivated: {
             if (backend.currentIndex < 0)
                 backend.tuneChannel(0)
@@ -416,36 +458,19 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "["; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { backend.stepPlaybackRate(-1); win.pokeHud() } }
     Shortcut { sequence: "]"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { backend.stepPlaybackRate(1); win.pokeHud() } }
     Shortcut { sequence: "V"; enabled: !win.typing && stage.subtitleCount > 0; onActivated: { stage.toggleSubtitlesSignal(); win.pokeHud() } }
+    // Modals close themselves in true stacking order via Popup.CloseOnEscape when modalOpen is true.
     Shortcut {
         sequence: "Escape"
-        enabled: true
+        enabled: !win.modalOpen
         onActivated: {
-            if (importPlaylistSheet.opened)
-                importPlaylistSheet.close()
-            else if (shareVideoSheet.opened)
-                shareVideoSheet.close()
-            else if (castSheet.opened)
-                castSheet.close()
-            else if (enrollSheet.opened)
-                enrollSheet.close()
-            else if (sharePlaylistSheet.opened)
-                sharePlaylistSheet.close()
-            else if (playlistEditorSheet.opened)
-                playlistEditorSheet.close()
-            else if (commandPalette.opened)
-                commandPalette.close()
-            else if (bezzConsentSheet.opened)
-                bezzConsentSheet.close()
-            else if (helpSheet.opened)
-                helpSheet.close()
-            else if (settingsSheet.opened)
-                settingsSheet.close()
-            else if (addSheet.opened)
-                addSheet.close()
-            else if (win.bezzOpen)
+            if (win.drawerOpen && drawer.searchFocused)
+                win.drawerOpen = false
+            else if (win.bezzOpen && bezzRail.inputFocused)
                 win.bezzOpen = false
             else if (win.drawerOpen)
                 win.drawerOpen = false
+            else if (win.bezzOpen)
+                win.bezzOpen = false
             else if (win.zenMode)
                 win.toggleZenMode()
             else if (win.visibility === Window.FullScreen)
@@ -501,6 +526,7 @@ Basic.ApplicationWindow {
             seekOsdTimer.restart()
         }
         onStageClicked: {
+            win.stagePointerSeen = true
             if (win.zenMode)
                 win.pokeHud()
             else if (win.drawerOpen)
@@ -516,6 +542,7 @@ Basic.ApplicationWindow {
     // 2. Auto-hiding floating glass HUD (bounded strictly to the tiled stage pane).
     FloatingHud {
         id: hud
+        z: 10
         x: stage.x
         y: stage.y
         width: stage.width
@@ -767,15 +794,11 @@ Basic.ApplicationWindow {
         implicitWidth: zenRow.implicitWidth + 14
         implicitHeight: 38
         cornerRadius: 19
-        opacity: (win.zenMode && backend.playbackRequested && !backend.homeMode && !win.modalOpen && (win.hudActive || zenPillHover.hovered))
+        opacity: (win.zenMode && backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && !win.modalOpen && (win.hudActive || zenPillHover.hovered))
                  ? (zenPillHover.hovered ? 1.0 : 0.62) : 0.0
         visible: opacity > 0.01
         z: 22
         Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
-
-        HoverHandler {
-            id: zenPillHover
-        }
 
         RowLayout {
             id: zenRow
@@ -817,6 +840,18 @@ Basic.ApplicationWindow {
                 circular: true
                 tooltip: qsTr("Toggle fullscreen (F)")
                 onClicked: win.toggleFullscreen()
+            }
+        }
+
+        // Top-layer non-blocking hover tracker (placed AFTER child IconButtons so Qt 6
+        // QQuickDeliveryAgent delivers hover here before child MouseAreas).
+        Item {
+            anchors.fill: parent
+            z: 50
+
+            HoverHandler {
+                id: zenPillHover
+                blocking: false
             }
         }
     }
@@ -873,8 +908,9 @@ Basic.ApplicationWindow {
     // 4. Slide-over frosted glass channel guide.
     ChannelDrawer {
         id: drawer
+        z: 15
         backdropSource: stage
-        open: win.drawerOpen && !win.miniMode
+        open: win.drawerOpen && !win.compactShell
         rightToLeft: win.rightToLeft
         onCloseRequested: win.drawerOpen = false
         onOpenAddPlaylistRequested: addSheet.open()
@@ -898,6 +934,7 @@ Basic.ApplicationWindow {
     BezzRail {
         id: bezzRail
         objectName: "bezzRail"
+        z: 15
         backdropSource: stage
         open: win.bezzActive
         rightToLeft: win.rightToLeft
@@ -972,8 +1009,9 @@ Basic.ApplicationWindow {
     StatsOverlay {
         id: statsOverlay
         objectName: "statsOverlay"
+        z: 17
         backdropSource: stage
-        shown: win.statsOpen && !win.miniMode && !win.bezzOpen
+        shown: win.statsOpen && !win.compactShell && !win.bezzOpen
         anchors.top: parent.top
         anchors.right: win.rightToLeft ? undefined : parent.right
         anchors.left: win.rightToLeft ? parent.left : undefined
@@ -982,10 +1020,12 @@ Basic.ApplicationWindow {
         anchors.leftMargin: 18
     }
 
-    // 6. Floating non-blocking status toasts.
+    // 6b. Floating non-blocking status toasts (parented to Overlay.overlay so toasts appear above open sheets!).
     ToastOverlay {
-        anchors.top: parent.top
-        anchors.horizontalCenter: parent.horizontalCenter
+        parent: Basic.Overlay.overlay
+        z: 1000
+        anchors.top: parent ? parent.top : undefined
+        anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
         anchors.topMargin: 18
         message: backend.toastText
         kind: backend.toastKind
@@ -1054,9 +1094,11 @@ Basic.ApplicationWindow {
     Connections {
         target: backend
         function onEnrollmentRequired() {
+            win.ensureExpandedShell()
             enrollSheet.open()
         }
         function onEnrollmentRequiredForSharing() {
+            win.ensureExpandedShell()
             enrollSheet.open()
         }
     }
@@ -1587,6 +1629,58 @@ Basic.ApplicationWindow {
             Layout.fillWidth: true
             implicitHeight: 1
             color: theme.hairline
+        }
+
+        // Bezz OS Agent configuration card (harness, model, driving mode, permissions)
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: bezzCfgRow.implicitHeight + 18
+            radius: theme.controlRadius > 0 ? theme.controlRadius : 8
+            color: theme.surface1
+            border.width: 1
+            border.color: bezz.consentGranted ? theme.accentGlow : theme.hairline
+
+            RowLayout {
+                id: bezzCfgRow
+                anchors.fill: parent
+                anchors.margins: 9
+                spacing: Tokens.spaceSm
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        text: qsTr("Bezz OS Agent permissions")
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: Tokens.fontBody
+                        font.weight: Font.Medium
+                        color: theme.foreground
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: bezz.effectiveHarnessBadge + " · " + bezz.drivingMode
+                        font.family: Tokens.monoFamily
+                        font.pixelSize: Tokens.fontCaption
+                        color: theme.mutedText
+                        elide: Text.ElideRight
+                    }
+                }
+
+                ActionButton {
+                    variant: bezz.consentGranted ? "subtle" : "primary"
+                    iconName: "shield"
+                    text: bezz.consentGranted ? qsTr("Update Grant") : qsTr("Connect Agent")
+                    implicitHeight: 30
+                    leftPadding: 10
+                    rightPadding: 10
+                    onClicked: {
+                        settingsSheet.close()
+                        bezzConsentSheet.open()
+                    }
+                }
+            }
         }
 
         Text {

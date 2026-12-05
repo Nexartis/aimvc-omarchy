@@ -15,13 +15,15 @@ Item {
 
     default property alias content: innerContainer.data
 
-    // Soft ambient shadow behind elevated glass surfaces.
+    // Soft ambient shadow & rounded mask behind elevated glass surfaces.
     Rectangle {
         id: shadowSource
         anchors.fill: parent
         radius: root.cornerRadius
         color: "#000000"
         visible: false
+        layer.enabled: root.backdropSource !== null && root.cornerRadius > 0
+        layer.smooth: true
     }
 
     MultiEffect {
@@ -55,6 +57,10 @@ Item {
             sourceRect: {
                 if (!root.backdropSource)
                     return Qt.rect(0, 0, 1, 1)
+                // Reference reactive coordinates so sourceRect re-evaluates when drawers/rails slide in.
+                const _rx = root.x + root.y + root.backdropSource.x + root.backdropSource.y
+                            + (root.parent ? (root.parent.x + root.parent.y) : 0)
+                void _rx
                 const pt = root.mapToItem(root.backdropSource, 0, 0)
                 return Qt.rect(pt.x, pt.y, Math.max(1, root.width), Math.max(1, root.height))
             }
@@ -68,6 +74,8 @@ Item {
             blur: root.blurAmount
             blurMax: 32
             saturation: 0.15
+            maskEnabled: root.cornerRadius > 0
+            maskSource: shadowSource
         }
 
         // Tinted frost wash on top of blurred backdrop for guaranteed legibility.
@@ -75,6 +83,8 @@ Item {
             anchors.fill: parent
             radius: root.cornerRadius
             color: root.fillColor
+            border.width: 1
+            border.color: root.borderColor
             visible: root.backdropSource !== null
         }
 

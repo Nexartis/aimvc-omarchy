@@ -233,7 +233,10 @@ Basic.Popup {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onEntered: resultList.currentIndex = index
-                    onClicked: root.runCurrent()
+                    onClicked: {
+                        resultList.currentIndex = index
+                        root.runCurrent()
+                    }
                 }
 
                 RowLayout {

@@ -26,10 +26,18 @@ QUrl resolveSafeAssetUrl(const QDir &skinDir, const QString &relPath, const QUrl
         return fallback;
     if (trimmed.startsWith(QStringLiteral("qrc:/")))
         return QUrl(trimmed);
+    if (QDir::isAbsolutePath(trimmed))
+        return fallback;
+    const QString rootCanon = QFileInfo(skinDir.absolutePath()).canonicalFilePath();
+    if (rootCanon.isEmpty())
+        return fallback;
     const QFileInfo fi(skinDir.filePath(trimmed));
-    if (fi.exists() && fi.isFile())
-        return QUrl::fromLocalFile(fi.absoluteFilePath());
-    return fallback;
+    if (!fi.exists() || !fi.isFile())
+        return fallback;
+    const QString fileCanon = fi.canonicalFilePath();
+    if (fileCanon.isEmpty() || !fileCanon.startsWith(rootCanon + QLatin1Char('/')))
+        return fallback;
+    return QUrl::fromLocalFile(fileCanon);
 }
 
 } // namespace

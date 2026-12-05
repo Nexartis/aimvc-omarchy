@@ -82,8 +82,19 @@ public slots:
     void PlayPause() { emit m_service->playPauseRequested(); }
     void Stop() { emit m_service->stopRequested(); }
     void Play() { emit m_service->playRequested(); }
-    void Seek(qlonglong offsetUs) { emit m_service->seekRequested(offsetUs); }
-    void SetPosition(const QDBusObjectPath &, qlonglong positionUs) { emit m_service->setPositionRequested(qMax<qint64>(0, positionUs)); }
+    void Seek(qlonglong offsetUs) {
+        if (m_service->canSeek())
+            emit m_service->seekRequested(offsetUs);
+    }
+    void SetPosition(const QDBusObjectPath &trackId, qlonglong positionUs) {
+        if (!m_service->canSeek())
+            return;
+        const QVariant currentTrack = m_service->metadata().value(QStringLiteral("mpris:trackid"));
+        if (currentTrack.canConvert<QDBusObjectPath>()
+            && currentTrack.value<QDBusObjectPath>().path() != trackId.path())
+            return;
+        emit m_service->setPositionRequested(qMax<qint64>(0, positionUs));
+    }
     void OpenUri(const QString &) {}
 
 signals:
