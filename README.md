@@ -13,7 +13,7 @@ An open-source native **C++17 / Qt 6 Quick** Wayland broadcast & personal VoD ar
   - Switch live via the top-right **Skin** button, **Settings (`S`)**, **Command Palette (`Ctrl+K`)**, or **Bezz MCP** (`bezz_set_skin`). Drop custom skin folders into `~/.local/share/aimvc/skins/<id>/skin.json` and hit **Reload skins**.
 - **Desktop-Anchored Minimize UI (`X`):** Collapses the outer desktop shell down to just the floating video player at its exact desktop coordinates on Hyprland — drag it anywhere on screen, then expand the shell contextually around wherever you placed it.
 - **Instant Local Bezz Pre-Roll Bumpers:** Seamless 30fps H.264 looping Bezz broadcast bumpers play instantly while tuning or buffering (zero generic spinning loaders). Drop extra `.mp4`/`.webm` clips into `~/.local/share/aimvc/preroll/` to expand the rotation automatically.
-- **Bezz — Native Omarchy Agent OS Curator (`J`):** Connects to your configured Omarchy OS agent (`agy`, `opencode`, `claude`, `codex`, `pi`, or deterministic Local Curator) with zero API keys, live `0600` loopback MCP (`aimvc --mcp-bridge`, **19 strict Gemini/OpenAI JSON Schema tools**), `Observe` / `Co-Drive` / `Autopilot` authority modes, instant **Take the Wheel**, **Surprise Me** crate-digging, and interactive playlist cards.
+- **Bezz — Native Omarchy Agent OS Curator (`J`):** Clean, distraction-free conversation & interactive crate rail connected to your Omarchy OS agent (`agy`, `opencode`, `claude`, `codex`, `pi`, or deterministic Local Curator) with zero API keys, live `0600` loopback MCP (`aimvc --mcp-bridge`, **26 strict Gemini/OpenAI JSON Schema tools** including complete crate inspection, metadata/tag editing, track reordering/sorting/creator-interleaving, in-place shuffling, crate reordering, track jumping, and undo), plus `Observe` / `Co-Drive` / `Autopilot` authority & harness/model settings tucked cleanly in **Settings (`S`)** / **`Shift+J`**.
 - **Featured & Community Playlist Hub (Cloudflare D1 + Remote MCP):** Browse featured launch playlists and community drops right inside the Guide's **Discover** tab or at `https://omarchyrocks.com/#playlists` with full-text search, genre/mood metadata, 1–5★ ratings, and comments. Publishing, rating, and commenting are secured for authorized enrolled Omarchy machines & Sentinel members.
 - **Personal VoD & Open Internet Archive (100% Local, Zero Account Required):**
   - Search and curate across **YouTube** (`yt-dlp` + Atom RSS), **PeerTube / SepiaSearch**, **Internet Archive**, **NASA 4K**, **media.ccc.de**, **iptv-org** (legal Free-to-Air live TV), custom **M3U/M3U8**, and local **`~/Videos`**.
@@ -46,7 +46,7 @@ An open-source native **C++17 / Qt 6 Quick** Wayland broadcast & personal VoD ar
 | `U` | **Have a video to share?** (OCME Upload & Split Sheet Studio) |
 | `E` | Edit active smart playlist in Playlist Studio |
 | `Ctrl+Z` | Undo last playlist edit |
-| `Shift+N` | Next track in active Smart Channel |
+| `Shift+P` / `Shift+N` | Previous / next track in active Smart Channel |
 | `[` / `]` | Decrease / increase VoD playback speed |
 | `V` | Toggle closed captions |
 | `Ctrl+K` | Open Command Palette (channels, commands, skins) |
@@ -85,7 +85,7 @@ Supported release targets (built automatically via [`.github/workflows/release.y
 sudo pacman -S --needed base-devel cmake openssl qt6-base qt6-declarative \
   qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland yt-dlp
 
-# Build & run all 29 unit, QML, i18n, security, preroll, upload, and skin tests
+# Build & run all 33 unit, QML, i18n, security, windowing, crate management, preroll, upload, and skin tests
 ./bin/test -V
 
 # Install locally to ~/.local/bin/aimvc (plus skins, bumpers, desktop entry & icon)
