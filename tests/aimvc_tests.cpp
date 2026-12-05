@@ -1564,13 +1564,45 @@ private slots:
         auto *lunarTv = window->findChild<QQuickItem *>("lunarVideoFrame");
         QVERIFY(lunarTv);
         QTRY_VERIFY(lunarTv->width() < window->width());
+        auto *playerBezel = window->findChild<QQuickItem *>("playerBezel");
+        QVERIFY(playerBezel);
+        QTRY_VERIFY(playerBezel->isVisible());
+
+        // Regression test: Hovering the Home floating player MUST reveal inline controls.
+        const QPointF homePlayerCenter = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.5, playerBezel->height() * 0.5));
+        QTest::mouseMove(window, homePlayerCenter.toPoint());
+        QTest::mouseMove(window, homePlayerCenter.toPoint() + QPoint(4, 2));
+        QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
+                     "Hovering the Home floating player must reveal inline controls");
 
         // Press X -> collapses outer shell down to JUST the floating player!
         QTest::keyClick(window, Qt::Key_X);
         QTRY_VERIFY(desktopWin.compactShell());
         QTRY_COMPARE(qRound(lunarTv->width()), window->width());
+        QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
+                     "Collapsing to Compact Floating Player must pulse controls visible on arrival");
+        auto *restoreTopBtn = window->findChild<QQuickItem *>("playerCompactRestoreTopBtn");
+        QVERIFY(restoreTopBtn);
+        QTRY_VERIFY2(restoreTopBtn->isVisible(), "Restore button must be visible in Compact Floating Player");
 
-        // Press X again -> expands outer shell back around the floating player on Home!
+        // Simulate idle hide then mouse movement inside Compact Floating Player -> controls MUST re-appear!
+        playerBezel->setProperty("pointerInside", false);
+        playerBezel->setProperty("compactMotionActive", false);
+        const QPointF compactCenter = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.5, playerBezel->height() * 0.5));
+        QTest::mouseMove(window, compactCenter.toPoint() + QPoint(6, 4));
+        QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
+                     "Moving mouse over Compact Floating Player must re-reveal player controls");
+
+        // Opening Guide (G) while minimized MUST auto-expand the full app shell first.
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY2(!desktopWin.compactShell(), "Opening Guide from Compact Shell must auto-expand app shell");
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("drawerOpen").toBool());
+
+        // Press X -> collapse again, then press X -> expands outer shell back around the floating player on Home!
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(desktopWin.compactShell());
         QTest::keyClick(window, Qt::Key_X);
         QTRY_VERIFY(!desktopWin.compactShell());
         QVERIFY(backend.homeMode());

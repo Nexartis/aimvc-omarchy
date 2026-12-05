@@ -634,7 +634,7 @@ Item {
                 buttonSize: 36
                 circular: true
                 active: root.zenMode
-                tooltip: qsTr("Minimize UI — player only (X)")
+                tooltip: qsTr("Hide controls — Zen mode")
                 onClicked: root.toggleZenModeRequested()
             }
 

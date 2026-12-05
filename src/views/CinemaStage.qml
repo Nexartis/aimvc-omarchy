@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Effects
 import QtQuick.Layouts
 import QtMultimedia
@@ -55,6 +56,11 @@ Item {
     signal seekToMsSignal(double posMs)
     signal seekDeltaMsSignal(double deltaMs)
     signal toggleSubtitlesSignal()
+
+    onCompactShellChanged: {
+        if (compactShell)
+            playerBezel.pulseControls()
+    }
 
     // Pure geometry helper shared by live layout AND desktop-anchored shell expand
     // so the floating player stays locked to the exact same desktop pixels on expand.
@@ -774,34 +780,62 @@ Item {
         // Sleek floating player bezel & inline controls (Home Lunar TV + Compact Detached Player!).
         Rectangle {
             id: playerBezel
+            objectName: "playerBezel"
             anchors.fill: parent
             z: 4
             radius: root.videoInHome ? 12 : 0
             color: "transparent"
-            border.width: root.videoInHome ? (tvHover.hovered ? 2 : 1) : 0
-            border.color: tvHover.hovered
+            border.width: root.videoInHome ? (playerBezel.pointerInside ? 2 : 1) : (root.compactShell && playerBezel.showPlayerControls ? 1 : 0)
+            border.color: (playerBezel.pointerInside || (root.compactShell && playerBezel.showPlayerControls))
                           ? theme.accent
                           : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
             visible: root.videoInHome || root.compactShell
             Behavior on border.color { ColorAnimation { duration: Tokens.durationFast } }
 
-            HoverHandler {
-                id: tvHover
-                onHoveredChanged: {
-                    if (hovered)
-                        playerHoverGrace.stop()
-                    else
-                        playerHoverGrace.restart()
-                }
+            // Wayland-proof hover & reveal state: driven by a top-layer non-blocking HoverHandler
+            // (z: 50, placed after all child MouseAreas/buttons so child hover-acceptors can NEVER
+            // starve it!) plus pointChanged wake for Hyprland window-resize/move transitions.
+            property bool pointerInside: false
+            property bool compactMotionActive: false
+
+            function pulseControls() {
+                compactMotionActive = true
+                arrivalPulseTimer.restart()
+                playerIdleTimer.restart()
             }
 
             Timer {
                 id: playerHoverGrace
-                interval: 220
+                interval: 280
                 repeat: false
             }
 
-            readonly property bool showPlayerControls: tvHover.hovered || playerHoverGrace.running
+            Timer {
+                id: arrivalPulseTimer
+                interval: 2400
+                repeat: false
+            }
+
+            Timer {
+                id: playerIdleTimer
+                interval: 2600
+                repeat: false
+                onTriggered: {
+                    if (root.compactShell && !inlineScrubber.pressed)
+                        playerBezel.compactMotionActive = false
+                }
+            }
+
+            readonly property bool pausedVisible: !root.isPlaying && root.mainVideoReady
+                                                  && !backend.loading && !root.isBuffering
+            readonly property bool showPlayerControls: {
+                if (arrivalPulseTimer.running || inlineScrubber.pressed || pausedVisible)
+                    return true
+                if (root.compactShell)
+                    return (tvHover.hovered || pointerInside || playerHoverGrace.running)
+                           && (compactMotionActive || playerHoverGrace.running || !backend.autoHideHud)
+                return tvHover.hovered || pointerInside || playerHoverGrace.running
+            }
 
             // Soft cinema gradient overlay on hover for crisp readability of inline player controls.
             Rectangle {
@@ -810,30 +844,75 @@ Item {
                 opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
                 gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.56) }
+                    GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.62) }
                     GradientStop { position: 0.30; color: "transparent" }
-                    GradientStop { position: 0.62; color: "transparent" }
-                    GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.80) }
+                    GradientStop { position: 0.60; color: "transparent" }
+                    GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.84) }
                 }
             }
 
             // Interactive surface:
             // - In Compact Shell ("Minimize UI"): drag ANYWHERE on the video to move the floating
-            //   desktop player anywhere on screen! Double-click toggles fullscreen.
+            //   desktop player anywhere on screen! Right-click restores the full app shell;
+            //   double-click toggles fullscreen.
             // - In Home Lunar TV: click toggles play/pause, double-click toggles fullscreen.
             MouseArea {
                 anchors.fill: parent
                 enabled: root.videoInHome || root.compactShell
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: root.compactShell ? Qt.OpenHandCursor : Qt.PointingHandCursor
                 onPressed: function(mouse) {
-                    if (root.compactShell && mouse.button === Qt.LeftButton)
+                    if (root.compactShell && mouse.button === Qt.LeftButton) {
+                        playerBezel.compactMotionActive = true
+                        playerIdleTimer.restart()
                         root.startDragWindowRequested()
+                    }
                 }
-                onClicked: {
-                    if (root.videoInHome)
+                onClicked: function(mouse) {
+                    if (root.compactShell && mouse.button === Qt.RightButton) {
+                        root.toggleCompactShellRequested()
+                        return
+                    }
+                    if (root.videoInHome && mouse.button === Qt.LeftButton)
                         root.togglePlayPauseSignal()
                 }
-                onDoubleClicked: root.toggleFullscreenRequested()
+                onDoubleClicked: function(mouse) {
+                    if (mouse.button === Qt.LeftButton)
+                        root.toggleFullscreenRequested()
+                }
+            }
+
+            // Subtle frosted center Play glyph when paused so a paused stream never looks frozen.
+            Rectangle {
+                id: centerPausedGlyph
+                anchors.centerIn: parent
+                width: root.compactShell ? 46 : 56
+                height: width
+                radius: width / 2
+                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.72)
+                border.width: 1.5
+                border.color: theme.accent
+                opacity: playerBezel.pausedVisible ? 1.0 : 0.0
+                visible: opacity > 0.01
+                scale: centerPauseMouse.containsMouse ? 1.08 : 1.0
+                Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
+                Behavior on scale { NumberAnimation { duration: Tokens.durationMicro } }
+
+                Icon {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: 2
+                    name: "play"
+                    size: root.compactShell ? 20 : 24
+                    color: theme.accent
+                }
+
+                MouseArea {
+                    id: centerPauseMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.togglePlayPauseSignal()
+                }
             }
 
             // Top-left NOW PLAYING micro-pill (appears on hover)
@@ -841,10 +920,10 @@ Item {
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.margins: 10
-                implicitWidth: Math.min(tvBadgeRow.implicitWidth + 16, parent.width - 116)
+                implicitWidth: Math.min(tvBadgeRow.implicitWidth + 16, Math.max(110, parent.width - (root.compactShell ? 148 : 116)))
                 implicitHeight: 28
                 radius: 14
-                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.80)
+                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.82)
                 border.width: 1
                 border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
                 opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
@@ -897,17 +976,17 @@ Item {
                 }
             }
 
-            // Top-right quick actions pill (Edit Playlist + Cast — appears on hover)
+            // Top-right quick actions pill (Compact Shell: prominent Restore button! Home: Edit + Cast)
             Rectangle {
                 anchors.top: parent.top
                 anchors.right: parent.right
                 anchors.margins: 10
-                implicitWidth: tvTopRightRow.implicitWidth + 8
+                implicitWidth: tvTopRightRow.implicitWidth + (root.compactShell ? 10 : 8)
                 implicitHeight: 30
                 radius: 15
-                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.80)
+                color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.84)
                 border.width: 1
-                border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
+                border.color: root.compactShell ? theme.accent : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
                 opacity: playerBezel.showPlayerControls ? 1.0 : 0.0
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
@@ -915,10 +994,56 @@ Item {
                 RowLayout {
                     id: tvTopRightRow
                     anchors.centerIn: parent
-                    spacing: 2
+                    spacing: 4
+
+                    // Unmistakable Restore App button when minimized to floating player
+                    Rectangle {
+                        id: compactRestoreChip
+                        objectName: "playerCompactRestoreTopBtn"
+                        visible: root.compactShell
+                        implicitWidth: restoreChipRow.implicitWidth + 14
+                        implicitHeight: 24
+                        radius: 12
+                        color: restoreChipMouse.pressed
+                               ? Qt.darker(theme.accent, 1.12)
+                               : (restoreChipMouse.containsMouse ? Qt.lighter(theme.accent, 1.08) : theme.accent)
+
+                        RowLayout {
+                            id: restoreChipRow
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Icon {
+                                name: "external-link"
+                                size: 11
+                                color: theme.accentForeground
+                            }
+
+                            Text {
+                                visible: videoFrame.width >= 300
+                                text: qsTr("Restore")
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: theme.accentForeground
+                            }
+                        }
+
+                        MouseArea {
+                            id: restoreChipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.toggleCompactShellRequested()
+                        }
+
+                        Basic.ToolTip.visible: restoreChipMouse.containsMouse
+                        Basic.ToolTip.delay: 350
+                        Basic.ToolTip.text: qsTr("Return to full app shell (X or Esc)")
+                    }
 
                     IconButton {
-                        visible: backend.currentIsSmart
+                        visible: !root.compactShell && backend.currentIsSmart
                         iconName: "edit-3"
                         iconSize: 12
                         buttonSize: 24
@@ -928,6 +1053,7 @@ Item {
                     }
 
                     IconButton {
+                        visible: !root.compactShell
                         iconName: "cast"
                         iconSize: 12
                         buttonSize: 24
@@ -939,7 +1065,7 @@ Item {
                 }
             }
 
-            // Bottom inline player control bar (VoD scrub bar + Prev, Play/Pause, Next, Volume, Minimize/Expand UI, Fullscreen)
+            // Bottom inline player control bar (Draggable VoD scrub bar + Prev, Play/Pause, Next, Volume, Minimize/Restore, Fullscreen)
             ColumnLayout {
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -950,47 +1076,78 @@ Item {
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: Tokens.durationFast } }
 
-                // Compact VoD timeline scrubber right inside the floating player!
+                // Smooth draggable VoD timeline scrubber right inside the floating player!
                 RowLayout {
                     visible: playerBezel.showPlayerControls && backend.mediaSeekable && backend.mediaDurationMs > 0 && !backend.currentLive
                     Layout.fillWidth: true
                     spacing: 6
 
                     Text {
-                        text: root.formatClock(backend.mediaPositionMs)
+                        text: root.formatClock(inlineScrubber.pressed ? inlineScrubber.value : backend.mediaPositionMs)
                         font.family: Tokens.monoFamily
                         font.pixelSize: 10
+                        font.weight: Font.Medium
                         color: theme.foreground
                     }
 
-                    Item {
+                    Basic.Slider {
+                        id: inlineScrubber
+                        objectName: "inlineVodScrubber"
                         Layout.fillWidth: true
-                        implicitHeight: 16
+                        implicitHeight: 18
+                        from: 0
+                        to: Math.max(1, backend.mediaDurationMs)
+                        value: pressed ? value : backend.mediaPositionMs
+                        onMoved: inlineSeekDebounce.restart()
+                        onPressedChanged: {
+                            if (!pressed) {
+                                inlineSeekDebounce.stop()
+                                root.seekToMsSignal(inlineScrubber.value)
+                            }
+                        }
 
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width
-                            height: 4
-                            radius: 2
-                            color: Qt.rgba(1, 1, 1, 0.28)
+                        Timer {
+                            id: inlineSeekDebounce
+                            interval: 100
+                            repeat: false
+                            onTriggered: root.seekToMsSignal(inlineScrubber.value)
+                        }
+
+                        background: Rectangle {
+                            x: inlineScrubber.leftPadding
+                            y: inlineScrubber.topPadding + inlineScrubber.availableHeight / 2 - height / 2
+                            width: inlineScrubber.availableWidth
+                            height: (inlineScrubber.hovered || inlineScrubber.pressed) ? 6 : 4
+                            radius: height / 2
+                            color: Qt.rgba(1, 1, 1, 0.26)
+                            Behavior on height { NumberAnimation { duration: Tokens.durationMicro } }
 
                             Rectangle {
-                                width: backend.mediaDurationMs > 0
-                                       ? parent.width * Math.max(0, Math.min(1, backend.mediaPositionMs / backend.mediaDurationMs))
-                                       : 0
+                                width: Math.min(parent.width, parent.width * Math.max(inlineScrubber.visualPosition, backend.bufferProgress))
                                 height: parent.height
-                                radius: 2
+                                radius: parent.radius
+                                color: Qt.rgba(1, 1, 1, 0.34)
+                            }
+
+                            Rectangle {
+                                width: inlineScrubber.visualPosition * parent.width
+                                height: parent.height
+                                radius: parent.radius
                                 color: theme.accent
                             }
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: function(mouse) {
-                                if (backend.mediaDurationMs > 0)
-                                    root.seekToMsSignal((mouse.x / width) * backend.mediaDurationMs)
-                            }
+                        handle: Rectangle {
+                            x: inlineScrubber.leftPadding + inlineScrubber.visualPosition * (inlineScrubber.availableWidth - width)
+                            y: inlineScrubber.topPadding + inlineScrubber.availableHeight / 2 - height / 2
+                            width: (inlineScrubber.hovered || inlineScrubber.pressed) ? 12 : 8
+                            height: width
+                            radius: width / 2
+                            color: theme.foreground
+                            border.width: 1.5
+                            border.color: theme.accent
+                            opacity: (inlineScrubber.hovered || inlineScrubber.pressed) ? 1.0 : 0.85
+                            Behavior on width { NumberAnimation { duration: Tokens.durationMicro } }
                         }
                     }
 
@@ -1011,7 +1168,7 @@ Item {
                         implicitWidth: tvLeftRow.implicitWidth + 8
                         implicitHeight: 34
                         radius: 17
-                        color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.78)
+                        color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.82)
                         border.width: 1
                         border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
 
@@ -1078,12 +1235,12 @@ Item {
 
                     Item { Layout.fillWidth: true }
 
-                    // Right shell controls pill: Cast + Minimize/Expand Shell (desktop-anchored!) + Fullscreen
+                    // Right shell controls pill: Cast + Minimize/Restore Shell + Fullscreen
                     Rectangle {
                         implicitWidth: tvRightRow.implicitWidth + 8
                         implicitHeight: 34
                         radius: 17
-                        color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.78)
+                        color: Qt.rgba(theme.canvas.r, theme.canvas.g, theme.canvas.b, 0.82)
                         border.width: 1
                         border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.16)
 
@@ -1105,7 +1262,7 @@ Item {
 
                             IconButton {
                                 objectName: "playerCompactToggleBtn"
-                                iconName: root.compactShell ? "eye" : "minimize"
+                                iconName: root.compactShell ? "external-link" : "minimize"
                                 iconSize: 13
                                 buttonSize: 28
                                 circular: true
@@ -1126,6 +1283,42 @@ Item {
                                 onClicked: root.toggleFullscreenRequested()
                             }
                         }
+                    }
+                }
+            }
+
+            // Top-layer non-blocking hover tracker (z: 50): placed AFTER all child MouseAreas &
+            // buttons so Qt 6 QQuickDeliveryAgent ALWAYS delivers hover enter/move/exit here FIRST,
+            // while blocking: false lets every child control receive its own hover & clicks cleanly!
+            Item {
+                id: playerHoverOverlay
+                anchors.fill: parent
+                z: 50
+
+                HoverHandler {
+                    id: tvHover
+                    blocking: false
+                    onHoveredChanged: {
+                        playerBezel.pointerInside = hovered
+                        if (hovered) {
+                            playerHoverGrace.stop()
+                            playerBezel.compactMotionActive = true
+                            if (root.compactShell)
+                                playerIdleTimer.restart()
+                        } else {
+                            playerIdleTimer.stop()
+                            playerBezel.compactMotionActive = false
+                            playerHoverGrace.restart()
+                        }
+                    }
+                    onPointChanged: {
+                        // Wayland/Hyprland safeguard: wake immediately on first pixel of motion
+                        // even if HoverEnter was dropped across a window resize/collapse transition!
+                        playerBezel.pointerInside = true
+                        playerBezel.compactMotionActive = true
+                        playerHoverGrace.stop()
+                        if (root.compactShell)
+                            playerIdleTimer.restart()
                     }
                 }
             }

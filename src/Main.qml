@@ -36,6 +36,7 @@ Basic.ApplicationWindow {
     property bool miniMode: false
     property bool zenMode: false
     property bool hudActive: true
+    property bool stagePointerSeen: false
     property bool zapOsdVisible: false
     property bool volOsdVisible: false
     property bool seekOsdVisible: false
@@ -89,7 +90,15 @@ Basic.ApplicationWindow {
             return false
         if (drawerOpen)
             return true
-        return (stageHover.hovered || hud.controlsHovered) && (hudActive || hud.controlsHovered || !backend.autoHideHud)
+        if (!stage.isPlaying && stage.mainVideoReady && !backend.loading)
+            return true
+        return (stageHover.hovered || stagePointerSeen || hud.controlsHovered)
+               && (hudActive || hud.controlsHovered || !backend.autoHideHud)
+    }
+
+    function ensureExpandedShell() {
+        if (desktopWin.compactShell)
+            toggleCompactShell()
     }
 
     function returnHome() {
@@ -155,10 +164,12 @@ Basic.ApplicationWindow {
             win.showNormal()
             zenMode = false
         } else {
+            ensureExpandedShell()
             drawerOpen = false
             bezzOpen = false
             win.showFullScreen()
         }
+        stagePointerSeen = true
         pokeHud()
     }
 
@@ -276,18 +287,22 @@ Basic.ApplicationWindow {
         }
     }
 
-    // Stage-bounded pointer tracking: all cinema overlays stay strictly hidden unless
-    // the mouse is over the video stage, and stay locked visible while hovering HUD controls.
+    // Stage-bounded pointer tracking for Fullscreen / Cinema HUD (disabled in Home & Compact Shell
+    // where CinemaStage's own top-layer playerHoverOverlay owns floating player controls cleanly).
     Item {
         x: stage.x
         y: stage.y
         width: stage.width
         height: stage.height
-        z: 100
+        z: 12
+        visible: backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.modalOpen
 
         HoverHandler {
             id: stageHover
+            blocking: false
+            enabled: parent.visible
             onHoveredChanged: {
+                win.stagePointerSeen = hovered
                 if (hovered) {
                     win.pokeHud()
                 } else if (!hud.controlsHovered) {
@@ -296,11 +311,12 @@ Basic.ApplicationWindow {
                 }
             }
             onPointChanged: {
-                if (hovered)
-                    win.pokeHud()
+                // Wayland/Hyprland safeguard: wake HUD on first pixel of mouse movement even
+                // if HoverEnter was not delivered after entering Fullscreen.
+                win.stagePointerSeen = true
+                win.pokeHud()
             }
-            cursorShape: (backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.shouldShowHud && !win.modalOpen)
-                             ? Qt.BlankCursor : Qt.ArrowCursor
+            cursorShape: (!win.shouldShowHud && !win.modalOpen) ? Qt.BlankCursor : Qt.ArrowCursor
         }
     }
 
@@ -337,26 +353,27 @@ Basic.ApplicationWindow {
     }
 
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
-    Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.opened ? commandPalette.close() : commandPalette.open() }
-    Shortcut { sequence: "Ctrl+J"; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Ctrl+K"; onActivated: { if (!commandPalette.opened) win.ensureExpandedShell(); commandPalette.opened ? commandPalette.close() : commandPalette.open() } }
+    Shortcut { sequence: "Ctrl+J"; onActivated: { win.ensureExpandedShell(); win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
     Shortcut { sequence: "Ctrl+Z"; enabled: backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
     Shortcut { sequence: "Ctrl++"; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+="; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+-"; onActivated: backend.zoomOut() }
     Shortcut { sequence: "Ctrl+0"; onActivated: backend.resetZoom() }
-    Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: bezzConsentSheet.open() }
-    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); bezzConsentSheet.open() } }
+    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
     Shortcut {
         sequence: "E"
         enabled: !win.typing && backend.currentIsSmart
         onActivated: {
+            win.ensureExpandedShell()
             if (backend.openPlaylistEditor(backend.currentChannelId))
                 playlistEditorSheet.open()
         }
     }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
-    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.drawerOpen = true; drawer.focusSearch() } }
-    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
+    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.drawerOpen = true; drawer.focusSearch() } }
+    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
     Shortcut { sequence: "I"; enabled: !win.typing; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
@@ -370,11 +387,11 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "-"; enabled: !win.typing; onActivated: win.nudgePlayerVolume(-0.05) }
     Shortcut { sequence: "0"; enabled: !win.typing; onActivated: { backend.resetVolumeUnity(); win.volOsdVisible = true; volOsdTimer.restart() } }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
-    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addSheet.open() }
-    Shortcut { sequence: "C"; enabled: !win.typing; onActivated: castSheet.opened ? castSheet.close() : castSheet.open() }
-    Shortcut { sequence: "U"; enabled: !win.typing; onActivated: shareVideoSheet.opened ? shareVideoSheet.close() : shareVideoSheet.open() }
-    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: settingsSheet.open() }
-    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpSheet.opened ? helpSheet.close() : helpSheet.open() }
+    Shortcut { sequence: "A"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); addSheet.open() } }
+    Shortcut { sequence: "C"; enabled: !win.typing; onActivated: { if (!castSheet.opened) win.ensureExpandedShell(); castSheet.opened ? castSheet.close() : castSheet.open() } }
+    Shortcut { sequence: "U"; enabled: !win.typing; onActivated: { if (!shareVideoSheet.opened) win.ensureExpandedShell(); shareVideoSheet.opened ? shareVideoSheet.close() : shareVideoSheet.open() } }
+    Shortcut { sequence: "S"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); settingsSheet.open() } }
+    Shortcut { sequence: "?"; enabled: !win.typing; onActivated: { if (!helpSheet.opened) win.ensureExpandedShell(); helpSheet.opened ? helpSheet.close() : helpSheet.open() } }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: win.togglePlayPause() }
     Shortcut {
         sequence: "Return"
@@ -459,17 +476,18 @@ Basic.ApplicationWindow {
         onToggleCompactShellRequested: win.toggleCompactShell()
         onToggleFullscreenRequested: win.toggleFullscreen()
         onStartDragWindowRequested: win.startSystemMove()
-        onOpenGuideRequested: { win.drawerOpen = true; win.pokeHud() }
-        onOpenBezzRequested: { win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
-        onOpenCastRequested: castSheet.open()
-        onOpenShareVideoRequested: shareVideoSheet.open()
-        onOpenCommandPaletteRequested: commandPalette.open()
-        onOpenSettingsRequested: settingsSheet.open()
+        onOpenGuideRequested: { win.ensureExpandedShell(); win.drawerOpen = true; win.pokeHud() }
+        onOpenBezzRequested: { win.ensureExpandedShell(); win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
+        onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
+        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+        onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
+        onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
         onTuneIndexRequested: function(idx) {
             backend.tuneChannel(idx)
             win.pokeHud()
         }
         onEditPlaylistRequested: function(channelId) {
+            win.ensureExpandedShell()
             if (backend.openPlaylistEditor(channelId))
                 playlistEditorSheet.open()
         }
