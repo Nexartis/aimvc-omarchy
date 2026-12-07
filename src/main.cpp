@@ -129,6 +129,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend;
     backend.seedDefaultSmartChannelsIfMissing();
+    backend.syncLocalStudioPlaylists(/*silent=*/true);
     SkinManager skin;
 
     // Activate persisted skin (falling back to default `aimvc-lunar` if removed).

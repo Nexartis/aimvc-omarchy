@@ -71,6 +71,7 @@ Basic.Popup {
             { title: backend.enrolled ? qsTr("AI Music Video Channel & OCME Pass active") : qsTr("Connect AI Music Video Channel (Optional)"), subtitle: "OCME Creator Pass", icon: "shield", shortcut: "", actionId: "enroll" },
             { title: qsTr("Reset player volume to 100%"), subtitle: qsTr("Audio"), icon: "volume", shortcut: "0", actionId: "resetVolume" },
             { title: qsTr("Restore default playlists"), subtitle: qsTr("Playlist Studio"), icon: "layers", shortcut: "", actionId: "restoreDefaults" },
+            { title: qsTr("Sync local studio playlists"), subtitle: qsTr("Local Studio"), icon: "refresh", shortcut: "", actionId: "syncLocalStudio" },
             { title: qsTr("New playlist"), subtitle: qsTr("Playlist Studio"), icon: "folder", shortcut: "", actionId: "newPlaylist" },
             { title: qsTr("Bezz OS Agent permissions"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "Shift+J", actionId: "bezzGrant" },
             { title: qsTr("Toggle channel guide"), subtitle: qsTr("Navigation"), icon: "guide", shortcut: "G", actionId: "guide" },

@@ -138,6 +138,15 @@ Item {
                 }
 
                 IconButton {
+                    iconName: "refresh"
+                    iconSize: 14
+                    buttonSize: 28
+                    circular: true
+                    tooltip: qsTr("Sync local studio playlists")
+                    onClicked: backend.syncLocalStudioPlaylists(false)
+                }
+
+                IconButton {
                     iconName: "folder"
                     iconSize: 14
                     buttonSize: 28
@@ -332,6 +341,7 @@ Item {
                             { key: "all", label: qsTr("All") },
                             { key: "live", label: qsTr("Live") },
                             { key: "smart", label: qsTr("Smart") },
+                            { key: "local", label: qsTr("Local") },
                             { key: "favorites", label: qsTr("Favorites") },
                             { key: "open", label: qsTr("Open") },
                             { key: "m3u", label: qsTr("Custom") }
@@ -340,7 +350,8 @@ Item {
                         Rectangle {
                             required property var modelData
                             readonly property bool selected: backend.filteredChannels.categoryFilter === modelData.key
-                            visible: modelData.key !== "m3u" || backend.customPlaylistCount > 0
+                            visible: (modelData.key !== "m3u" || backend.customPlaylistCount > 0)
+                                     && (modelData.key !== "local" || backend.localStudioChannelCount > 0)
 
                             height: 28
                             width: chipText.implicitWidth + 22

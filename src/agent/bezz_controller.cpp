@@ -1120,6 +1120,10 @@ QJsonArray BezzController::mcpToolSpecs() {
         spec(QStringLiteral("bezz_undo_playlist_change"),
              QStringLiteral("Undo the most recent playlist or crate edit (same undo stack as Ctrl+Z)."),
              {}),
+        spec(QStringLiteral("bezz_sync_local_studio_playlists"),
+             QStringLiteral("Scan approved local Omarchy studio roots (~/Media/djsquircle/sets, ~/Media, ~/Videos, localMediaDir) for finished master videos and auto-create or refresh deterministic Local Studio Smart Channels without touching user playlists."),
+             {{QStringLiteral("silent"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                                      {QStringLiteral("description"), QStringLiteral("Suppress desktop toast notification (default true)")}}}}),
     };
 }
 
@@ -1891,6 +1895,32 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("ok"), ok},
             {QStringLiteral("undoneLabel"), ok ? label : QString()},
             {QStringLiteral("canUndoMore"), m_backend->canUndoPlaylist()},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_sync_local_studio_playlists")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const bool silent = args.contains(QStringLiteral("silent"))
+                                ? args.value(QStringLiteral("silent")).toBool(true)
+                                : true;
+        const int synced = m_backend->syncLocalStudioPlaylists(silent);
+        m_agentActedRecently = true;
+        QJsonArray localArr;
+        for (const SmartChannel &sc : m_backend->smartChannels()) {
+            if (sc.id.startsWith(QStringLiteral("smart-local-"))) {
+                localArr.append(QJsonObject{
+                    {QStringLiteral("channelId"), sc.id},
+                    {QStringLiteral("title"), sc.title},
+                    {QStringLiteral("itemCount"), static_cast<int>(sc.items.size())},
+                    {QStringLiteral("totalDurationSec"), sc.totalDurationSec()},
+                });
+            }
+        }
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("syncedPlaylists"), synced},
+            {QStringLiteral("playlists"), localArr},
         };
     }
 

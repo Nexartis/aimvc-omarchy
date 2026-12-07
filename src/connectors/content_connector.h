@@ -7,6 +7,7 @@
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -29,6 +30,19 @@ struct MediaItem {
     static MediaItem fromJson(const QJsonObject &obj);
     QVariantMap toVariantMap() const;
     QString canonicalKey() const;
+};
+
+struct LocalStudioMedia {
+    MediaItem item;
+    QString filePath;      // Canonical local absolute path
+    QString rootPath;      // Canonical root directory under which this file was found
+    QString setDir;        // Set directory (parent of renders/ or file directory)
+    QString setSlug;       // Set folder slug
+    QString styleTheme;    // Sidecar style theme (e.g. "swiss")
+    QString wave;          // Sidecar or inferred wave tag (e.g. "wave-01")
+    QString series;        // Sidecar series / collection / universePackId tag
+    QString collectionTag; // Additional genre/world/collection metadata
+    bool isStudioSet = false;
 };
 
 struct SmartChannel {
@@ -119,11 +133,19 @@ public:
     static QList<MediaItem> searchIptvOrgJson(const QByteArray &channelsJson, const QByteArray &streamsJson,
                                               const QString &query, int limit = 8);
     static QList<MediaItem> scanLocalFolder(const QString &dirPath, const QString &query, int limit = 12);
+    static QStringList approvedLocalMediaRoots(const QString &localMediaDir = {});
+    static bool isFinishedLocalMaster(const QString &filePath, const QString &rootPath = {},
+                                      const QSet<QString> &manifestMasterPaths = {});
+    static QList<LocalStudioMedia> scanLocalStudioLibrary(const QStringList &roots, const QString &query = {},
+                                                          int limit = 200);
+    static QList<MediaItem> scanLocalStudioItems(const QStringList &roots, const QString &query = {},
+                                                 int limit = 200);
     static QList<MediaItem> deduplicateAndInterleave(const QList<QList<MediaItem>> &buckets,
                                                      const QSet<QString> &excludeKeys = {});
     static bool isSafeYoutubeUrl(const QUrl &url);
     static bool isSafePublicHttpsUrl(const QUrl &url);
     static bool isSafeLocalMediaUrl(const QString &urlStr, const QString &localMediaDir, bool localEnabled);
+    static bool isSafeLocalMediaUrl(const QString &urlStr, const QStringList &allowedRoots, bool localEnabled);
 
 private:
     struct CachedUrl {
@@ -146,7 +168,7 @@ private:
     bool m_nasaEnabled = true;
     bool m_cccEnabled = true;
     bool m_iptvOrgEnabled = true;
-    bool m_localMediaEnabled = false;
+    bool m_localMediaEnabled = true;
     QString m_localMediaDir;
     int m_maxResolution = 1080;
 };

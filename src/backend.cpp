@@ -787,6 +787,265 @@ int Backend::restoreDefaultSmartChannels() {
     return added;
 }
 
+int Backend::localStudioChannelCount() const {
+    int n = 0;
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.id.startsWith(QStringLiteral("smart-local-"))
+            || (sc.connectors.size() == 1 && sc.connectors.first() == QStringLiteral("local"))) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+int Backend::syncLocalStudioPlaylists(bool silent) {
+    if (!m_connectors.localMediaEnabled()) {
+        if (silent)
+            return 0;
+        m_connectors.setLocalMediaEnabled(true);
+        saveConfig();
+        emit settingsChanged();
+    }
+    return syncLocalStudioPlaylistsFromRoots(ConnectorManager::approvedLocalMediaRoots(m_connectors.localMediaDir()),
+                                             silent);
+}
+
+int Backend::syncLocalStudioPlaylistsFromRoots(const QStringList &roots, bool silent) {
+    const QList<LocalStudioMedia> discovered = ConnectorManager::scanLocalStudioLibrary(roots);
+
+    struct BucketSpec {
+        QString id;
+        QString title;
+        QString folder;
+        QString genre;
+        QString mood;
+        QString description;
+        QStringList tags;
+        QList<MediaItem> items;
+        QSet<QString> seenKeys;
+    };
+
+    QList<BucketSpec> buckets = {
+        {QStringLiteral("smart-local-djsquircle-all"),
+         QStringLiteral("DJ Squircle Studio · Local Masters"),
+         QStringLiteral("Local Studio"),
+         QStringLiteral("Local Studio"),
+         QStringLiteral("Creator Vault"),
+         QStringLiteral("All finished local-engine studio masters discovered on this Omarchy workstation."),
+         {QStringLiteral("local"), QStringLiteral("studio"), QStringLiteral("djsquircle"), QStringLiteral("omarchy")},
+         {},
+         {}},
+        {QStringLiteral("smart-local-solunaria-archive"),
+         QStringLiteral("Solunaria & Deep Archive"),
+         QStringLiteral("Local Studio"),
+         QStringLiteral("Sci-Fi & Lore"),
+         QStringLiteral("Mythic"),
+         QStringLiteral("Local Solunaria, Stone Archive, and Wave origin masters."),
+         {QStringLiteral("local"), QStringLiteral("solunaria"), QStringLiteral("archive"), QStringLiteral("omarchy")},
+         {},
+         {}},
+        {QStringLiteral("smart-local-action-sports"),
+         QStringLiteral("Action Sports · Local Vault"),
+         QStringLiteral("Local Studio"),
+         QStringLiteral("Action Sports"),
+         QStringLiteral("High Energy"),
+         QStringLiteral("Finished local action sports and adrenaline studio cuts."),
+         {QStringLiteral("local"), QStringLiteral("action-sports"), QStringLiteral("omarchy")},
+         {},
+         {}},
+        {QStringLiteral("smart-local-ocme-trilogy"),
+         QStringLiteral("OCME v2 Trilogy"),
+         QStringLiteral("Local Studio"),
+         QStringLiteral("Creator Economy"),
+         QStringLiteral("Visionary"),
+         QStringLiteral("Creator, Showrunner, and Broadcaster Cubi v2 studio films."),
+         {QStringLiteral("local"), QStringLiteral("ocme"), QStringLiteral("trilogy"), QStringLiteral("omarchy")},
+         {},
+         {}},
+        {QStringLiteral("smart-local-videos"),
+         QStringLiteral("Local Videos"),
+         QStringLiteral("Local Library"),
+         QStringLiteral("Local Library"),
+         QStringLiteral("Personal"),
+         QStringLiteral("Finished videos discovered in your local Videos library."),
+         {QStringLiteral("local"), QStringLiteral("videos")},
+         {},
+         {}},
+    };
+
+    auto addToBucket = [&buckets](int idx, const MediaItem &item) {
+        const QString key = item.canonicalKey();
+        if (key.isEmpty() || buckets[idx].seenKeys.contains(key))
+            return;
+        buckets[idx].seenKeys.insert(key);
+        buckets[idx].items.append(item);
+    };
+
+    for (const LocalStudioMedia &m : discovered) {
+        const QString hay = (m.filePath + QLatin1Char(' ') + m.setSlug + QLatin1Char(' ') + m.item.title
+                             + QLatin1Char(' ') + m.item.creator + QLatin1Char(' ') + m.series + QLatin1Char(' ')
+                             + m.wave + QLatin1Char(' ') + m.styleTheme + QLatin1Char(' ') + m.collectionTag)
+                                .toLower();
+
+        const bool isDjSquircle = m.isStudioSet || hay.contains(QStringLiteral("djsquircle"))
+                                  || hay.contains(QStringLiteral("dj squircle"));
+        const bool isSolunaria = hay.contains(QStringLiteral("solunaria"))
+                                 || hay.contains(QStringLiteral("library-100"))
+                                 || hay.contains(QStringLiteral("ocme-100"))
+                                 || hay.contains(QStringLiteral("eridug"))
+                                 || hay.contains(QStringLiteral("signal-and-the-stone"))
+                                 || hay.contains(QStringLiteral("stone-archive"))
+                                 || hay.contains(QStringLiteral("stone archive"))
+                                 || hay.contains(QStringLiteral("mul.apin"))
+                                 || hay.contains(QStringLiteral("deep-archive"))
+                                 || hay.contains(QStringLiteral("deep archive"))
+                                 || !m.wave.isEmpty();
+        const bool isActionSports = hay.contains(QStringLiteral("action-sport"))
+                                    || hay.contains(QStringLiteral("action_sport"))
+                                    || hay.contains(QStringLiteral("action sport"))
+                                    || hay.contains(QStringLiteral("actionsport"))
+                                    || hay.contains(QStringLiteral("skate"))
+                                    || hay.contains(QStringLiteral("snowboard"))
+                                    || hay.contains(QStringLiteral("surf"))
+                                    || hay.contains(QStringLiteral("bmx"))
+                                    || hay.contains(QStringLiteral("parkour"))
+                                    || hay.contains(QStringLiteral("motocross"))
+                                    || hay.contains(QStringLiteral("mtb"))
+                                    || hay.contains(QStringLiteral("freeride"))
+                                    || hay.contains(QStringLiteral("wingsuit"))
+                                    || hay.contains(QStringLiteral("drift"))
+                                    || hay.contains(QStringLiteral("rally"));
+        const bool isOcmeTrilogy = hay.contains(QStringLiteral("ocme-v2"))
+                                   || hay.contains(QStringLiteral("ocme_v2"))
+                                   || hay.contains(QStringLiteral("ocme-trilogy"))
+                                   || hay.contains(QStringLiteral("ocme_trilogy"))
+                                   || hay.contains(QStringLiteral("creator-cubi"))
+                                   || hay.contains(QStringLiteral("showrunner-cubi"))
+                                   || hay.contains(QStringLiteral("broadcaster-cubi"))
+                                   || hay.contains(QStringLiteral("creator cubi"))
+                                   || hay.contains(QStringLiteral("showrunner cubi"))
+                                   || hay.contains(QStringLiteral("broadcaster cubi"));
+        const bool isVideosRoot =
+            QFileInfo(m.rootPath).fileName().compare(QStringLiteral("videos"), Qt::CaseInsensitive) == 0
+            || m.filePath.toLower().contains(QStringLiteral("/videos/"));
+
+        if (isDjSquircle)
+            addToBucket(0, m.item);
+        if (isSolunaria)
+            addToBucket(1, m.item);
+        if (isActionSports)
+            addToBucket(2, m.item);
+        if (isOcmeTrilogy)
+            addToBucket(3, m.item);
+        if (isVideosRoot || !isDjSquircle)
+            addToBucket(4, m.item);
+    }
+
+    auto itemsEqual = [](const QList<MediaItem> &a, const QList<MediaItem> &b) {
+        if (a.size() != b.size())
+            return false;
+        for (int i = 0; i < a.size(); ++i) {
+            if (a[i].id != b[i].id || a[i].title != b[i].title || a[i].creator != b[i].creator
+                || a[i].durationSec != b[i].durationSec || a[i].thumbnailUrl != b[i].thumbnailUrl
+                || a[i].sourceUri != b[i].sourceUri || a[i].playableUrl != b[i].playableUrl) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    QSet<QString> managedIds;
+    QSet<QString> activeManagedIds;
+    for (const BucketSpec &b : buckets) {
+        managedIds.insert(b.id);
+        if (!b.items.isEmpty())
+            activeManagedIds.insert(b.id);
+    }
+
+    bool changed = false;
+
+    // Remove managed auto-playlists that no longer have any discovered videos (never touch user/default channels).
+    for (int i = m_smartChannels.size() - 1; i >= 0; --i) {
+        const QString &id = m_smartChannels.at(i).id;
+        if (managedIds.contains(id) && !activeManagedIds.contains(id)) {
+            if (m_editorChannelId == id)
+                closePlaylistEditor();
+            m_smartChannels.removeAt(i);
+            changed = true;
+        }
+    }
+
+    const QString nowIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    int syncedPlaylists = 0;
+    for (const BucketSpec &b : buckets) {
+        if (b.items.isEmpty())
+            continue;
+        ++syncedPlaylists;
+
+        SmartChannel *existing = findSmartChannelMut(b.id);
+        if (existing) {
+            const bool metaDiff = existing->title != b.title || existing->folder != b.folder
+                                  || existing->genre != b.genre || existing->mood != b.mood
+                                  || existing->description != b.description || existing->tags != b.tags
+                                  || existing->connectors != QStringList{QStringLiteral("local")};
+            const bool listDiff = !itemsEqual(existing->items, b.items);
+            if (metaDiff || listDiff) {
+                existing->title = b.title;
+                existing->folder = b.folder;
+                existing->genre = b.genre;
+                existing->mood = b.mood;
+                existing->description = b.description;
+                existing->tags = b.tags;
+                existing->connectors = {QStringLiteral("local")};
+                existing->items = b.items;
+                existing->cursor = qBound(0, existing->cursor, static_cast<int>(existing->items.size()) - 1);
+                existing->updatedAt = nowIso;
+                refreshSmartChannelSubtitle(*existing);
+                changed = true;
+                if (m_editorChannelId == existing->id) {
+                    m_editorModel.setItems(existing->items);
+                    emit editorChanged();
+                }
+            }
+        } else {
+            SmartChannel sc;
+            sc.id = b.id;
+            sc.title = b.title;
+            sc.folder = b.folder;
+            sc.genre = b.genre;
+            sc.mood = b.mood;
+            sc.description = b.description;
+            sc.tags = b.tags;
+            sc.playMode = QStringLiteral("sequential");
+            sc.connectors = {QStringLiteral("local")};
+            sc.items = b.items;
+            sc.cursor = 0;
+            sc.updatedAt = nowIso;
+            refreshSmartChannelSubtitle(sc);
+            m_smartChannels.append(sc);
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        saveSmartChannels();
+        rebuildChannels();
+        emit smartTrackChanged();
+    }
+
+    if (!silent) {
+        if (syncedPlaylists > 0) {
+            showToast(tr("Synced %1 local studio playlists (%2 videos)")
+                          .arg(syncedPlaylists)
+                          .arg(discovered.size()),
+                      QStringLiteral("success"));
+        } else {
+            showToast(tr("No finished local studio videos found"));
+        }
+    }
+    return syncedPlaylists;
+}
+
 const SmartChannel *Backend::findSmartChannel(const QString &channelId) const {
     for (const SmartChannel &sc : m_smartChannels) {
         if (sc.id == channelId)
@@ -2122,7 +2381,12 @@ void Backend::rebuildChannels() {
                              ? QStringLiteral("Smart Playlist · %1 items").arg(sc.items.size())
                              : sc.subtitle;
         entry.category = sc.folder.isEmpty() ? QStringLiteral("Smart Channel") : sc.folder;
-        entry.badge = QStringLiteral("BEZZ");
+        const bool isLocalChannel =
+            sc.id.startsWith(QStringLiteral("smart-local-"))
+            || (sc.connectors.size() == 1 && sc.connectors.first() == QStringLiteral("local"));
+        entry.badge = isLocalChannel ? QStringLiteral("LOCAL") : QStringLiteral("BEZZ");
+        if (!sc.items.isEmpty() && !sc.items.first().thumbnailUrl.isEmpty())
+            entry.logoUrl = sc.items.first().thumbnailUrl;
         entry.kind = QStringLiteral("smart");
         entry.live = false;
         entry.favorite = m_favorites.contains(sc.id);
@@ -3265,7 +3529,7 @@ void Backend::loadConfig() {
     if (obj.contains("iptvOrgConnectorEnabled"))
         m_connectors.setIptvOrgEnabled(obj.value("iptvOrgConnectorEnabled").toBool(true));
     if (obj.contains("localMediaEnabled"))
-        m_connectors.setLocalMediaEnabled(obj.value("localMediaEnabled").toBool(false));
+        m_connectors.setLocalMediaEnabled(obj.value("localMediaEnabled").toBool(true));
     if (obj.contains("localMediaDir")) {
         const QString d = obj.value("localMediaDir").toString().trimmed();
         if (!d.isEmpty())

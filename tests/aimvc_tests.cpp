@@ -1701,7 +1701,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 26);
+        QCOMPARE(specs.size(), 27);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -1742,6 +1742,7 @@ private slots:
         QVERIFY(seenNames.contains("bezz_cast_to_device"));
         QVERIFY(seenNames.contains("bezz_stop_cast"));
         QVERIFY(seenNames.contains("bezz_set_skin"));
+        QVERIFY(seenNames.contains("bezz_sync_local_studio_playlists"));
 
         // 2. Exact `agy mcp list` parser rejects substring collisions and distinguishes enabled vs disabled.
         const QString sampleList =
@@ -2466,6 +2467,199 @@ private slots:
         // 9. Revoking OS agent immediately blocks crate mutations.
         bezz.revokeOsAgent();
         QVERIFY(!bezz.invokeMcpTool("bezz_shuffle_playlist", {{"channelId", id1}}).value("ok").toBool());
+    }
+
+    void localStudioDiscoverySecurityAndAutoPlaylists() {
+        QTemporaryDir rootTmp;
+        const QString setsRoot = rootTmp.filePath("Media/djsquircle/sets");
+        const QString mediaRoot = rootTmp.filePath("Media");
+        const QString videosRoot = rootTmp.filePath("Videos");
+        const QString outsideDir = rootTmp.filePath("OutsideSecret");
+
+        QDir().mkpath(setsRoot + "/library-100/wave-01/vid-001/renders/segments");
+        QDir().mkpath(setsRoot + "/library-100/wave-01/vid-001/assets/video");
+        QDir().mkpath(setsRoot + "/action-skate-drop/renders");
+        QDir().mkpath(setsRoot + "/ocme-v2-creator/renders");
+        QDir().mkpath(setsRoot + "/tmp");
+        QDir().mkpath(setsRoot + "/.hidden");
+        QDir().mkpath(mediaRoot + "/djsquircle/models");
+        QDir().mkpath(videosRoot + "/ocme-v2-trilogy");
+        QDir().mkpath(outsideDir);
+
+        // 1. Finished masters (MUST be discovered)
+        const QString solMaster = setsRoot + "/library-100/wave-01/vid-001/renders/vid-001_master.mp4";
+        const QString solThumb = setsRoot + "/library-100/wave-01/vid-001/renders/contact_sheet_v1.png";
+        const QString solManifest = setsRoot + "/library-100/wave-01/vid-001/manifest.json";
+        QVERIFY(write(solMaster, "master-video-bytes"));
+        QVERIFY(write(solThumb, "png-bytes"));
+        QVERIFY(write(solManifest,
+                      R"JSON({
+                        "title": "The Tablet in the Loft (Wave 1 · VID-001)",
+                        "durationSeconds": 30,
+                        "styleTheme": "swiss",
+                        "studioMeta": {
+                          "universePackId": "ocme-100-library-wave-01",
+                          "worldId": "WORLD-ERIDUG",
+                          "genre": "Solunaria Archive"
+                        }
+                      })JSON"));
+
+        const QString skateArchival = setsRoot + "/action-skate-drop/renders/midnight_skate_archival_4k.mp4";
+        const QString skateReceipt = setsRoot + "/action-skate-drop/renders/render-receipt.json";
+        QVERIFY(write(skateArchival, "archival-video"));
+        QVERIFY(write(skateReceipt, R"({"setSlug":"action-skate-drop","durationSeconds":45})"));
+
+        const QString ocmeMaster = setsRoot + "/ocme-v2-creator/renders/ocme-v2-creator_1080p60.mp4";
+        const QString ocmePoster = setsRoot + "/ocme-v2-creator/renders/poster_main.jpg";
+        QVERIFY(write(ocmeMaster, "ocme-video"));
+        QVERIFY(write(ocmePoster, "jpg-bytes"));
+
+        const QString topVideo = videosRoot + "/my_demo_film.mp4";
+        const QString trilogyVideo = videosRoot + "/ocme-v2-trilogy/01-creator-cubi-v2-spark.mp4";
+        QVERIFY(write(topVideo, "video-top"));
+        QVERIFY(write(trilogyVideo, "video-trilogy"));
+
+        // 2. Intermediate / scratch / excluded clips (MUST be skipped)
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-001/assets/video/wan22-01-loft-scan.mp4", "raw"));
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-001/assets/video/rife-60fps-interp.mp4", "raw"));
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-001/renders/vid-001_web.mp4", "web"));
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-001/renders/vid-001_x_cut.mp4", "xcut"));
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-001/renders/vid-001-x.mp4", "x"));
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-001/renders/segments/01-hook.mp4", "seg"));
+        QVERIFY(write(setsRoot + "/tmp/scratch_master.mp4", "tmp"));
+        QVERIFY(write(setsRoot + "/.hidden/secret_master.mp4", "hidden"));
+        QVERIFY(write(mediaRoot + "/djsquircle/models/weights_master.mp4", "models"));
+        QVERIFY(write(videosRoot + "/wan22-scratch.mp4", "raw-vid"));
+        QVERIFY(write(videosRoot + "/draft_web.mp4", "web-vid"));
+
+        // Scan across overlapping roots (setsRoot + mediaRoot + videosRoot): deduplicated, only 5 finished masters!
+        const QList<LocalStudioMedia> discovered =
+            ConnectorManager::scanLocalStudioLibrary({setsRoot, mediaRoot, videosRoot});
+        QCOMPARE(discovered.size(), 5);
+
+        // Verify sidecar manifest.json metadata & sibling thumbnail extraction.
+        const LocalStudioMedia *foundSol = nullptr;
+        const LocalStudioMedia *foundSkate = nullptr;
+        const LocalStudioMedia *foundOcme = nullptr;
+        for (const LocalStudioMedia &m : discovered) {
+            if (m.filePath == QFileInfo(solMaster).canonicalFilePath())
+                foundSol = &m;
+            else if (m.filePath == QFileInfo(skateArchival).canonicalFilePath())
+                foundSkate = &m;
+            else if (m.filePath == QFileInfo(ocmeMaster).canonicalFilePath())
+                foundOcme = &m;
+        }
+        QVERIFY(foundSol != nullptr);
+        QCOMPARE(foundSol->item.title, QString("The Tablet in the Loft (Wave 1 · VID-001)"));
+        QCOMPARE(foundSol->item.creator, QString("DJ Squircle Media Studio · Local Omarchy"));
+        QCOMPARE(foundSol->item.durationSec, 30);
+        QCOMPARE(foundSol->styleTheme, QString("swiss"));
+        QCOMPARE(foundSol->wave, QString("wave-01"));
+        QCOMPARE(foundSol->series, QString("ocme-100-library-wave-01"));
+        QVERIFY(foundSol->item.thumbnailUrl.endsWith("/contact_sheet_v1.png"));
+
+        QVERIFY(foundSkate != nullptr);
+        QCOMPARE(foundSkate->item.durationSec, 45);
+        QCOMPARE(foundSkate->item.creator, QString("DJ Squircle Media Studio · Local Omarchy"));
+
+        QVERIFY(foundOcme != nullptr);
+        QVERIFY(foundOcme->item.thumbnailUrl.endsWith("/poster_main.jpg"));
+
+        // 3. Security: path traversal, symlink escape, and non-media rejection in isSafeLocalMediaUrl.
+        const QString outsideMp4 = outsideDir + "/escape.mp4";
+        QVERIFY(write(outsideMp4, "outside-secret-video"));
+        const QString escapingLink = videosRoot + "/symlink_escape.mp4";
+        QVERIFY(QFile::link(outsideMp4, escapingLink));
+        const QStringList allowedRoots{setsRoot, mediaRoot, videosRoot};
+
+        QVERIFY(ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(solMaster).toString(), allowedRoots, true));
+        QVERIFY(ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(topVideo).toString(), allowedRoots, true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(solMaster).toString(), allowedRoots, false));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(solManifest).toString(), allowedRoots, true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(outsideMp4).toString(), allowedRoots, true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(escapingLink).toString(), allowedRoots, true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(
+            QStringLiteral("file://") + videosRoot + QStringLiteral("/../OutsideSecret/escape.mp4"),
+            allowedRoots, true));
+        QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(
+            QStringLiteral("file://") + videosRoot + QStringLiteral("/ocme-v2-trilogy/../../OutsideSecret/escape.mp4"),
+            allowedRoots, true));
+
+        // Symlink inside Videos pointing outside MUST NOT be discovered by scanLocalStudioLibrary either.
+        QCOMPARE(ConnectorManager::scanLocalStudioLibrary({videosRoot}).size(), 2);
+
+        // 4. Backend::syncLocalStudioPlaylistsFromRoots creates & updates deterministic Smart Channels
+        //    without clobbering user-created or default Smart Channels!
+        QTemporaryDir cfgDir;
+        Backend backend(cfgDir.path());
+        SmartChannel userCh;
+        userCh.id = QStringLiteral("smart-user-custom-mix");
+        userCh.title = QStringLiteral("My Custom User Mix");
+        MediaItem userTrack;
+        userTrack.id = QStringLiteral("yt-user1");
+        userTrack.connector = QStringLiteral("youtube");
+        userTrack.title = QStringLiteral("User Track");
+        userTrack.sourceUri = QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        userCh.items = {userTrack};
+        backend.saveSmartChannel(userCh);
+        QCOMPARE(backend.smartChannelCount(), 1);
+
+        const int syncedCount = backend.syncLocalStudioPlaylistsFromRoots(allowedRoots, /*silent=*/true);
+        QCOMPARE(syncedCount, 5);
+        QCOMPARE(backend.smartChannelCount(), 6); // 1 user + 5 deterministic local playlists
+        QCOMPARE(backend.localStudioChannelCount(), 5);
+
+        QVERIFY(backend.findSmartChannel("smart-user-custom-mix") != nullptr);
+        QCOMPARE(backend.findSmartChannel("smart-user-custom-mix")->items.size(), 1);
+        QVERIFY(backend.findSmartChannel("smart-local-djsquircle-all") != nullptr);
+        QCOMPARE(backend.findSmartChannel("smart-local-djsquircle-all")->items.size(), 3);
+        QVERIFY(backend.findSmartChannel("smart-local-solunaria-archive") != nullptr);
+        QCOMPARE(backend.findSmartChannel("smart-local-solunaria-archive")->items.size(), 1);
+        QVERIFY(backend.findSmartChannel("smart-local-action-sports") != nullptr);
+        QCOMPARE(backend.findSmartChannel("smart-local-action-sports")->items.size(), 1);
+        QVERIFY(backend.findSmartChannel("smart-local-ocme-trilogy") != nullptr);
+        QCOMPARE(backend.findSmartChannel("smart-local-ocme-trilogy")->items.size(), 2);
+        QVERIFY(backend.findSmartChannel("smart-local-videos") != nullptr);
+        QCOMPARE(backend.findSmartChannel("smart-local-videos")->items.size(), 2);
+
+        // Local category filter shows only LOCAL-badged smart channels.
+        backend.filteredChannels()->setCategoryFilter("local");
+        QCOMPARE(backend.filteredChannels()->rowCount(), 5);
+        backend.filteredChannels()->setCategoryFilter("all");
+
+        // Persistence across reload.
+        {
+            Backend reloaded(cfgDir.path());
+            QCOMPARE(reloaded.smartChannelCount(), 6);
+            QVERIFY(reloaded.findSmartChannel("smart-user-custom-mix") != nullptr);
+            QVERIFY(reloaded.findSmartChannel("smart-local-solunaria-archive") != nullptr);
+        }
+
+        // Adding another Solunaria master updates deterministic playlists in-place without duplicating or clobbering user channel.
+        QDir().mkpath(setsRoot + "/library-100/wave-01/vid-002/renders");
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-002/renders/master.mp4", "ep2-master"));
+        QVERIFY(write(setsRoot + "/library-100/wave-01/vid-002/manifest.json",
+                      R"JSON({"title":"The Prism Ledger (Wave 1 · VID-002)","durationSeconds":32})JSON"));
+        QCOMPARE(backend.syncLocalStudioPlaylistsFromRoots(allowedRoots, /*silent=*/true), 5);
+        QCOMPARE(backend.findSmartChannel("smart-local-solunaria-archive")->items.size(), 2);
+        QCOMPARE(backend.findSmartChannel("smart-local-djsquircle-all")->items.size(), 4);
+        QVERIFY(backend.findSmartChannel("smart-user-custom-mix") != nullptr);
+
+        // Removing the only Action Sports video cleanly drops smart-local-action-sports while leaving user & other channels intact.
+        QVERIFY(QFile::remove(skateArchival));
+        QCOMPARE(backend.syncLocalStudioPlaylistsFromRoots(allowedRoots, /*silent=*/true), 4);
+        QVERIFY(backend.findSmartChannel("smart-local-action-sports") == nullptr);
+        QVERIFY(backend.findSmartChannel("smart-user-custom-mix") != nullptr);
+
+        // 5. MCP tool `bezz_sync_local_studio_playlists` respects authority gates.
+        QTemporaryDir stDir, dataDir;
+        BezzController bezz(&backend, stDir.path(), dataDir.path(), true, false);
+        bezz.setDrivingMode("observe");
+        QVERIFY(!bezz.invokeMcpTool("bezz_sync_local_studio_playlists", {}).value("ok").toBool());
+        bezz.grantOsAgent("codrive", true, false, true, true, "agy", "gemini-pro");
+        const QJsonObject mcpRes = bezz.invokeMcpTool("bezz_sync_local_studio_playlists", {{"silent", true}});
+        QVERIFY(mcpRes.value("ok").toBool());
+        QVERIFY(mcpRes.contains("syncedPlaylists"));
     }
 };
 
