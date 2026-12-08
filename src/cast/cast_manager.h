@@ -89,6 +89,7 @@ private:
     void markProbeFinished();
 
     // Media URL resolution (direct HTTPS/HLS or local file via CastRelayServer).
+    void syncRelayApprovedRoots();
     QString resolveCastMediaUrl(bool *outIsLive = nullptr, QString *outTitle = nullptr,
                                 QString *outLocalFile = nullptr);
     void syncBackendMediaToActiveCast();

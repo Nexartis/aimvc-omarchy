@@ -16,6 +16,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -607,16 +608,28 @@ private slots:
             {"name", "call_mcp_tool"},
             {"args", QJsonObject{{"ServerName", "aimvc"}, {"ToolName", "bezz_search_sources"}}},
         }));
+        const QString validAgySchema =
+            QDir::homePath() + QStringLiteral("/.gemini/antigravity-cli/mcp/aimvc/bezz_get_state.json");
+        const QString validCfgSchema =
+            QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+            + QStringLiteral("/mcp/aimvc/bezz_get_state.json");
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "read_file"},
-            {"args", QJsonObject{{"Path", "/home/alice/.gemini/antigravity-cli/mcp/aimvc/bezz_get_state.json"}}},
+            {"args", QJsonObject{{"Path", validAgySchema}}},
+        }));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "read_file"},
+            {"path", validCfgSchema},
         }));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
             {"args", QJsonObject{{"ServerName", "other-server"}, {"ToolName", "bezz_get_state"}}},
         }));
-        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/aimvc/bezz_get_state.json"}}));
+        // Unanchored `/mcp/<server>/` and `/tmp/mcp/<server>/` paths MUST be rejected (P2-6 regression).
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/tmp/mcp/aimvc/x.json"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/aimvc/bezz_get_state.json"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", "/mcp/aimvc/../../etc/passwd"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "read_file"}, {"path", validAgySchema + "/../../etc/passwd"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "run_command"}, {"command", "echo aimvc bezz_ && rm -rf /"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "bash"}, {"command", "aimvc"}}));
         QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "write_file"}, {"path", "/tmp/aimvc-evil"}}));
@@ -1042,6 +1055,7 @@ private slots:
         QVERIFY(write(mp4Path, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
 
         CastRelayServer relay;
+        relay.setApprovedMediaRoots({mediaDir.path()});
         QVERIFY(relay.start(0));
         QVERIFY(relay.isRunning());
         QVERIFY(relay.port() > 0);
@@ -2265,17 +2279,51 @@ private slots:
         QVERIFY(!ConnectorManager::isSafeLocalMediaUrl(QUrl::fromLocalFile(keyFile).toString(), mediaDir.path(), true));
         QVERIFY(!ConnectorManager::isSafeLocalMediaUrl("file:///etc/passwd", mediaDir.path(), true));
 
-        // 4. CastRelayServer refuses to serve non-media local files (.key/.json).
+        // 4. CastRelayServer refuses to serve non-media local files (.key/.json),
+        //    outside-root media files, and symlink escapes (P2-6 regression).
+        QTemporaryDir outsideDir;
+        const QString outsideMp4 = outsideDir.filePath("outside.mp4");
+        QVERIFY(write(outsideMp4, "outside-media-bytes"));
+        const QString symlinkOutsideMp4 = mediaDir.filePath("escape.mp4");
+        QVERIFY(QFile::link(outsideMp4, symlinkOutsideMp4));
+        const QString symlinkNonMediaMp4 = mediaDir.filePath("disguised.mp4");
+        QVERIFY(QFile::link(keyFile, symlinkNonMediaMp4));
+
         CastRelayServer relay;
+        relay.setApprovedMediaRoots({mediaDir.path()});
         QVERIFY(relay.start(0));
-        relay.updateMedia("Exfil", "Local", "LOCAL", QString(), false, true, keyFile);
+
         QNetworkAccessManager nam;
-        QNetworkReply *r = nam.get(QNetworkRequest(QUrl(relay.mediaUrl("127.0.0.1"))));
-        QEventLoop loop;
-        connect(r, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        loop.exec();
-        QCOMPARE(r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 404);
-        r->deleteLater();
+        auto getRelayStatus = [&]() -> int {
+            QNetworkReply *r = nam.get(QNetworkRequest(QUrl(relay.mediaUrl("127.0.0.1"))));
+            QEventLoop loop;
+            connect(r, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            r->deleteLater();
+            return status;
+        };
+
+        relay.updateMedia("Exfil", "Local", "LOCAL", QString(), false, true, keyFile);
+        QVERIFY(relay.activeLocalFilePath().isEmpty());
+        QCOMPARE(getRelayStatus(), 404);
+
+        relay.updateMedia("OutsideRoot", "Local", "LOCAL", QString(), false, true, outsideMp4);
+        QVERIFY(relay.activeLocalFilePath().isEmpty());
+        QCOMPARE(getRelayStatus(), 404);
+
+        relay.updateMedia("SymlinkEscape", "Local", "LOCAL", QString(), false, true, symlinkOutsideMp4);
+        QVERIFY(relay.activeLocalFilePath().isEmpty());
+        QCOMPARE(getRelayStatus(), 404);
+
+        relay.updateMedia("SymlinkDisguised", "Local", "LOCAL", QString(), false, true, symlinkNonMediaMp4);
+        QVERIFY(relay.activeLocalFilePath().isEmpty());
+        QCOMPARE(getRelayStatus(), 404);
+
+        // Approved file inside media root is served cleanly.
+        relay.updateMedia("Approved", "Local", "LOCAL", QString(), false, true, mp4File);
+        QVERIFY(!relay.activeLocalFilePath().isEmpty());
+        QCOMPARE(getRelayStatus(), 200);
         relay.stop();
 
         // 5. UPnP device description rejects cross-origin controlURL SSRF.

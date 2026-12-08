@@ -69,6 +69,7 @@ CastManager::CastManager(Backend *backend, bool enableNetworkDiscovery, QObject 
     });
 
     if (m_backend) {
+        syncRelayApprovedRoots();
         connect(m_backend, &Backend::streamChanged, this, &CastManager::syncBackendMediaToActiveCast);
         connect(m_backend, &Backend::currentChannelChanged, this, &CastManager::syncBackendMediaToActiveCast);
         connect(m_backend, &Backend::playbackStateChanged, this, &CastManager::syncBackendMediaToActiveCast);
@@ -313,6 +314,19 @@ void CastManager::markProbeFinished() {
     }
 }
 
+void CastManager::syncRelayApprovedRoots() {
+    QStringList roots;
+    if (m_backend) {
+        if (auto *connectors = m_backend->connectors()) {
+            if (connectors->localMediaEnabled() && !connectors->localMediaDir().trimmed().isEmpty())
+                roots.append(connectors->localMediaDir().trimmed());
+        }
+        if (!m_backend->prerollDirectory().trimmed().isEmpty())
+            roots.append(m_backend->prerollDirectory().trimmed());
+    }
+    m_relay.setApprovedMediaRoots(roots);
+}
+
 QString CastManager::resolveCastMediaUrl(bool *outIsLive, QString *outTitle, QString *outLocalFile) {
     if (outIsLive)
         *outIsLive = false;
@@ -341,6 +355,7 @@ QString CastManager::resolveCastMediaUrl(bool *outIsLive, QString *outTitle, QSt
             return {};
         m_lanIp = CastRelayServer::detectLanIpv4();
         const QString host = !m_lanIp.isEmpty() ? m_lanIp : QStringLiteral("127.0.0.1");
+        syncRelayApprovedRoots();
         m_relay.updateMedia(m_backend->currentTitle(), m_backend->currentSubtitle(), m_backend->currentBadge(),
                             QString(), false, m_backend->playing(), localPath);
         updateQrForRelay();
@@ -401,6 +416,7 @@ bool CastManager::startLanWebCast() {
     QString title;
     QString localFile;
     const QString mediaUrl = resolveCastMediaUrl(&isLive, &title, &localFile);
+    syncRelayApprovedRoots();
     m_relay.updateMedia(title, m_backend ? m_backend->currentSubtitle() : QString(),
                         m_backend ? m_backend->currentBadge() : QStringLiteral("AIMVC"),
                         localFile.isEmpty() ? mediaUrl : QString(), isLive,
@@ -507,6 +523,7 @@ void CastManager::syncBackendMediaToActiveCast() {
 
     // Always keep LAN Web Receiver SSE clients in sync.
     if (m_relay.isRunning()) {
+        syncRelayApprovedRoots();
         m_relay.updateMedia(title, m_backend->currentSubtitle(), m_backend->currentBadge(),
                             localFile.isEmpty() ? mediaUrl : QString(), isLive,
                             m_backend->playing() || m_backend->playbackRequested(), localFile);
@@ -967,6 +984,7 @@ void CastManager::castPlay() {
         QNetworkReply *r = m_network.post(req, QByteArray());
         connect(r, &QNetworkReply::finished, r, &QNetworkReply::deleteLater);
     } else if (m_activeProtocol == QStringLiteral("web") && m_relay.isRunning() && m_backend) {
+        syncRelayApprovedRoots();
         m_relay.updateMedia(m_backend->currentTitle(), m_backend->currentSubtitle(), m_backend->currentBadge(),
                             m_backend->activeStreamUrl().isLocalFile() ? QString() : m_backend->activeStreamUrl().toString(),
                             m_backend->currentLive(), true,
@@ -996,6 +1014,7 @@ void CastManager::castPause() {
         QNetworkReply *r = m_network.post(req, QByteArray());
         connect(r, &QNetworkReply::finished, r, &QNetworkReply::deleteLater);
     } else if (m_activeProtocol == QStringLiteral("web") && m_relay.isRunning() && m_backend) {
+        syncRelayApprovedRoots();
         m_relay.updateMedia(m_backend->currentTitle(), m_backend->currentSubtitle(), m_backend->currentBadge(),
                             m_backend->activeStreamUrl().isLocalFile() ? QString() : m_backend->activeStreamUrl().toString(),
                             m_backend->currentLive(), false,

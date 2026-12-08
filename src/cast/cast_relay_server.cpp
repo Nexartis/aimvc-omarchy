@@ -23,14 +23,46 @@ constexpr qint64 kMediaChunkBytes = 64 * 1024;
 constexpr int kMaxConcurrentRelayConnections = 32;
 constexpr int kRelayHeaderTimeoutMs = 5000;
 
-bool isSafeRelayMediaFile(const QFileInfo &fi) {
-    if (!fi.exists() || !fi.isFile())
+bool isSafeRelayMediaFile(const QString &localFilePath, const QStringList &approvedRoots,
+                          QString *outCanonicalPath = nullptr) {
+    if (localFilePath.isEmpty() || approvedRoots.isEmpty())
         return false;
-    const QString s = fi.suffix().toLower();
-    return s == QStringLiteral("mp4") || s == QStringLiteral("mkv") || s == QStringLiteral("webm")
-           || s == QStringLiteral("mov") || s == QStringLiteral("m4v") || s == QStringLiteral("m3u8")
-           || s == QStringLiteral("ts") || s == QStringLiteral("mp3") || s == QStringLiteral("flac")
-           || s == QStringLiteral("ogg") || s == QStringLiteral("wav");
+    const QFileInfo rawFi(localFilePath);
+    const QString canonFile = rawFi.canonicalFilePath();
+    if (canonFile.isEmpty())
+        return false;
+    const QFileInfo canonFi(canonFile);
+    if (!canonFi.exists() || !canonFi.isFile())
+        return false;
+    const QString s = canonFi.suffix().toLower();
+    const bool allowedExt = s == QStringLiteral("mp4") || s == QStringLiteral("mkv")
+                            || s == QStringLiteral("webm") || s == QStringLiteral("mov")
+                            || s == QStringLiteral("m4v") || s == QStringLiteral("m3u8")
+                            || s == QStringLiteral("ts") || s == QStringLiteral("mp3")
+                            || s == QStringLiteral("flac") || s == QStringLiteral("ogg")
+                            || s == QStringLiteral("wav");
+    if (!allowedExt)
+        return false;
+
+    bool withinApprovedRoot = false;
+    for (const QString &root : approvedRoots) {
+        const QString trimmed = root.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        const QString canonRoot = QFileInfo(trimmed).canonicalFilePath();
+        if (canonRoot.isEmpty() || canonRoot == QStringLiteral("/"))
+            continue;
+        if (canonFile.startsWith(canonRoot + QLatin1Char('/'))) {
+            withinApprovedRoot = true;
+            break;
+        }
+    }
+    if (!withinApprovedRoot)
+        return false;
+
+    if (outCanonicalPath)
+        *outCanonicalPath = canonFile;
+    return true;
 }
 
 QString generateSessionToken() {
@@ -490,6 +522,14 @@ QString CastRelayServer::mediaUrl(const QString &hostIp) const {
         .arg(m_token);
 }
 
+void CastRelayServer::setApprovedMediaRoots(const QStringList &roots) {
+    m_approvedMediaRoots = roots;
+    if (!m_localFilePath.isEmpty()) {
+        QString canonPath;
+        m_localFilePath = isSafeRelayMediaFile(m_localFilePath, m_approvedMediaRoots, &canonPath) ? canonPath : QString();
+    }
+}
+
 void CastRelayServer::updateMedia(const QString &title, const QString &subtitle, const QString &badge,
                                   const QString &streamUrl, bool live, bool playing,
                                   const QString &localFilePath) {
@@ -501,8 +541,8 @@ void CastRelayServer::updateMedia(const QString &title, const QString &subtitle,
     m_playing = playing;
 
     if (!localFilePath.isEmpty()) {
-        const QFileInfo fi(localFilePath);
-        m_localFilePath = isSafeRelayMediaFile(fi) ? fi.canonicalFilePath() : QString();
+        QString canonPath;
+        m_localFilePath = isSafeRelayMediaFile(localFilePath, m_approvedMediaRoots, &canonPath) ? canonPath : QString();
     } else {
         m_localFilePath.clear();
     }
@@ -728,12 +768,13 @@ void CastRelayServer::sendSseHandshake(QTcpSocket *socket) {
 }
 
 void CastRelayServer::sendLocalMedia(QTcpSocket *socket, const QHash<QByteArray, QByteArray> &headers, bool headOnly) {
-    if (m_localFilePath.isEmpty()) {
+    QString canonPath;
+    if (m_localFilePath.isEmpty() || !isSafeRelayMediaFile(m_localFilePath, m_approvedMediaRoots, &canonPath)) {
         sendSimpleResponse(socket, 404, "Not Found", "text/plain", "No local file active\n");
         return;
     }
 
-    auto *file = new QFile(m_localFilePath);
+    auto *file = new QFile(canonPath);
     if (!file->open(QIODevice::ReadOnly)) {
         delete file;
         sendSimpleResponse(socket, 404, "Not Found", "text/plain", "Local file unreadable\n");
