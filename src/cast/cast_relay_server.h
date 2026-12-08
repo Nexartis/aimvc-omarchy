@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -40,6 +41,11 @@ public:
 
     QString receiverUrl(const QString &hostIp) const;
     QString mediaUrl(const QString &hostIp) const;
+
+    // Configure canonical root directories approved for local media relay over /media?t=...
+    void setApprovedMediaRoots(const QStringList &roots);
+    QStringList approvedMediaRoots() const { return m_approvedMediaRoots; }
+    QString activeLocalFilePath() const { return m_localFilePath; }
 
     // Update the currently broadcast stream metadata & push SSE update to all connected screens.
     void updateMedia(const QString &title, const QString &subtitle, const QString &badge,
@@ -89,4 +95,5 @@ private:
     bool m_live = false;
     bool m_playing = false;
     QString m_localFilePath;
+    QStringList m_approvedMediaRoots;
 };

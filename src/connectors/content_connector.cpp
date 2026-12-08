@@ -826,18 +826,19 @@ bool ConnectorManager::isSafeLocalMediaUrl(const QString &urlStr, const QString 
     const QUrl u(urlStr.trimmed());
     if (!u.isValid() || !u.isLocalFile())
         return false;
-    const QFileInfo fi(u.toLocalFile());
-    if (!fi.exists() || !fi.isFile() || !isAllowedLocalMediaSuffix(fi.suffix()))
-        return false;
     if (!localEnabled)
         return false;
+    const QFileInfo fi(u.toLocalFile());
     const QString canonFile = fi.canonicalFilePath();
     if (canonFile.isEmpty())
+        return false;
+    const QFileInfo canonFi(canonFile);
+    if (!canonFi.exists() || !canonFi.isFile() || !isAllowedLocalMediaSuffix(canonFi.suffix()))
         return false;
     if (localMediaDir.isEmpty())
         return false;
     const QString canonDir = QFileInfo(localMediaDir).canonicalFilePath();
-    if (canonDir.isEmpty() || !canonFile.startsWith(canonDir + QLatin1Char('/')))
+    if (canonDir.isEmpty() || canonDir == QStringLiteral("/") || !canonFile.startsWith(canonDir + QLatin1Char('/')))
         return false;
     return true;
 }

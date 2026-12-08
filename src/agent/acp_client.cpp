@@ -25,6 +25,63 @@ QJsonObject extractToolArgs(const QJsonObject &toolCall) {
     return {};
 }
 
+QString resolveCanonicalOrAncestorPath(const QString &rawPath) {
+    const QFileInfo fi(rawPath);
+    if (!fi.isAbsolute())
+        return {};
+    if (fi.exists())
+        return fi.canonicalFilePath();
+    if (fi.isSymLink())
+        return {};
+    QString cur = QDir::cleanPath(fi.absoluteFilePath());
+    QStringList tailParts;
+    while (!cur.isEmpty() && cur != QStringLiteral("/") && !QFileInfo::exists(cur)) {
+        const QFileInfo curFi(cur);
+        if (curFi.isSymLink())
+            return {};
+        tailParts.prepend(curFi.fileName());
+        const QString parent = curFi.path();
+        if (parent == cur)
+            break;
+        cur = parent;
+    }
+    const QString canonAncestor = QFileInfo(cur).canonicalFilePath();
+    if (canonAncestor.isEmpty())
+        return {};
+    if (tailParts.isEmpty())
+        return canonAncestor;
+    return QDir::cleanPath(canonAncestor + QLatin1Char('/') + tailParts.join(QLatin1Char('/')));
+}
+
+QStringList allowedMcpServerRoots(const QString &server) {
+    if (server.isEmpty() || server.contains(QLatin1Char('/')) || server.contains(QStringLiteral("..")))
+        return {};
+    QStringList candidates;
+    const QString home = QDir::homePath();
+    if (!home.isEmpty()) {
+        candidates << (home + QStringLiteral("/.gemini/antigravity-cli/mcp/") + server)
+                   << (home + QStringLiteral("/.gemini/antigravity/mcp/") + server)
+                   << (home + QStringLiteral("/.gemini/config/mcp/") + server);
+    }
+    const QString cfg = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    if (!cfg.isEmpty()) {
+        candidates << (cfg + QStringLiteral("/mcp/") + server)
+                   << (cfg + QStringLiteral("/opencode/mcp/") + server);
+    }
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (!data.isEmpty()) {
+        candidates << (data + QStringLiteral("/mcp/") + server)
+                   << (data + QStringLiteral("/opencode/mcp/") + server);
+    }
+    QStringList resolvedRoots;
+    for (const QString &cand : candidates) {
+        const QString r = resolveCanonicalOrAncestorPath(cand);
+        if (!r.isEmpty() && r != QStringLiteral("/"))
+            resolvedRoots.append(r.endsWith(QLatin1Char('/')) ? r : (r + QLatin1Char('/')));
+    }
+    return resolvedRoots;
+}
+
 } // namespace
 
 bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &toolPrefix,
@@ -70,22 +127,29 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
         return !server.isEmpty() && srv == server;
     }
 
-    // 3. Read-only MCP schema lookup inside `/mcp/<server>/` (with canonical symlink + extension check).
+    // 3. Read-only MCP schema lookup strictly anchored to canonical app-data / config MCP roots
+    //    (rejecting arbitrary `/tmp/mcp/<server>/...` paths and symlink escapes).
     if (effectiveName == QStringLiteral("read_file")) {
         const QString path = args.value(QStringLiteral("Path"))
                                  .toString(args.value(QStringLiteral("path"))
                                                .toString(toolCall.value(QStringLiteral("path")).toString()))
                                  .trimmed();
-        if (path.isEmpty() || path.contains(QStringLiteral("..")))
+        if (path.isEmpty() || path.contains(QStringLiteral("..")) || !QFileInfo(path).isAbsolute())
             return false;
-        const QString lowerPath = path.toLower();
-        const bool allowedExt = lowerPath.endsWith(QStringLiteral(".json"))
-                                || lowerPath.endsWith(QStringLiteral("/instructions.md"));
+        const QString resolvedPath = resolveCanonicalOrAncestorPath(path);
+        if (resolvedPath.isEmpty())
+            return false;
+        const QString lowerResolved = resolvedPath.toLower();
+        const bool allowedExt = lowerResolved.endsWith(QStringLiteral(".json"))
+                                || lowerResolved.endsWith(QStringLiteral("/instructions.md"));
         if (!allowedExt)
             return false;
-        const QFileInfo fi(path);
-        const QString checkPath = fi.exists() ? fi.canonicalFilePath().toLower() : lowerPath;
-        return !server.isEmpty() && checkPath.contains(QStringLiteral("/mcp/") + server + QStringLiteral("/"));
+        const QStringList roots = allowedMcpServerRoots(server);
+        for (const QString &root : roots) {
+            if (lowerResolved.startsWith(root.toLower()))
+                return true;
+        }
+        return false;
     }
 
     return false;
