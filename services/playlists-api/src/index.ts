@@ -133,10 +133,18 @@ function cleanHeaderValue(raw: string | null, maxLen: number): string {
 	return raw.trim().replace(/[\r\n\u0000-\u001F\u007F]/g, '').slice(0, maxLen);
 }
 
+function stripTrailingSlashes(value: string): string {
+	let end = value.length;
+	while (end > 0 && value.charCodeAt(end - 1) === 47) {
+		end--;
+	}
+	return end === value.length ? value : value.slice(0, end);
+}
+
 function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: string) {
 	const tags = safeJsonArray<string>(row.tags_json);
 	const sourceDomains = safeJsonArray<string>(row.source_domains_json);
-	const base = baseUrl.replace(/\/+$/, '');
+	const base = stripTrailingSlashes(baseUrl);
 	const obj: Record<string, unknown> = {
 		id: row.id,
 		slug: row.slug,
@@ -268,9 +276,8 @@ async function requireAuthorizedIdentity(
 		};
 	}
 
-	const sentinelBase = (env.SENTINEL_API_URL || 'https://sentinel.ocmeregistry.com').replace(
-		/\/+$/,
-		''
+	const sentinelBase = stripTrailingSlashes(
+		env.SENTINEL_API_URL || 'https://sentinel.ocmeregistry.com'
 	);
 	const apiBase = sentinelBase.endsWith('/api') ? sentinelBase : `${sentinelBase}/api`;
 
@@ -1231,7 +1238,7 @@ export default {
 		}
 
 		const url = new URL(request.url);
-		const path = url.pathname.replace(/\/+$/, '') || '/';
+		const path = stripTrailingSlashes(url.pathname) || '/';
 		const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
 		const authOpts = {
 			ip,
