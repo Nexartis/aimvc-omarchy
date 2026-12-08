@@ -138,6 +138,11 @@ bool ChannelFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &sour
     } else if (m_categoryFilter == QStringLiteral("smart")) {
         if (sourceModel()->data(idx, ChannelModel::KindRole).toString() != QStringLiteral("smart"))
             return false;
+    } else if (m_categoryFilter == QStringLiteral("local")) {
+        const QString badge = sourceModel()->data(idx, ChannelModel::BadgeRole).toString();
+        const QString id = sourceModel()->data(idx, ChannelModel::IdRole).toString();
+        if (badge != QStringLiteral("LOCAL") && !id.startsWith(QStringLiteral("smart-local-")))
+            return false;
     }
 
     if (m_searchQuery.isEmpty())

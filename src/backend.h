@@ -37,6 +37,7 @@ class Backend : public QObject {
     Q_PROPERTY(PlaylistItemsModel *editorModel READ editorModel CONSTANT)
     Q_PROPERTY(int totalChannelCount READ totalChannelCount NOTIFY channelsChanged)
     Q_PROPERTY(int smartChannelCount READ smartChannelCount NOTIFY channelsChanged)
+    Q_PROPERTY(int localStudioChannelCount READ localStudioChannelCount NOTIFY channelsChanged)
     Q_PROPERTY(int currentIndex READ currentIndex NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentChannelId READ currentChannelId NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentTitle READ currentTitle NOTIFY currentChannelChanged)
@@ -166,6 +167,7 @@ public:
     PlaylistItemsModel *editorModel() { return &m_editorModel; }
     int totalChannelCount() const { return static_cast<int>(m_channels.size()); }
     int smartChannelCount() const { return static_cast<int>(m_smartChannels.size()); }
+    int localStudioChannelCount() const;
     const QList<SmartChannel> &smartChannels() const { return m_smartChannels; }
     QStringList watchHistory() const { return m_watchHistory; }
 
@@ -298,6 +300,8 @@ public:
     Q_INVOKABLE void resetVolumeUnity();
     Q_INVOKABLE bool seedDefaultSmartChannelsIfMissing();
     Q_INVOKABLE int restoreDefaultSmartChannels();
+    Q_INVOKABLE int syncLocalStudioPlaylists(bool silent = false);
+    int syncLocalStudioPlaylistsFromRoots(const QStringList &roots, bool silent = false);
     Q_INVOKABLE void tuneSkinDefault(const QString &channelId, const QString &itemId = {},
                                      const QString &fallbackTitle = {}, const QString &fallbackCreator = {},
                                      const QString &fallbackSourceUri = {}, const QString &fallbackConnector = {},

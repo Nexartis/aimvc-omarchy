@@ -1,5 +1,6 @@
 #include "connectors/content_connector.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -16,6 +17,7 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QXmlStreamReader>
+#include <algorithm>
 #include <limits>
 #include <memory>
 
@@ -31,6 +33,201 @@ bool isAllowedLocalMediaSuffix(const QString &suffix) {
            || s == QStringLiteral("mov") || s == QStringLiteral("m4v") || s == QStringLiteral("m3u8")
            || s == QStringLiteral("mp3") || s == QStringLiteral("flac") || s == QStringLiteral("ogg")
            || s == QStringLiteral("wav");
+}
+
+bool isVideoFileSuffix(const QString &suffix) {
+    const QString s = suffix.toLower();
+    return s == QStringLiteral("mp4") || s == QStringLiteral("mkv") || s == QStringLiteral("webm")
+           || s == QStringLiteral("mov") || s == QStringLiteral("m4v");
+}
+
+bool isImageFileSuffix(const QString &suffix) {
+    const QString s = suffix.toLower();
+    return s == QStringLiteral("png") || s == QStringLiteral("jpg") || s == QStringLiteral("jpeg")
+           || s == QStringLiteral("webp");
+}
+
+bool isExcludedLocalDirName(const QString &dirName) {
+    if (dirName.isEmpty() || dirName.startsWith(QLatin1Char('.')))
+        return true;
+    const QString low = dirName.toLower();
+    return low == QStringLiteral("assets") || low == QStringLiteral("segments") || low == QStringLiteral("tmp")
+           || low == QStringLiteral("temp") || low == QStringLiteral("scratch") || low == QStringLiteral("cache")
+           || low == QStringLiteral("models") || low == QStringLiteral("__pycache__")
+           || low == QStringLiteral("node_modules") || low == QStringLiteral("takes")
+           || low == QStringLiteral("clips") || low == QStringLiteral("raw") || low == QStringLiteral("proxy")
+           || low == QStringLiteral("proxies") || low == QStringLiteral("captures");
+}
+
+bool isExcludedIntermediateFileName(const QString &lowerBase) {
+    static const QStringList kExcludedPrefixes = {
+        QStringLiteral("wan22-"),  QStringLiteral("wan22_"),  QStringLiteral("wan21-"),  QStringLiteral("wan21_"),
+        QStringLiteral("wan-"),    QStringLiteral("wan_"),    QStringLiteral("rife-"),   QStringLiteral("rife_"),
+        QStringLiteral("cap-"),    QStringLiteral("cap_"),    QStringLiteral("kf-"),     QStringLiteral("kf_"),
+        QStringLiteral("raw-"),    QStringLiteral("raw_"),    QStringLiteral("tmp-"),    QStringLiteral("tmp_"),
+        QStringLiteral("scratch-"), QStringLiteral("scratch_"), QStringLiteral("proof-"), QStringLiteral("proof_"),
+    };
+    for (const QString &p : kExcludedPrefixes) {
+        if (lowerBase.startsWith(p))
+            return true;
+    }
+    if (lowerBase.contains(QStringLiteral("wan22")) || lowerBase.contains(QStringLiteral("rife60"))
+        || lowerBase.contains(QStringLiteral("-rife-")) || lowerBase.contains(QStringLiteral("_rife_")))
+        return true;
+
+    static const QStringList kExcludedSuffixes = {
+        QStringLiteral("_x_cut"),  QStringLiteral("-x-cut"),  QStringLiteral("_xcut"),   QStringLiteral("-xcut"),
+        QStringLiteral("_x"),      QStringLiteral("-x"),      QStringLiteral("_web"),    QStringLiteral("-web"),
+        QStringLiteral("_ambient"), QStringLiteral("-ambient"), QStringLiteral("_preview"), QStringLiteral("-preview"),
+        QStringLiteral("_proxy"),  QStringLiteral("-proxy"),  QStringLiteral("_draft"),  QStringLiteral("-draft"),
+        QStringLiteral("_24fps"),  QStringLiteral("-24fps"),  QStringLiteral("_rife"),   QStringLiteral("-rife"),
+        QStringLiteral("_raw"),    QStringLiteral("-raw"),    QStringLiteral("_tmp"),    QStringLiteral("-tmp"),
+        QStringLiteral("_temp"),   QStringLiteral("-temp"),   QStringLiteral("_cut"),    QStringLiteral("-cut"),
+    };
+    for (const QString &s : kExcludedSuffixes) {
+        if (lowerBase.endsWith(s))
+            return true;
+    }
+    return false;
+}
+
+bool isExplicitMasterFileName(const QString &lowerBase) {
+    if (lowerBase == QStringLiteral("master"))
+        return true;
+    if (lowerBase.endsWith(QStringLiteral("_master")) || lowerBase.endsWith(QStringLiteral("-master"))
+        || lowerBase.contains(QStringLiteral("_master_")) || lowerBase.contains(QStringLiteral("-master-"))
+        || lowerBase.contains(QStringLiteral("_master-")) || lowerBase.contains(QStringLiteral("-master_")))
+        return true;
+    if (lowerBase.contains(QStringLiteral("_archival")) || lowerBase.contains(QStringLiteral("-archival"))
+        || lowerBase.startsWith(QStringLiteral("archival")))
+        return true;
+    if (lowerBase.contains(QStringLiteral("_1080p60")) || lowerBase.contains(QStringLiteral("-1080p60"))
+        || lowerBase.contains(QStringLiteral("_4k60")) || lowerBase.contains(QStringLiteral("-4k60"))
+        || lowerBase.contains(QStringLiteral("_2160p")) || lowerBase.contains(QStringLiteral("-2160p")))
+        return true;
+    if (lowerBase.endsWith(QStringLiteral("_final")) || lowerBase.endsWith(QStringLiteral("-final"))
+        || lowerBase.contains(QStringLiteral("-release")) || lowerBase.contains(QStringLiteral("_release")))
+        return true;
+    return false;
+}
+
+QString humanizeLocalTitle(const QString &rawName) {
+    QString s = rawName.trimmed();
+    static const QRegularExpression trailingTagRe(
+        QStringLiteral("(?:[-_](?:master|archival(?:[-_][a-z0-9]+)?|1080p60|4k60|2160p|final))$"),
+        QRegularExpression::CaseInsensitiveOption);
+    s.remove(trailingTagRe);
+    s.replace(QLatin1Char('_'), QLatin1Char(' '));
+    s.replace(QLatin1Char('-'), QLatin1Char(' '));
+    static const QRegularExpression multiSpace(QStringLiteral("\\s+"));
+    s = s.simplified();
+    if (s.isEmpty())
+        return rawName;
+
+    static const QSet<QString> kAcronyms = {
+        QStringLiteral("ocme"), QStringLiteral("aimvc"), QStringLiteral("dj"), QStringLiteral("m5"),
+        QStringLiteral("4k"),   QStringLiteral("hd"),    QStringLiteral("ai"), QStringLiteral("vr"),
+        QStringLiteral("ep"),   QStringLiteral("vid"),   QStringLiteral("v2"), QStringLiteral("v3"),
+        QStringLiteral("v4"),   QStringLiteral("v5"),    QStringLiteral("dsp"),
+    };
+    QStringList words = s.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    for (QString &w : words) {
+        const QString low = w.toLower();
+        if (kAcronyms.contains(low)) {
+            w = low.toUpper();
+        } else if (!w.isEmpty() && w.at(0).isLetter()) {
+            w[0] = w.at(0).toUpper();
+        }
+    }
+    return words.join(QLatin1Char(' '));
+}
+
+QJsonObject readJsonObjectFile(const QString &path) {
+    QFile f(path);
+    if (!f.exists() || f.size() <= 0 || f.size() > 2 * 1024 * 1024)
+        return {};
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return {};
+    return doc.object();
+}
+
+QString findSiblingThumbnail(const QString &dirPath, const QString &canonRoot) {
+    const QDir dir(dirPath);
+    if (!dir.exists())
+        return {};
+    const QFileInfoList files = dir.entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+    QString bestPath;
+    int bestPriority = 0;
+    for (const QFileInfo &fi : files) {
+        if (!isImageFileSuffix(fi.suffix()))
+            continue;
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty())
+            continue;
+        if (!canonRoot.isEmpty() && !canon.startsWith(canonRoot + QLatin1Char('/')))
+            continue;
+        const QString low = fi.completeBaseName().toLower();
+        int prio = 0;
+        if (low.contains(QStringLiteral("poster")))
+            prio = 3;
+        else if (low.contains(QStringLiteral("thumb")))
+            prio = 2;
+        else if (low.contains(QStringLiteral("contact_sheet")) || low.contains(QStringLiteral("contact-sheet")))
+            prio = 1;
+        if (prio > bestPriority) {
+            bestPriority = prio;
+            bestPath = canon;
+        }
+    }
+    return bestPath.isEmpty() ? QString() : QUrl::fromLocalFile(bestPath).toString();
+}
+
+QString firstNonEmptyString(const std::initializer_list<QString> &candidates) {
+    for (const QString &c : candidates) {
+        const QString t = c.trimmed();
+        if (!t.isEmpty())
+            return t;
+    }
+    return {};
+}
+
+bool isPathWithinCanonicalRoot(const QString &canonFile, const QString &canonRoot) {
+    if (canonFile.isEmpty() || canonRoot.isEmpty())
+        return false;
+    return canonFile.startsWith(canonRoot + QLatin1Char('/'));
+}
+
+void collectManifestMasterPaths(const QString &dirPath, const QString &canonRoot, QSet<QString> *outMasters) {
+    static const QStringList kSidecars = {
+        QStringLiteral("manifest.json"),
+        QStringLiteral("receipt.json"),
+        QStringLiteral("render-receipt.json"),
+    };
+    for (const QString &name : kSidecars) {
+        const QJsonObject obj = readJsonObjectFile(dirPath + QLatin1Char('/') + name);
+        if (obj.isEmpty())
+            continue;
+        const QStringList pathKeys = {
+            QStringLiteral("outputMasterPath"),
+            QStringLiteral("studioMasterPath"),
+            QStringLiteral("masterPath"),
+        };
+        for (const QString &k : pathKeys) {
+            const QString p = obj.value(k).toString().trimmed();
+            if (p.isEmpty())
+                continue;
+            const QFileInfo fi(p);
+            if (!fi.exists() || !fi.isFile())
+                continue;
+            const QString canon = fi.canonicalFilePath();
+            if (isPathWithinCanonicalRoot(canon, canonRoot))
+                outMasters->insert(canon);
+        }
+    }
 }
 
 bool isPrivateOrLoopbackHost(const QString &host) {
@@ -717,6 +914,363 @@ QList<MediaItem> ConnectorManager::scanLocalFolder(const QString &dirPath, const
     return out;
 }
 
+QStringList ConnectorManager::approvedLocalMediaRoots(const QString &localMediaDir) {
+    QStringList rawCandidates;
+    if (!localMediaDir.trimmed().isEmpty())
+        rawCandidates << localMediaDir.trimmed();
+    const QString home = QDir::homePath();
+    if (!home.isEmpty()) {
+        rawCandidates << (home + QStringLiteral("/Media/djsquircle/sets"));
+        rawCandidates << (home + QStringLiteral("/Media"));
+        rawCandidates << (home + QStringLiteral("/Videos"));
+    }
+    const QString movies = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation).trimmed();
+    if (!movies.isEmpty())
+        rawCandidates << movies;
+
+    QStringList out;
+    QSet<QString> seen;
+    for (const QString &cand : rawCandidates) {
+        const QFileInfo fi(cand);
+        if (!fi.exists() || !fi.isDir())
+            continue;
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty() || seen.contains(canon))
+            continue;
+        seen.insert(canon);
+        out.append(canon);
+    }
+    return out;
+}
+
+bool ConnectorManager::isFinishedLocalMaster(const QString &filePath, const QString &rootPath,
+                                             const QSet<QString> &manifestMasterPaths) {
+    const QFileInfo fi(filePath);
+    if (!isVideoFileSuffix(fi.suffix()))
+        return false;
+
+    const QString canonFile = fi.exists() ? fi.canonicalFilePath() : QDir::cleanPath(filePath);
+    const QString canonRoot = (!rootPath.isEmpty() && QFileInfo::exists(rootPath))
+                                  ? QFileInfo(rootPath).canonicalFilePath()
+                                  : QDir::cleanPath(rootPath);
+
+    QString checkPath = canonFile;
+    if (!canonRoot.isEmpty() && checkPath.startsWith(canonRoot + QLatin1Char('/')))
+        checkPath = checkPath.mid(canonRoot.size() + 1);
+
+    const QStringList parts = checkPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return false;
+
+    // Inspect directory components (all except final filename).
+    for (int i = 0; i < parts.size() - 1; ++i) {
+        if (isExcludedLocalDirName(parts.at(i)))
+            return false;
+    }
+
+    const QString fileName = parts.last();
+    if (fileName.startsWith(QLatin1Char('.')))
+        return false;
+
+    const QString lowerBase = fi.completeBaseName().toLower();
+    if (lowerBase.isEmpty() || isExcludedIntermediateFileName(lowerBase))
+        return false;
+
+    if (!canonFile.isEmpty() && manifestMasterPaths.contains(canonFile))
+        return true;
+
+    if (isExplicitMasterFileName(lowerBase))
+        return true;
+
+    // Allow top-level (or 1-level album subfolder) finished videos inside a Videos root.
+    const int dirDepth = static_cast<int>(parts.size()) - 1;
+    const QString rootName = canonRoot.isEmpty() ? QString() : QFileInfo(canonRoot).fileName().toLower();
+    if (rootName == QStringLiteral("videos") && dirDepth <= 1)
+        return true;
+    if (canonRoot.isEmpty()) {
+        const QString lowerFull = canonFile.toLower();
+        const qsizetype vIdx = lowerFull.indexOf(QStringLiteral("/videos/"));
+        if (vIdx >= 0) {
+            const QString afterVideos = lowerFull.mid(vIdx + 8);
+            if (afterVideos.count(QLatin1Char('/')) <= 1)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+QList<LocalStudioMedia> ConnectorManager::scanLocalStudioLibrary(const QStringList &roots, const QString &query,
+                                                                 int limit) {
+    QList<LocalStudioMedia> out;
+    if (limit <= 0)
+        return out;
+
+    const QStringList terms =
+        query.trimmed().toLower().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+
+    QSet<QString> seenFiles;
+    QSet<QString> visitedDirs;
+    QStringList canonicalRoots;
+    {
+        QSet<QString> seenRoots;
+        for (const QString &r : roots) {
+            const QFileInfo rfi(r.trimmed());
+            if (!rfi.exists() || !rfi.isDir())
+                continue;
+            const QString canon = rfi.canonicalFilePath();
+            if (!canon.isEmpty() && !seenRoots.contains(canon)) {
+                seenRoots.insert(canon);
+                canonicalRoots.append(canon);
+            }
+        }
+    }
+
+    auto buildEntry = [](const QFileInfo &fi, const QString &canonFile, const QString &canonRoot) -> LocalStudioMedia {
+        LocalStudioMedia entry;
+        entry.filePath = canonFile;
+        entry.rootPath = canonRoot;
+
+        const QDir fileDir = fi.dir();
+        const QString fileDirCanon = QFileInfo(fileDir.absolutePath()).canonicalFilePath();
+        QDir setDirObj = fileDir;
+        if (fileDir.dirName().compare(QStringLiteral("renders"), Qt::CaseInsensitive) == 0) {
+            QDir parentDir = fileDir;
+            if (parentDir.cdUp()) {
+                const QString parentCanon = QFileInfo(parentDir.absolutePath()).canonicalFilePath();
+                if (parentCanon == canonRoot || isPathWithinCanonicalRoot(parentCanon, canonRoot))
+                    setDirObj = parentDir;
+            }
+        }
+        const QString setDirCanon = QFileInfo(setDirObj.absolutePath()).canonicalFilePath();
+        entry.setDir = setDirCanon.isEmpty() ? fileDirCanon : setDirCanon;
+        entry.setSlug = QFileInfo(entry.setDir).fileName();
+
+        // Load sibling and parent-level sidecar JSON (manifest.json / receipt.json / render-receipt.json).
+        QJsonObject manifest = readJsonObjectFile(fileDirCanon + QStringLiteral("/manifest.json"));
+        if (manifest.isEmpty() && !entry.setDir.isEmpty() && entry.setDir != fileDirCanon)
+            manifest = readJsonObjectFile(entry.setDir + QStringLiteral("/manifest.json"));
+
+        QJsonObject receipt = readJsonObjectFile(fileDirCanon + QStringLiteral("/receipt.json"));
+        if (receipt.isEmpty())
+            receipt = readJsonObjectFile(fileDirCanon + QStringLiteral("/render-receipt.json"));
+        if (receipt.isEmpty() && !entry.setDir.isEmpty() && entry.setDir != fileDirCanon) {
+            receipt = readJsonObjectFile(entry.setDir + QStringLiteral("/receipt.json"));
+            if (receipt.isEmpty())
+                receipt = readJsonObjectFile(entry.setDir + QStringLiteral("/render-receipt.json"));
+        }
+
+        const QJsonObject studioMeta = manifest.value(QStringLiteral("studioMeta")).toObject();
+        const QString lowerCanon = canonFile.toLower();
+        const bool underDjSquircle = lowerCanon.contains(QStringLiteral("/djsquircle/"))
+                                     || !studioMeta.isEmpty()
+                                     || manifest.value(QStringLiteral("hudBottomLeft"))
+                                            .toString()
+                                            .contains(QStringLiteral("DJ SQUIRCLE"), Qt::CaseInsensitive);
+        entry.isStudioSet = underDjSquircle;
+
+        QString title = firstNonEmptyString({
+            manifest.value(QStringLiteral("title")).toString(),
+            studioMeta.value(QStringLiteral("title")).toString(),
+            receipt.value(QStringLiteral("title")).toString(),
+        });
+        if (title.isEmpty()) {
+            const QString slugFallback =
+                fi.completeBaseName().compare(QStringLiteral("master"), Qt::CaseInsensitive) == 0 && !entry.setSlug.isEmpty()
+                    ? entry.setSlug
+                    : fi.completeBaseName();
+            title = humanizeLocalTitle(slugFallback);
+        }
+
+        QString creator = firstNonEmptyString({
+            manifest.value(QStringLiteral("creator")).toString(),
+            manifest.value(QStringLiteral("author")).toString(),
+            studioMeta.value(QStringLiteral("creator")).toString(),
+            receipt.value(QStringLiteral("creator")).toString(),
+        });
+        if (creator.isEmpty()) {
+            creator = underDjSquircle ? QStringLiteral("DJ Squircle Media Studio · Local Omarchy")
+                                      : QStringLiteral("Local Library");
+        }
+
+        int durationSec = 0;
+        if (manifest.contains(QStringLiteral("durationSeconds")))
+            durationSec = qRound(manifest.value(QStringLiteral("durationSeconds")).toDouble(0.0));
+        else if (manifest.contains(QStringLiteral("durationSec")))
+            durationSec = qRound(manifest.value(QStringLiteral("durationSec")).toDouble(0.0));
+        else if (manifest.contains(QStringLiteral("duration")))
+            durationSec = qRound(manifest.value(QStringLiteral("duration")).toDouble(0.0));
+        else if (receipt.contains(QStringLiteral("durationSeconds")))
+            durationSec = qRound(receipt.value(QStringLiteral("durationSeconds")).toDouble(0.0));
+
+        entry.styleTheme = firstNonEmptyString({
+            manifest.value(QStringLiteral("styleTheme")).toString(),
+            studioMeta.value(QStringLiteral("styleTheme")).toString(),
+            manifest.value(QStringLiteral("style")).toString(),
+        });
+
+        entry.wave = firstNonEmptyString({
+            manifest.value(QStringLiteral("wave")).toString(),
+            studioMeta.value(QStringLiteral("wave")).toString(),
+        });
+        if (entry.wave.isEmpty()) {
+            static const QRegularExpression waveRe(QStringLiteral("(wave[-_]\\d+)"),
+                                                   QRegularExpression::CaseInsensitiveOption);
+            const QRegularExpressionMatch wm = waveRe.match(canonFile);
+            if (wm.hasMatch())
+                entry.wave = wm.captured(1).toLower();
+        }
+
+        entry.series = firstNonEmptyString({
+            manifest.value(QStringLiteral("series")).toString(),
+            studioMeta.value(QStringLiteral("series")).toString(),
+            manifest.value(QStringLiteral("collection")).toString(),
+            studioMeta.value(QStringLiteral("universePackId")).toString(),
+            studioMeta.value(QStringLiteral("worldId")).toString(),
+        });
+
+        entry.collectionTag = firstNonEmptyString({
+            studioMeta.value(QStringLiteral("genre")).toString(),
+            manifest.value(QStringLiteral("genre")).toString(),
+            manifest.value(QStringLiteral("hudTopRight")).toString(),
+            receipt.value(QStringLiteral("setSlug")).toString(),
+        });
+
+        // Resolve thumbnail from manifest explicit path (if inside canonical root) or sibling poster/thumb/contact_sheet.
+        QString thumbUrl;
+        const QStringList thumbKeys = {
+            QStringLiteral("outputPosterPath"),
+            QStringLiteral("posterPath"),
+            QStringLiteral("thumbnailPath"),
+            QStringLiteral("outputContactSheetPath"),
+        };
+        for (const QString &tk : thumbKeys) {
+            const QString candPath = manifest.value(tk).toString().trimmed();
+            if (candPath.isEmpty())
+                continue;
+            const QFileInfo tfi(candPath);
+            if (!tfi.exists() || !tfi.isFile() || !isImageFileSuffix(tfi.suffix()))
+                continue;
+            const QString tCanon = tfi.canonicalFilePath();
+            if (isPathWithinCanonicalRoot(tCanon, canonRoot)) {
+                thumbUrl = QUrl::fromLocalFile(tCanon).toString();
+                break;
+            }
+        }
+        if (thumbUrl.isEmpty())
+            thumbUrl = findSiblingThumbnail(fileDirCanon, canonRoot);
+        if (thumbUrl.isEmpty() && !entry.setDir.isEmpty() && entry.setDir != fileDirCanon)
+            thumbUrl = findSiblingThumbnail(entry.setDir, canonRoot);
+
+        const QByteArray pathHash =
+            QCryptographicHash::hash(canonFile.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+
+        MediaItem item;
+        item.id = QStringLiteral("local-") + QString::fromLatin1(pathHash);
+        item.connector = QStringLiteral("local");
+        item.title = title;
+        item.creator = creator;
+        item.durationSec = qMax(0, durationSec);
+        item.thumbnailUrl = thumbUrl;
+        item.sourceUri = QUrl::fromLocalFile(canonFile).toString();
+        item.playableUrl = item.sourceUri;
+        item.channelRef = entry.series.isEmpty() ? entry.setSlug : entry.series;
+        item.live = false;
+        entry.item = item;
+        return entry;
+    };
+
+    std::function<void(const QString &, const QString &, int)> walkDir =
+        [&](const QString &dirPath, const QString &canonRoot, int depth) {
+            if (depth > 8)
+                return;
+            const QFileInfo dfi(dirPath);
+            if (!dfi.exists() || !dfi.isDir())
+                return;
+            const QString canonDir = dfi.canonicalFilePath();
+            if (canonDir.isEmpty())
+                return;
+            if (canonDir != canonRoot && !isPathWithinCanonicalRoot(canonDir, canonRoot))
+                return;
+            if (visitedDirs.contains(canonDir))
+                return;
+            visitedDirs.insert(canonDir);
+
+            QSet<QString> manifestMasters;
+            collectManifestMasterPaths(canonDir, canonRoot, &manifestMasters);
+            QDir parentDir(canonDir);
+            if (parentDir.cdUp()) {
+                const QString parentCanon = QFileInfo(parentDir.absolutePath()).canonicalFilePath();
+                if (parentCanon == canonRoot || isPathWithinCanonicalRoot(parentCanon, canonRoot))
+                    collectManifestMasterPaths(parentCanon, canonRoot, &manifestMasters);
+            }
+
+            const QDir dir(canonDir);
+            const QFileInfoList entries =
+                dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+            for (const QFileInfo &efi : entries) {
+                const QString name = efi.fileName();
+                if (name.startsWith(QLatin1Char('.')))
+                    continue;
+                if (efi.isDir()) {
+                    if (isExcludedLocalDirName(name))
+                        continue;
+                    walkDir(efi.absoluteFilePath(), canonRoot, depth + 1);
+                    continue;
+                }
+                if (!efi.isFile() || !isVideoFileSuffix(efi.suffix()))
+                    continue;
+                const QString canonFile = efi.canonicalFilePath();
+                if (canonFile.isEmpty() || seenFiles.contains(canonFile))
+                    continue;
+                if (!isPathWithinCanonicalRoot(canonFile, canonRoot))
+                    continue;
+                if (!isFinishedLocalMaster(canonFile, canonRoot, manifestMasters))
+                    continue;
+
+                LocalStudioMedia media = buildEntry(efi, canonFile, canonRoot);
+                if (!terms.isEmpty()) {
+                    const QString hay = (media.item.title + QLatin1Char(' ') + media.item.creator + QLatin1Char(' ')
+                                         + media.setSlug + QLatin1Char(' ') + media.series + QLatin1Char(' ')
+                                         + media.wave + QLatin1Char(' ') + media.styleTheme + QLatin1Char(' ')
+                                         + media.collectionTag + QLatin1Char(' ') + efi.completeBaseName())
+                                            .toLower();
+                    bool allMatch = true;
+                    for (const QString &t : terms) {
+                        if (!hay.contains(t)) {
+                            allMatch = false;
+                            break;
+                        }
+                    }
+                    if (!allMatch)
+                        continue;
+                }
+
+                seenFiles.insert(canonFile);
+                out.append(media);
+            }
+        };
+
+    for (const QString &canonRoot : canonicalRoots)
+        walkDir(canonRoot, canonRoot, 0);
+
+    std::sort(out.begin(), out.end(), [](const LocalStudioMedia &a, const LocalStudioMedia &b) {
+        return a.filePath < b.filePath;
+    });
+    if (out.size() > limit)
+        out = out.mid(0, limit);
+    return out;
+}
+
+QList<MediaItem> ConnectorManager::scanLocalStudioItems(const QStringList &roots, const QString &query, int limit) {
+    const QList<LocalStudioMedia> discovered = scanLocalStudioLibrary(roots, query, limit);
+    QList<MediaItem> items;
+    items.reserve(discovered.size());
+    for (const LocalStudioMedia &m : discovered)
+        items.append(m.item);
+    return items;
+}
+
 void ConnectorManager::searchIptvOrgAsync(const QString &query, int limit,
                                           std::function<void(const QList<MediaItem> &)> cb) {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -823,24 +1377,46 @@ bool ConnectorManager::isSafePublicHttpsUrl(const QUrl &url) {
 }
 
 bool ConnectorManager::isSafeLocalMediaUrl(const QString &urlStr, const QString &localMediaDir, bool localEnabled) {
-    const QUrl u(urlStr.trimmed());
-    if (!u.isValid() || !u.isLocalFile())
-        return false;
     if (!localEnabled)
         return false;
-    const QFileInfo fi(u.toLocalFile());
+    return isSafeLocalMediaUrl(urlStr, approvedLocalMediaRoots(localMediaDir), localEnabled);
+}
+
+bool ConnectorManager::isSafeLocalMediaUrl(const QString &urlStr, const QStringList &allowedRoots, bool localEnabled) {
+    if (!localEnabled)
+        return false;
+    const QString trimmed = urlStr.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QLatin1Char('\0')))
+        return false;
+    const QUrl u(trimmed);
+    if (!u.isValid() || !u.isLocalFile() || u.scheme().compare(QStringLiteral("file"), Qt::CaseInsensitive) != 0)
+        return false;
+    const QString localPath = u.toLocalFile();
+    if (localPath.isEmpty() || localPath.contains(QLatin1Char('\0')))
+        return false;
+    // Explicitly reject path traversal segments before canonicalization.
+    const QStringList rawSegments = localPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (rawSegments.contains(QStringLiteral("..")))
+        return false;
+    const QFileInfo fi(localPath);
     const QString canonFile = fi.canonicalFilePath();
     if (canonFile.isEmpty())
         return false;
     const QFileInfo canonFi(canonFile);
     if (!canonFi.exists() || !canonFi.isFile() || !isAllowedLocalMediaSuffix(canonFi.suffix()))
         return false;
-    if (localMediaDir.isEmpty())
-        return false;
-    const QString canonDir = QFileInfo(localMediaDir).canonicalFilePath();
-    if (canonDir.isEmpty() || canonDir == QStringLiteral("/") || !canonFile.startsWith(canonDir + QLatin1Char('/')))
-        return false;
-    return true;
+    for (const QString &root : allowedRoots) {
+        const QString r = root.trimmed();
+        if (r.isEmpty())
+            continue;
+        const QFileInfo rfi(r);
+        if (!rfi.exists() || !rfi.isDir())
+            continue;
+        const QString canonDir = rfi.canonicalFilePath();
+        if (!canonDir.isEmpty() && canonDir != QStringLiteral("/") && canonFile.startsWith(canonDir + QLatin1Char('/')))
+            return true;
+    }
+    return false;
 }
 
 void ConnectorManager::searchAsync(const QString &query, const QStringList &connectors, int limitPerSource,
@@ -911,7 +1487,10 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
     const bool useLocal = wanted.contains(QStringLiteral("local")) && m_localMediaEnabled;
 
     if (useLocal) {
-        state->localItems = scanLocalFolder(m_localMediaDir, trimmed, limitPerSource);
+        const QList<MediaItem> studioItems =
+            scanLocalStudioItems(approvedLocalMediaRoots(m_localMediaDir), trimmed, limitPerSource);
+        const QList<MediaItem> folderItems = scanLocalFolder(m_localMediaDir, trimmed, limitPerSource);
+        state->localItems = deduplicateAndInterleave({studioItems, folderItems}).mid(0, limitPerSource);
         if (!state->localItems.isEmpty())
             state->notes << QStringLiteral("Local (%1)").arg(state->localItems.size());
     }

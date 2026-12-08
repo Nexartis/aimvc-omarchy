@@ -248,6 +248,8 @@ Basic.ApplicationWindow {
             volOsdTimer.restart()
         } else if (actionId === "restoreDefaults") {
             backend.restoreDefaultSmartChannels()
+        } else if (actionId === "syncLocalStudio") {
+            backend.syncLocalStudioPlaylists(false)
         } else if (actionId === "cast") {
             castSheet.open()
         } else if (actionId === "shareVideo") {
@@ -1745,6 +1747,13 @@ Basic.ApplicationWindow {
             description: qsTr("Allow Bezz to include local video files from your home folder")
             checked: bezz.localMediaEnabled
             onToggled: function(val) { bezz.localMediaEnabled = val }
+        }
+
+        ActionButton {
+            variant: "subtle"
+            iconName: "refresh"
+            text: qsTr("Sync local studio playlists")
+            onClicked: backend.syncLocalStudioPlaylists(false)
         }
 
         Rectangle {
