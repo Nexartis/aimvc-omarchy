@@ -4,6 +4,7 @@ import {
 	isSafeMediaUrl,
 	buildFtsMatchQuery,
 	normalizeTag,
+	slugify,
 	validateAndNormalizePlaylist,
 	validateRatingInput,
 	validateCommentInput
@@ -29,6 +30,10 @@ test('buildFtsMatchQuery sanitizes punctuation safely for FTS5', () => {
 test('normalizeTag cleans tags cleanly', () => {
 	assert.equal(normalizeTag('  e/acc  '), 'e/acc');
 	assert.equal(normalizeTag('Omarchy Linux!!'), 'omarchy-linux');
+	assert.equal(normalizeTag('---e/acc---'), 'e/acc');
+	assert.equal(normalizeTag('-'.repeat(50000)), '');
+	assert.equal(slugify('---Hello World---'), 'hello-world');
+	assert.equal(slugify('-'.repeat(50000)), 'playlist');
 });
 
 test('validateAndNormalizePlaylist normalizes full metadata & strips unsafe local tracks', () => {

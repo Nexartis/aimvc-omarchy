@@ -97,21 +97,31 @@ export function isSafeMediaUrl(raw: unknown): boolean {
 	return true;
 }
 
+function trimEdgeHyphens(value: string): string {
+	let start = 0;
+	let end = value.length;
+	while (start < end && value.charCodeAt(start) === 45) {
+		start++;
+	}
+	while (end > start && value.charCodeAt(end - 1) === 45) {
+		end--;
+	}
+	return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 export function normalizeTag(raw: string): string {
-	return raw
+	const collapsed = raw
 		.trim()
 		.toLowerCase()
-		.replace(/[^a-z0-9/+_-]+/g, '-')
-		.replace(/^-+|-+$/g, '')
-		.slice(0, 32);
+		.replace(/[^a-z0-9/+_-]+/g, '-');
+	return trimEdgeHyphens(collapsed).slice(0, 32);
 }
 
 export function slugify(input: string): string {
-	const base = input
+	const collapsed = input
 		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-+|-+$/g, '')
-		.slice(0, 48);
+		.replace(/[^a-z0-9]+/g, '-');
+	const base = trimEdgeHyphens(collapsed).slice(0, 48);
 	return base || 'playlist';
 }
 
