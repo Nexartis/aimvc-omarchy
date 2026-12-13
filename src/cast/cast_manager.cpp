@@ -331,7 +331,7 @@ QString CastManager::resolveCastMediaUrl(bool *outIsLive, QString *outTitle, QSt
     if (outIsLive)
         *outIsLive = false;
     if (outTitle)
-        *outTitle = QStringLiteral("AI Music Video Channel");
+        *outTitle = QStringLiteral("Omarchy Rocks");
     if (outLocalFile)
         *outLocalFile = QString();
 
@@ -418,7 +418,7 @@ bool CastManager::startLanWebCast() {
     const QString mediaUrl = resolveCastMediaUrl(&isLive, &title, &localFile);
     syncRelayApprovedRoots();
     m_relay.updateMedia(title, m_backend ? m_backend->currentSubtitle() : QString(),
-                        m_backend ? m_backend->currentBadge() : QStringLiteral("AIMVC"),
+                        m_backend ? m_backend->currentBadge() : QStringLiteral("OMARCHY ROCKS"),
                         localFile.isEmpty() ? mediaUrl : QString(), isLive,
                         m_backend ? (m_backend->playing() || m_backend->playbackRequested()) : true, localFile);
 

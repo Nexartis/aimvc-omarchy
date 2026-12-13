@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-aimvc-omarchy — Complete End-to-End OAEI (Omarchy Agent Experience Infrastructure) QA Harness.
+omarchy-rocks — Complete End-to-End OAEI (Omarchy Agent Experience Infrastructure) QA Harness.
 
-Exercises every live OAEI surface against the running `aimvc` desktop app:
+Exercises every live OAEI surface against the running `omarchy-rocks` desktop app:
   1. Process, XDG 0600 secrets, Hyprland Wayland window, journald 0-QML-warnings, MPRIS2 D-Bus
   2. Loopback HTTP MCP security (401 auth, 403 CSRF Origin, 403 DNS-rebind Host) & JSON Schema audit
   3. Single-binary `--mcp-bridge` stdio transport parity (autonomous runtime.json + token discovery)
-  4. Host OS agent registration (`agy mcp list`) & consent migration (`mcpServerName == "aimvc"`)
+  4. Host OS agent registration (`agy mcp list`) & consent migration (`mcpServerName == "omarchy-rocks"`)
   5. Live Bezz MCP tools E2E round-trip (state, channels, search, create, expand, merge, tune+decode,
      playback controls + home, Co-Drive delete confirmation gate + cleanup)
   6. Multi-protocol LAN Casting OAEI tools + opt-in LAN Web Receiver security (403/200/OPTIONS CORS)
@@ -14,7 +14,7 @@ Exercises every live OAEI surface against the running `aimvc` desktop app:
   8. Offscreen multi-aspect layout smoke (`QT_QPA_PLATFORM=offscreen` zero-warning check)
 
 Usage:
-  ./bin/qa-oaei [--skip-acp] [--skip-playback] [--skip-visual] [--binary /path/to/aimvc]
+  ./bin/qa-oaei [--skip-acp] [--skip-playback] [--skip-visual] [--binary /path/to/omarchy-rocks]
 """
 
 from __future__ import annotations
@@ -64,6 +64,7 @@ EXPECTED_TOOLS = {
     "bezz_reorder_channels",
     "bezz_play_playlist_track",
     "bezz_undo_playlist_change",
+    "bezz_sync_local_studio_playlists",
 }
 
 
@@ -99,10 +100,10 @@ def xdg_path(env_key: str, fallback_rel: str) -> Path:
 
 
 def load_live_runtime() -> tuple[dict[str, Any], str]:
-    rt_path = xdg_path("XDG_STATE_HOME", ".local/state") / "aimvc" / "runtime.json"
-    tok_path = xdg_path("XDG_DATA_HOME", ".local/share") / "aimvc" / "agent-os-token"
+    rt_path = xdg_path("XDG_STATE_HOME", ".local/state") / "omarchy-rocks" / "runtime.json"
+    tok_path = xdg_path("XDG_DATA_HOME", ".local/share") / "omarchy-rocks" / "agent-os-token"
     if not rt_path.exists():
-        raise RuntimeError(f"runtime.json not found at {rt_path} — is aimvc running?")
+        raise RuntimeError(f"runtime.json not found at {rt_path} — is omarchy-rocks running?")
     if not tok_path.exists():
         raise RuntimeError(f"agent-os-token not found at {tok_path}")
     runtime = json.loads(rt_path.read_text(encoding="utf-8"))
@@ -190,7 +191,7 @@ def validate_gemini_json_schema(schema: dict[str, Any], path: str) -> None:
                 raise RuntimeError(f"Required key '{req_key}' missing from properties at {path}")
 
 
-def is_permitted_acp_tool(tool_call: dict[str, Any], prefix: str = "bezz_", server: str = "aimvc") -> bool:
+def is_permitted_acp_tool(tool_call: dict[str, Any], prefix: str = "bezz_", server: str = "omarchy-rocks") -> bool:
     name = str(tool_call.get("name", "")).strip().lower()
     title = str(tool_call.get("title", "")).strip().lower()
     eff = name or title
@@ -227,9 +228,9 @@ def run_live_acp_turn(
     inline_mcp: bool,
 ) -> str:
     env = os.environ.copy()
-    env["AIMVC_AGENT_OS_TOKEN"] = token
-    env["AIMVC_LIVE_URL"] = runtime["origin"]
-    ws = xdg_path("XDG_DATA_HOME", ".local/share") / "aimvc" / "agent-workspace"
+    env["OMARCHY_ROCKS_AGENT_OS_TOKEN"] = token
+    env["OMARCHY_ROCKS_LIVE_URL"] = runtime["origin"]
+    ws = xdg_path("XDG_DATA_HOME", ".local/share") / "omarchy-rocks" / "agent-workspace"
     ws.mkdir(parents=True, exist_ok=True)
 
     proc = subprocess.Popen(
@@ -257,12 +258,12 @@ def run_live_acp_turn(
         mcp_servers: list[dict[str, Any]] = []
         if inline_mcp:
             mcp_servers.append({
-                "name": "aimvc",
+                "name": "omarchy-rocks",
                 "command": binary,
                 "args": ["--mcp-bridge"],
                 "env": [
-                    {"name": "AIMVC_AGENT_OS_TOKEN", "value": token},
-                    {"name": "AIMVC_LIVE_URL", "value": runtime["origin"]},
+                    {"name": "OMARCHY_ROCKS_AGENT_OS_TOKEN", "value": token},
+                    {"name": "OMARCHY_ROCKS_LIVE_URL", "value": runtime["origin"]},
                 ],
             })
 
@@ -303,7 +304,7 @@ def run_live_acp_turn(
                 "prompt": [{
                     "type": "text",
                     "text": (
-                        "You are Bezz inside aimvc. Call the aimvc MCP tool `bezz_get_state` right now "
+                        "You are Bezz inside Omarchy Rocks. Call the omarchy-rocks MCP tool `bezz_get_state` right now "
                         "and answer in one short sentence with the current channel title and totalChannels count."
                     ),
                 }],
@@ -358,7 +359,7 @@ def run_live_acp_turn(
         if denied_calls:
             raise RuntimeError(f"ACP requested unpermitted tool call(s): {denied_calls}")
         if not tool_calls_seen:
-            raise RuntimeError("ACP completed turn without invoking any aimvc MCP tool")
+            raise RuntimeError("ACP completed turn without invoking any omarchy-rocks MCP tool")
         if not reply:
             raise RuntimeError("ACP returned empty reply")
         mode_tag = "inline-mcp" if inline_mcp else "registered-mcp"
@@ -372,8 +373,8 @@ def run_live_acp_turn(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Complete E2E OAEI QA harness for aimvc-omarchy")
-    parser.add_argument("--binary", default=str(Path.home() / ".local/bin/aimvc"), help="Path to aimvc executable")
+    parser = argparse.ArgumentParser(description="Complete E2E OAEI QA harness for Omarchy Rocks")
+    parser.add_argument("--binary", default=str(Path.home() / ".local/bin/omarchy-rocks"), help="Path to omarchy-rocks executable")
     parser.add_argument("--skip-acp", action="store_true", help="Skip live agy acp LLM turn tests")
     parser.add_argument("--skip-playback", action="store_true", help="Skip live stream playback & decode verification")
     parser.add_argument("--skip-visual", action="store_true", help="Skip offscreen QML visual smoke")
@@ -384,7 +385,7 @@ def main() -> int:
     port = int(runtime["port"])
     pid = int(runtime["pid"])
 
-    print(f"=== AIMVC OAEI E2E QA Harness (pid={pid}, loopback=127.0.0.1:{port}) ===", flush=True)
+    print(f"=== Omarchy Rocks OAEI E2E QA Harness (pid={pid}, loopback=127.0.0.1:{port}) ===", flush=True)
 
     # ── Surface 1: Process, Desktop, XDG Security, Journald, MPRIS2 ──────────
     print("\n[Surface 1] Process, XDG 0600 Secrets, Desktop, Journald & MPRIS2")
@@ -392,9 +393,9 @@ def main() -> int:
     def s1_process_and_perms() -> str:
         os.kill(pid, 0)
         for p in (
-            xdg_path("XDG_STATE_HOME", ".local/state") / "aimvc" / "runtime.json",
-            xdg_path("XDG_DATA_HOME", ".local/share") / "aimvc" / "agent-os-token",
-            xdg_path("XDG_CONFIG_HOME", ".config") / "aimvc" / "agent-os-consent.json",
+            xdg_path("XDG_STATE_HOME", ".local/state") / "omarchy-rocks" / "runtime.json",
+            xdg_path("XDG_DATA_HOME", ".local/share") / "omarchy-rocks" / "agent-os-token",
+            xdg_path("XDG_CONFIG_HOME", ".config") / "omarchy-rocks" / "agent-os-consent.json",
         ):
             if p.exists():
                 mode = stat.S_IMODE(p.stat().st_mode)
@@ -406,7 +407,7 @@ def main() -> int:
 
     def s1_journald_clean() -> str:
         res = subprocess.run(
-            ["journalctl", "--user", "-u", "aimvc-desktop.service", f"_PID={pid}", "--no-pager", "-o", "cat"],
+            ["journalctl", "--user", "-u", "omarchy-rocks-desktop.service", f"_PID={pid}", "--no-pager", "-o", "cat"],
             capture_output=True, text=True, timeout=5,
         )
         bad = [
@@ -425,14 +426,14 @@ def main() -> int:
             res = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5)
             if res.returncode == 0 and res.stdout.strip().startswith("["):
                 clients = json.loads(res.stdout)
-                matched = [c for c in clients if c.get("pid") == pid or c.get("class") == "aimvc"]
+                matched = [c for c in clients if c.get("pid") == pid or c.get("class") in ("omarchy-rocks", "aimvc")]
                 if not matched:
-                    raise RuntimeError("aimvc window not found in hyprctl clients")
+                    raise RuntimeError("omarchy-rocks window not found in hyprctl clients")
                 sz = matched[0].get("size", [0, 0])
                 details.append(f"Hyprland {sz[0]}x{sz[1]}")
         if shutil.which("busctl"):
             res = subprocess.run(
-                ["busctl", "--user", "get-property", "org.mpris.MediaPlayer2.aimvc",
+                ["busctl", "--user", "get-property", "org.mpris.MediaPlayer2.omarchy_rocks",
                  "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"],
                 capture_output=True, text=True, timeout=5,
             )
@@ -448,7 +449,7 @@ def main() -> int:
 
     def s2_security_gates() -> str:
         st, _, data = raw_http_request("127.0.0.1", port, "GET", "/health", {})
-        if st != 200 or json.loads(data).get("service") != "aimvc":
+        if st != 200 or json.loads(data).get("service") != "omarchy-rocks":
             raise RuntimeError(f"/health unexpected: {st} {data!r}")
 
         body = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -485,7 +486,7 @@ def main() -> int:
     def s2_init_and_schema() -> str:
         init = mcp_http_rpc(port, token, "initialize")
         srv = init.get("result", {}).get("serverInfo", {})
-        if srv.get("name") != "aimvc":
+        if srv.get("name") != "omarchy-rocks":
             raise RuntimeError(f"Unexpected serverInfo: {srv}")
         tools_resp = mcp_http_rpc(port, token, "tools/list", req_id=2)
         tools = tools_resp.get("result", {}).get("tools", [])
@@ -505,8 +506,8 @@ def main() -> int:
     print("\n[Surface 3] Single-Binary --mcp-bridge Stdio Transport")
 
     def s3_stdio_bridge() -> str:
-        # Strip AIMVC_LIVE_URL / AIMVC_AGENT_OS_TOKEN to prove autonomous file discovery!
-        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("AIMVC_")}
+        # Strip OMARCHY_ROCKS_* and AIMVC_* to prove autonomous file discovery!
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("OMARCHY_ROCKS_", "AIMVC_"))}
         p = subprocess.Popen(
             [args.binary, "--mcp-bridge"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -527,7 +528,7 @@ def main() -> int:
                 if not line:
                     raise RuntimeError(f"Bridge closed stdout before replying to {r['method']}")
                 out_lines.append(json.loads(line))
-            if out_lines[0]["result"]["serverInfo"]["name"] != "aimvc":
+            if out_lines[0]["result"]["serverInfo"]["name"] != "omarchy-rocks":
                 raise RuntimeError(f"Bridge serverInfo mismatch: {out_lines[0]}")
             tool_count = len(out_lines[1]["result"]["tools"])
             if tool_count != len(EXPECTED_TOOLS):
@@ -551,30 +552,30 @@ def main() -> int:
         res = subprocess.run(["agy", "mcp", "list"], capture_output=True, text=True, timeout=5)
         if res.returncode != 0:
             raise RuntimeError(f"agy mcp list failed: {res.stderr.strip()}")
-        aimvc_cmd = None
-        stale_omarchytv = False
+        rocks_cmd = None
+        stale_legacy = []
         for ln in res.stdout.splitlines():
             cols = ln.split()
-            if len(cols) >= 4 and cols[0] == "aimvc":
+            if len(cols) >= 4 and cols[0] == "omarchy-rocks":
                 if cols[2].lower() != "enabled":
-                    raise RuntimeError(f"aimvc MCP server is not enabled: {ln}")
-                aimvc_cmd = cols[3]
-            if len(cols) >= 4 and cols[0] == "omarchytv":
-                if not Path(cols[3]).exists():
-                    stale_omarchytv = True
-        if not aimvc_cmd:
-            raise RuntimeError(f"aimvc not registered in agy mcp list:\n{res.stdout}")
-        if not Path(aimvc_cmd).exists():
-            raise RuntimeError(f"Registered aimvc binary does not exist: {aimvc_cmd}")
-        if stale_omarchytv:
-            raise RuntimeError("Dangling dead 'omarchytv' entry still present in agy mcp list")
+                    raise RuntimeError(f"omarchy-rocks MCP server is not enabled: {ln}")
+                rocks_cmd = cols[3]
+            if len(cols) >= 4 and cols[0] in ("aimvc", "omarchytv"):
+                if not Path(cols[3]).exists() or (rocks_cmd and Path(cols[3]).resolve() == Path(rocks_cmd).resolve()):
+                    stale_legacy.append(cols[0])
+        if not rocks_cmd:
+            raise RuntimeError(f"omarchy-rocks not registered in agy mcp list:\n{res.stdout}")
+        if not Path(rocks_cmd).exists():
+            raise RuntimeError(f"Registered omarchy-rocks binary does not exist: {rocks_cmd}")
+        if stale_legacy:
+            raise RuntimeError(f"Stale legacy MCP entry still present in agy mcp list: {stale_legacy}")
 
-        consent_path = xdg_path("XDG_CONFIG_HOME", ".config") / "aimvc" / "agent-os-consent.json"
+        consent_path = xdg_path("XDG_CONFIG_HOME", ".config") / "omarchy-rocks" / "agent-os-consent.json"
         if consent_path.exists():
             consent = json.loads(consent_path.read_text(encoding="utf-8"))
-            if consent.get("mcpServerName") != "aimvc":
+            if consent.get("mcpServerName") != "omarchy-rocks":
                 raise RuntimeError(f"agent-os-consent.json still has mcpServerName={consent.get('mcpServerName')!r}")
-        return f"aimvc enabled -> {aimvc_cmd}, 0 dead legacy entries"
+        return f"omarchy-rocks enabled -> {rocks_cmd}, 0 stale legacy entries"
 
     qa.check("agy MCP registration & consent serverName", s4_agy_registration)
 
@@ -801,7 +802,7 @@ def main() -> int:
         qa.skip("Live agy acp (registered MCP)", "--skip-acp set")
         qa.skip("Live agy acp (inline session/new mcpServers)", "--skip-acp set")
     else:
-        qa.check("Live agy acp turn (registered aimvc MCP)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=False))
+        qa.check("Live agy acp turn (registered omarchy-rocks MCP)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=False))
         qa.check("Live agy acp turn (inline session/new mcpServers)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=True))
 
     # ── Surface 8: Offscreen Multi-Aspect Visual Regression ──────────────────
@@ -812,7 +813,7 @@ def main() -> int:
     else:
         def s8_offscreen_tests() -> str:
             repo_root = Path(__file__).resolve().parent.parent
-            test_bin = repo_root / "build" / "aimvc_tests"
+            test_bin = repo_root / "build" / "omarchy_rocks_tests"
             if not test_bin.exists():
                 raise RuntimeError(f"{test_bin} not built — run ./bin/test first")
             env = os.environ.copy()

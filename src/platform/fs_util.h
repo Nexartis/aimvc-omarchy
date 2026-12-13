@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QList>
 #include <QString>
 
 // Shared XDG path resolution and atomic file persistence helpers for
@@ -11,6 +12,7 @@ namespace omarchy::fs {
 QString xdgConfigDir(const QString &appFolder);
 QString xdgDataDir(const QString &appId);
 QString xdgStateDir(const QString &appId);
+QString xdgCacheDir(const QString &appId);
 
 // Atomically writes `data` to `filePath`, creating parent directories.
 // When `ownerOnly` is true, sets mode 0600 on the temporary file before commit.
@@ -18,5 +20,30 @@ bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool owner
 
 // Constant-time byte comparison for bearer tokens and secrets.
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b);
+
+// Parameterized non-destructive per-file/per-directory XDG migration entry.
+struct LegacyMigrationEntry {
+    QString relativePath;
+    bool isDirectory = false;
+    bool ownerOnly = false;
+};
+
+struct LegacyMigrationReport {
+    bool skippedByMarker = false;
+    bool markerWritten = false;
+    int copiedFiles = 0;
+    int skippedExisting = 0;
+    int errors = 0;
+};
+
+// Copies missing files/subtrees from `oldDir` into `newDir` atomically without
+// modifying `oldDir` and without skipping `newDir` if it already exists.
+// Never follows symlinks and enforces 0600 on `ownerOnly` entries.
+// When `markerPath` is non-empty, skips immediately if it already exists and
+// writes it (0600) once migration completes with zero errors.
+LegacyMigrationReport migrateLegacyFiles(const QString &oldDir,
+                                         const QString &newDir,
+                                         const QList<LegacyMigrationEntry> &entries,
+                                         const QString &markerPath = {});
 
 } // namespace omarchy::fs

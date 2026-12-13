@@ -36,7 +36,7 @@ public:
     // Pure security boundary helper exposed for unit tests.
     static bool isPermittedToolCall(const QJsonObject &toolCall,
                                     const QString &toolPrefix = QStringLiteral("bezz_"),
-                                    const QString &mcpServerName = QStringLiteral("aimvc"));
+                                    const QString &mcpServerName = QStringLiteral("omarchy-rocks"));
 
 signals:
     void connectedChanged();

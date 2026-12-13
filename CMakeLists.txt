@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(aimvc-omarchy VERSION 0.5.1 LANGUAGES CXX)
+project(omarchy-rocks VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,8 +68,8 @@ target_include_directories(omarchy_agent_os PUBLIC src)
 target_link_libraries(omarchy_agent_os PUBLIC omarchy_platform Qt6::Network)
 target_compile_options(omarchy_agent_os PUBLIC ${OMARCHY_WARN_FLAGS})
 
-# Layer 3 — AI Music Video Channel Domain Core (Channels, Connectors, Cast, Bezz Curator).
-add_library(aimvc_core STATIC
+# Layer 3 — Omarchy Rocks Domain Core (Channels, Connectors, Cast, Bezz Curator).
+add_library(omarchy_rocks_core STATIC
   src/channel_model.h
   src/channel_model.cpp
   src/playlist_codec.h
@@ -105,8 +105,8 @@ add_library(aimvc_core STATIC
   src/upload/creator_upload_manager.h
   src/upload/creator_upload_manager.cpp
 )
-target_include_directories(aimvc_core PUBLIC src)
-target_link_libraries(aimvc_core PUBLIC
+target_include_directories(omarchy_rocks_core PUBLIC src)
+target_link_libraries(omarchy_rocks_core PUBLIC
   omarchy_platform
   omarchy_agent_os
   ZLIB::ZLIB
@@ -115,23 +115,35 @@ target_link_libraries(aimvc_core PUBLIC
   Qt6::Quick
   Qt6::QuickControls2
 )
-target_compile_options(aimvc_core PUBLIC ${OMARCHY_WARN_FLAGS})
+target_compile_options(omarchy_rocks_core PUBLIC ${OMARCHY_WARN_FLAGS})
 
-add_executable(aimvc src/main.cpp src/resources.qrc)
-target_link_libraries(aimvc PRIVATE aimvc_core)
+add_executable(omarchy-rocks src/main.cpp src/resources.qrc)
+target_link_libraries(omarchy-rocks PRIVATE omarchy_rocks_core)
 
 enable_testing()
-add_executable(aimvc_tests tests/aimvc_tests.cpp src/resources.qrc)
-target_link_libraries(aimvc_tests PRIVATE aimvc_core Qt6::Test)
-add_test(NAME aimvc_tests COMMAND aimvc_tests)
-set_tests_properties(aimvc_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_executable(omarchy_rocks_tests tests/aimvc_tests.cpp src/resources.qrc)
+target_link_libraries(omarchy_rocks_tests PRIVATE omarchy_rocks_core Qt6::Test)
+add_test(NAME omarchy_rocks_tests COMMAND omarchy_rocks_tests)
+set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
 include(GNUInstallDirs)
-install(TARGETS aimvc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink aimvc \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/aimvc-omarchy\")")
-install(FILES share/aimvc.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES share/aimvc.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
-install(FILES share/aimvc.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/aimvc)
-install(DIRECTORY assets/preroll DESTINATION ${CMAKE_INSTALL_DATADIR}/aimvc)
-install(DIRECTORY assets/skins DESTINATION ${CMAKE_INSTALL_DATADIR}/aimvc)
+install(TARGETS omarchy-rocks RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(CODE "
+  set(_bin_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+  foreach(_alias aimvc aimvc-omarchy)
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E rm -f \"\${_bin_dir}/\${_alias}\" RESULT_VARIABLE _rm_res)
+    if(NOT _rm_res EQUAL 0)
+      message(FATAL_ERROR \"Failed to remove pre-existing \${_bin_dir}/\${_alias} (exit \${_rm_res})\")
+    endif()
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink omarchy-rocks \"\${_bin_dir}/\${_alias}\" RESULT_VARIABLE _ln_res)
+    if(NOT _ln_res EQUAL 0)
+      message(FATAL_ERROR \"Failed to create compat symlink \${_bin_dir}/\${_alias} -> omarchy-rocks (exit \${_ln_res})\")
+    endif()
+  endforeach()
+")
+install(FILES share/omarchy-rocks.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/omarchy-rocks.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+install(FILES share/omarchy-rocks.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omarchy-rocks)
+install(DIRECTORY assets/preroll DESTINATION ${CMAKE_INSTALL_DATADIR}/omarchy-rocks)
+install(DIRECTORY assets/skins DESTINATION ${CMAKE_INSTALL_DATADIR}/omarchy-rocks)

@@ -32,7 +32,7 @@ public:
     // Pure command-builder helper exposed for unit tests.
     static CommandSpec buildCommandSpec(const QString &harnessId, const QString &modelId,
                                         const QString &mcpConfigPath, const QString &systemContext,
-                                        const QString &userMessage);
+                                        const QString &userMessage, const AppIdentity &identity = {});
 
 signals:
     void completed(const QString &fullText);

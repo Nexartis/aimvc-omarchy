@@ -1,8 +1,11 @@
-// aimvc — AI Music Video Channel
-// 24/7 AI Music Video Channel broadcast + Bezz personal VoD & open-stream archive.
+// omarchy-rocks — Omarchy Rocks
+// Native Linux cinema, 24/7 AI Music Video Channel broadcast + Bezz personal VoD & open-stream archive.
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -14,7 +17,10 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <cerrno>
 #include <cstring>
+#include <iostream>
+#include <sys/stat.h>
 
 #include "agent/bezz_controller.h"
 #include "agent/mcp_loopback.h"
@@ -23,6 +29,7 @@
 #include "platform/app_identity.h"
 #include "platform/desktop_window_controller.h"
 #include "platform/fractal_backdrop.h"
+#include "platform/fs_util.h"
 #include "platform/waving_flag.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
@@ -50,15 +57,92 @@ void registerBundledFonts() {
         QFontDatabase::addApplicationFont(QString::fromLatin1(path));
 }
 
+bool migrateLegacyAimvcData(const AppIdentity &identity) {
+    const QString newConfigDir = omarchy::fs::xdgConfigDir(identity.configFolder);
+    const QString markerPath = newConfigDir + QStringLiteral("/.migrated-from-aimvc");
+    {
+        struct stat mSt {};
+        const QByteArray mBytes = QFile::encodeName(markerPath);
+        if (::lstat(mBytes.constData(), &mSt) == 0) {
+            if (S_ISLNK(mSt.st_mode) || !S_ISREG(mSt.st_mode)) {
+                std::cerr << "omarchy-rocks: refusing to start — migration marker is not a regular file: "
+                          << markerPath.toStdString() << '\n';
+                return false;
+            }
+            return true;
+        }
+        if (errno != ENOENT) {
+            std::cerr << "omarchy-rocks: refusing to start — unable to stat migration marker: "
+                      << markerPath.toStdString() << '\n';
+            return false;
+        }
+    }
+
+    const QList<omarchy::fs::LegacyMigrationEntry> configEntries{
+        {QStringLiteral("config.json"), false, false},
+        {QStringLiteral("smart-channels.json"), false, false},
+        {QStringLiteral("watch-history.json"), false, false},
+        {QStringLiteral("enrollment.json"), false, true},
+        {QStringLiteral("device.json"), false, true},
+        {QStringLiteral("agent-os-consent.json"), false, true},
+    };
+    const QList<omarchy::fs::LegacyMigrationEntry> dataEntries{
+        {QStringLiteral("device.key"), false, true},
+        {QStringLiteral("agent-os-token"), false, true},
+        {QStringLiteral("agent-workspace"), true, false},
+        {QStringLiteral("skins"), true, false},
+        {QStringLiteral("preroll"), true, false},
+    };
+    const QList<omarchy::fs::LegacyMigrationEntry> stateEntries{
+        {QStringLiteral("runtime.json"), false, true},
+    };
+
+    const QString oldDataDir = omarchy::fs::xdgDataDir(QStringLiteral("aimvc"));
+    const QString newDataDir = omarchy::fs::xdgDataDir(identity.appId);
+
+    const auto cfgRep = omarchy::fs::migrateLegacyFiles(
+        omarchy::fs::xdgConfigDir(QStringLiteral("aimvc")), newConfigDir, configEntries);
+    const auto dataRep = omarchy::fs::migrateLegacyFiles(oldDataDir, newDataDir, dataEntries);
+    const auto stateRep = omarchy::fs::migrateLegacyFiles(
+        omarchy::fs::xdgStateDir(QStringLiteral("aimvc")), omarchy::fs::xdgStateDir(identity.appId), stateEntries);
+
+    // Fail closed before DeviceIdentity/Backend startup if legacy device.key migration failed
+    // or left old device.key unmigrated, so a fresh Ed25519 key never strands enrollment.json.
+    struct stat oldKeySt {};
+    struct stat newKeySt {};
+    const QByteArray oldKeyBytes = QFile::encodeName(oldDataDir + QStringLiteral("/device.key"));
+    const QByteArray newKeyBytes = QFile::encodeName(newDataDir + QStringLiteral("/device.key"));
+    const bool oldKeyPresent = (::lstat(oldKeyBytes.constData(), &oldKeySt) == 0) || (errno != ENOENT);
+    const bool newKeyRegular = (::lstat(newKeyBytes.constData(), &newKeySt) == 0 && S_ISREG(newKeySt.st_mode));
+    if (dataRep.errors > 0 || (oldKeyPresent && !newKeyRegular)) {
+        std::cerr << "omarchy-rocks: refusing to start — legacy device.key/data migration failed ("
+                  << dataRep.errors << " error(s)). Fix permissions or symlinks in "
+                  << oldDataDir.toStdString() << " and retry.\n";
+        return false;
+    }
+
+    if (cfgRep.errors == 0 && dataRep.errors == 0 && stateRep.errors == 0) {
+        const QByteArray markerBody =
+            QStringLiteral("migratedAt=%1\ncopied=%2\n")
+                .arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate))
+                .arg(cfgRep.copiedFiles + dataRep.copiedFiles + stateRep.copiedFiles)
+                .toUtf8();
+        omarchy::fs::writeAtomicFile(markerPath, markerBody, /*ownerOnly=*/true);
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
-    // Headless single-binary MCP stdio bridge (`agy mcp add aimvc aimvc --mcp-bridge`).
+    const AppIdentity identity;
+
+    // Headless single-binary MCP stdio bridge (`agy mcp add omarchy-rocks omarchy-rocks --mcp-bridge`).
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--mcp-bridge") == 0) {
             QCoreApplication bridgeApp(argc, argv);
-            bridgeApp.setApplicationName("aimvc");
-            return McpLoopbackServer::runStdioBridge();
+            bridgeApp.setApplicationName(identity.appId);
+            return McpLoopbackServer::runStdioBridge(identity);
         }
         // Allow `--help` / `--version` in headless SSH/CI shells with no display.
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
@@ -75,21 +159,21 @@ int main(int argc, char *argv[]) {
     if (qEnvironmentVariableIsEmpty("PULSE_PROP_media.role"))
         qputenv("PULSE_PROP_media.role", "video");
     if (qEnvironmentVariableIsEmpty("PULSE_PROP_application.icon_name"))
-        qputenv("PULSE_PROP_application.icon_name", "aimvc");
+        qputenv("PULSE_PROP_application.icon_name", identity.appId.toUtf8());
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("aimvc");
-    app.setApplicationDisplayName("AI Music Video Channel");
-    app.setApplicationVersion("0.5.1");
-    app.setDesktopFileName("aimvc");
-    app.setWindowIcon(QIcon::fromTheme("aimvc", QIcon(":/aimvc.svg")));
+    app.setApplicationName(identity.appId);
+    app.setApplicationDisplayName(identity.displayName);
+    app.setApplicationVersion(identity.version);
+    app.setDesktopFileName(identity.appId);
+    app.setWindowIcon(QIcon::fromTheme(identity.appId, QIcon(QStringLiteral(":/omarchy-rocks.svg"))));
 
     registerBundledFonts();
     app.setFont(QFont(QStringLiteral("Poppins"), 10));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("AI Music Video Channel (aimvc) — 24/7 live AI music videos & Bezz personal VoD archive"));
+        QStringLiteral("Omarchy Rocks — Native Linux cinema, 24/7 AI Music Video Channel & Bezz personal VoD archive"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption channelOpt({QStringLiteral("c"), QStringLiteral("channel")},
@@ -101,12 +185,16 @@ int main(int argc, char *argv[]) {
     parser.addOption(bridgeOpt);
     parser.addPositionalArgument(
         QStringLiteral("uri"),
-        QStringLiteral("Optional aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
+        QStringLiteral("Optional omarchy-rocks:// or aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
     parser.process(app);
 
+    // Non-destructive one-time per-file XDG migration from legacy `aimvc` directories
+    // BEFORE loading config, enrollment, device keys, consent, skins, or preroll clips.
+    if (!migrateLegacyAimvcData(identity))
+        return 1;
+
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
-    const bool allowMulti = lookMode || !qEnvironmentVariable("AIMVC_ALLOW_MULTI").isEmpty()
-                            || !qEnvironmentVariable("OMARCHYTV_ALLOW_MULTI").isEmpty();
+    const bool allowMulti = lookMode || !identity.readEnv(QStringLiteral("ALLOW_MULTI")).isEmpty();
     const QString initialChannel = parser.value(channelOpt).trimmed();
     const QStringList posArgs = parser.positionalArguments();
     const QString initialImport = posArgs.isEmpty() ? QString() : posArgs.first().trimmed();
@@ -142,7 +230,7 @@ int main(int argc, char *argv[]) {
 
     // Default to the active skin palette unless operator switched to
     // "Follow Omarchy desktop theme" or look mode is auditing a light Omarchy theme.
-    const bool forceOmarchyTheme = qEnvironmentVariable("AIMVC_FOLLOW_OMARCHY_THEME") == QStringLiteral("1")
+    const bool forceOmarchyTheme = identity.readEnv(QStringLiteral("FOLLOW_OMARCHY_THEME")) == QStringLiteral("1")
                                    || (lookMode && theme.light());
     auto syncSkinToRuntime = [&theme, &backend, &skin, forceOmarchyTheme] {
         theme.setBrandPalette(skin.activePalette(), backend.aimvcBrandTheme() && !forceOmarchyTheme);
@@ -166,7 +254,6 @@ int main(int argc, char *argv[]) {
     CreatorUploadManager uploader(&backend);
     bezz.setCastManager(&castManager);
     bezz.setSkinManager(&skin);
-    AppIdentity identity;
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
     MprisService mpris(identity);
     DesktopWindowController desktopWin;

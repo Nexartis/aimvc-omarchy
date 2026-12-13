@@ -121,7 +121,7 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>AI Music Video Channel — Receiver</title>
+<title>Omarchy Rocks — Receiver</title>
 <style>
   :root {
     --bg: #09090b;
@@ -209,17 +209,17 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
 <div id="stage">
   <video id="v" playsinline autoplay x-webkit-airplay="allow"></video>
   <div id="idle">
-    <div class="brand-pill"><span class="dot live"></span>AI Music Video Channel</div>
-    <h1 id="idleTitle">Connected to AIMVC</h1>
-    <p id="idleMsg">Waiting for stream from AIMVC desktop...</p>
+    <div class="brand-pill"><span class="dot live"></span>Omarchy Rocks</div>
+    <h1 id="idleTitle">Connected to Omarchy Rocks</h1>
+    <p id="idleMsg">Waiting for stream from Omarchy Rocks desktop...</p>
   </div>
 </div>
 <button id="unmuteBanner" type="button">Tap to Enable Sound</button>
 <div id="hud">
   <div class="meta">
     <div class="meta-top">
-      <span id="badge" class="badge">AIMVC</span>
-      <span id="title" class="title">AI Music Video Channel</span>
+      <span id="badge" class="badge">OMARCHY ROCKS</span>
+      <span id="title" class="title">Omarchy Rocks</span>
     </div>
     <div id="sub" class="sub">LAN Clean Feed Receiver</div>
   </div>
@@ -338,8 +338,8 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
       video.load();
       video.classList.remove("ready");
       idle.classList.remove("hidden");
-      idleTitle.textContent = "Connected to AIMVC";
-      idleMsg.textContent = "Tune any channel in AIMVC on your desktop to cast here.";
+      idleTitle.textContent = "Connected to Omarchy Rocks";
+      idleMsg.textContent = "Tune any channel in Omarchy Rocks on your desktop to cast here.";
       return;
     }
 
@@ -397,9 +397,9 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
   }
 
   function applyState(st) {
-    titleEl.textContent = st.title || "AI Music Video Channel";
+    titleEl.textContent = st.title || "Omarchy Rocks";
     subEl.textContent = st.subtitle || "LAN Clean Feed Receiver";
-    badgeEl.textContent = st.badge || (st.live ? "LIVE" : "AIMVC");
+    badgeEl.textContent = st.badge || (st.live ? "LIVE" : "OMARCHY ROCKS");
     badgeEl.classList.toggle("live", !!st.live);
     let url = st.streamUrl || "";
     if (url.startsWith("/")) url = window.location.origin + url;
@@ -411,7 +411,7 @@ QByteArray buildReceiverHtmlDocument(const QString &token) {
     try { applyState(JSON.parse(ev.data)); } catch (_) {}
   };
   es.onerror = () => {
-    subEl.textContent = "Reconnecting to AIMVC...";
+    subEl.textContent = "Reconnecting to Omarchy Rocks...";
   };
 })();
 </script>

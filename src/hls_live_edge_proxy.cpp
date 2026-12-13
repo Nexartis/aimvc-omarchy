@@ -29,7 +29,7 @@ constexpr int kMaxWarmCacheEntries = 16;
 constexpr qint64 kWarmManifestTtlMs = 4500;
 constexpr int kWarmTimeoutMs = 5000;
 constexpr int kMaxRedirects = 3;
-constexpr const char *kProxyUserAgent = "aimvc/0.5.1 (Omarchy Linux; +https://musicvideochannel.ai)";
+constexpr const char *kProxyUserAgent = "OmarchyRocks/0.6.0 (Omarchy Linux; +https://omarchyrocks.com)";
 
 QByteArray generateTokenHex() {
     QByteArray raw(32, Qt::Uninitialized);

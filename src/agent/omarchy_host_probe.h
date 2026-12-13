@@ -34,6 +34,8 @@ struct OmarchyHostInfo {
     QStringList localModels;
     bool mcpCliAvailable = false;
     bool mcpRegistered = false;
+    bool legacyMcpRegistered = false;
+    QString legacyMcpServerName;
     bool ytDlpAvailable = false;
     QString ytDlpPath;
 
@@ -49,9 +51,17 @@ public:
     static QPair<bool, QString> registerMcpServer(const QString &selfExecutablePath,
                                                   const AppIdentity &identity = {}, bool mockMode = false);
     static QPair<bool, QString> unregisterMcpServer(const AppIdentity &identity = {}, bool mockMode = false);
-    static QPair<bool, QString> unregisterStaleMcpServer(const QString &serverName, bool mockMode = false);
+    static QPair<bool, QString> unregisterStaleMcpServer(const QString &serverName, bool mockMode = false,
+                                                         bool allowCanonicalSelfMatch = false);
+    static bool shouldRemoveStaleRegistration(const QString &registeredCommand, const QString &selfExecutablePath,
+                                              bool allowCanonicalSelfMatch = false,
+                                              const QString &transportType = {});
+    static bool detectLegacyEnabledRegistration(const QString &listOutput, const AppIdentity &identity,
+                                                const QString &selfExecutablePath,
+                                                QString *legacyServerNameOut = nullptr);
     static bool parseAgyMcpListEntry(const QString &listOutput, const QString &serverName,
-                                     bool *enabledOut = nullptr, QString *commandOut = nullptr);
+                                     bool *enabledOut = nullptr, QString *commandOut = nullptr,
+                                     QString *typeOut = nullptr);
 };
 
 // Watches ~/.config/omarchy/defaults/agent (and local-model) live with ancestor

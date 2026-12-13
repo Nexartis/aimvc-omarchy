@@ -13,8 +13,8 @@ Basic.ApplicationWindow {
     minimumHeight: compactShell ? 146 : 340
     visible: true
     title: backend.currentTitle.length > 0
-           ? (backend.currentTitle + " — AI Music Video Channel")
-           : "AI Music Video Channel"
+           ? (backend.currentTitle + " — Omarchy Rocks")
+           : "Omarchy Rocks"
     color: theme.chassis
     flags: Qt.Window
 
@@ -1112,7 +1112,7 @@ Basic.ApplicationWindow {
         id: addSheet
         objectName: "addDialog"
         title: qsTr("Add playlist or share link")
-        subtitle: qsTr("Paste an aimvc:// share link, HTTP(S) M3U URL, or local .m3u8 / .json path")
+        subtitle: qsTr("Paste an omarchy-rocks:// or aimvc:// share link, HTTP(S) M3U URL, or local .m3u8 / .json path")
         iconName: "plus"
         sheetWidth: 500
         rightToLeft: win.rightToLeft
@@ -1126,7 +1126,7 @@ Basic.ApplicationWindow {
             if (val.length === 0)
                 return
             addSheet.close()
-            if (val.startsWith("omarchytv://") || val.startsWith("aimvc://") || val.endsWith(".json")) {
+            if (val.startsWith("omarchy-rocks://") || val.startsWith("omarchytv://") || val.startsWith("aimvc://") || val.endsWith(".json")) {
                 backend.previewImportFromString(val)
             } else {
                 backend.addM3uPlaylist(val)
@@ -1408,7 +1408,7 @@ Basic.ApplicationWindow {
         ToggleRow {
             Layout.fillWidth: true
             title: qsTr("Auto-play default video on launch")
-            description: qsTr("Start the featured DHH × Lex Fridman episode automatically when opening AIMVC")
+            description: qsTr("Start the featured DHH × Lex Fridman episode automatically when opening Omarchy Rocks")
             checked: backend.autoTuneOnLaunch
             onToggled: function(val) { backend.autoTuneOnLaunch = val }
         }

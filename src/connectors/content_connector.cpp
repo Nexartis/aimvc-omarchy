@@ -21,11 +21,12 @@
 #include <limits>
 #include <memory>
 
+#include "platform/app_identity.h"
 #include "platform/fs_util.h"
 
 namespace {
 
-constexpr const char *kUa = "AIMVC-Omarchy/0.5.1 (+https://github.com/Nexartis/aimvc-omarchy)";
+constexpr const char *kUa = "OmarchyRocks/0.6.0 (+https://omarchyrocks.com)";
 
 bool isAllowedLocalMediaSuffix(const QString &suffix) {
     const QString s = suffix.toLower();
@@ -299,9 +300,7 @@ QString formatDurationLabel(int sec) {
 }
 
 QString iptvCacheDir() {
-    const QString env = qEnvironmentVariable("XDG_CACHE_HOME").trimmed();
-    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache")) : env;
-    return base + QStringLiteral("/aimvc");
+    return omarchy::fs::xdgCacheDir(AppIdentity{}.appId);
 }
 
 } // namespace

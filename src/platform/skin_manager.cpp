@@ -109,9 +109,12 @@ QStringList SkinManager::defaultSearchDirs(const QString &bundledOverride) {
     QStringList dirs;
     const QString appDir = QCoreApplication::applicationDirPath();
     if (!appDir.isEmpty()) {
+        dirs << QDir::cleanPath(appDir + QStringLiteral("/../share/omarchy-rocks/skins"));
         dirs << QDir::cleanPath(appDir + QStringLiteral("/../share/aimvc/skins"));
         dirs << QDir::cleanPath(appDir + QStringLiteral("/../assets/skins"));
     }
+    dirs << QStringLiteral("/usr/share/omarchy-rocks/skins");
+    dirs << QStringLiteral("/usr/local/share/omarchy-rocks/skins");
     dirs << QStringLiteral("/usr/share/aimvc/skins");
     dirs << QStringLiteral("/usr/local/share/aimvc/skins");
     dirs.removeDuplicates();

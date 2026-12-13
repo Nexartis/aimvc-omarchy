@@ -1,5 +1,6 @@
 #include "agent/omarchy_host_probe.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -109,7 +110,7 @@ QString OmarchyHostProbe::harnessTransport(const QString &harnessId) {
 
 OmarchyHostInfo OmarchyHostProbe::probe(const AppIdentity &identity, bool mockMode) {
     OmarchyHostInfo info;
-    if (mockMode || qEnvironmentVariable(identity.envMockVar.toUtf8().constData()) == QStringLiteral("1")) {
+    if (mockMode || identity.readEnvVar(identity.envMockVar) == QStringLiteral("1")) {
         info.isOmarchy = true;
         info.defaultAgent = QStringLiteral("agy");
         info.installedAgents = {QStringLiteral("agy"), QStringLiteral("pi")};
@@ -192,10 +193,30 @@ OmarchyHostInfo OmarchyHostProbe::probe(const AppIdentity &identity, bool mockMo
         if (listRes.ok) {
             bool enabled = false;
             QString cmd;
-            if (parseAgyMcpListEntry(listRes.stdoutText, identity.mcpServerName, &enabled, &cmd) && enabled) {
-                // Verify an absolute stdio executable still exists on disk so renamed/moved binaries self-heal.
-                const bool cmdValid = cmd.isEmpty() || !cmd.startsWith(QLatin1Char('/')) || QFileInfo::exists(cmd);
+            QString type;
+            if (parseAgyMcpListEntry(listRes.stdoutText, identity.mcpServerName, &enabled, &cmd, &type) && enabled) {
+                // Verify stdio executables still exist (absolute path or PATH) so renamed/moved binaries self-heal.
+                const bool isUrl = cmd.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
+                                   || cmd.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+                                   || cmd.startsWith(QStringLiteral("ws://"), Qt::CaseInsensitive)
+                                   || cmd.startsWith(QStringLiteral("wss://"), Qt::CaseInsensitive);
+                const bool isNonStdio = !type.isEmpty()
+                                        && type.compare(QStringLiteral("stdio"), Qt::CaseInsensitive) != 0;
+                bool cmdValid = false;
+                if (isNonStdio || isUrl) {
+                    cmdValid = true;
+                } else if (cmd.startsWith(QLatin1Char('/'))) {
+                    cmdValid = QFileInfo::exists(cmd);
+                } else if (!cmd.isEmpty()) {
+                    cmdValid = !QStandardPaths::findExecutable(cmd).isEmpty();
+                }
                 info.mcpRegistered = cmdValid;
+            }
+            QString legacyServer;
+            if (detectLegacyEnabledRegistration(listRes.stdoutText, identity,
+                                                QCoreApplication::applicationFilePath(), &legacyServer)) {
+                info.legacyMcpRegistered = true;
+                info.legacyMcpServerName = legacyServer;
             }
         }
     }
@@ -208,7 +229,7 @@ OmarchyHostInfo OmarchyHostProbe::probe(const AppIdentity &identity, bool mockMo
 
 QPair<bool, QString> OmarchyHostProbe::registerMcpServer(const QString &selfExecutablePath, const AppIdentity &identity,
                                                          bool mockMode) {
-    if (mockMode || qEnvironmentVariable(identity.envMockVar.toUtf8().constData()) == QStringLiteral("1"))
+    if (mockMode || identity.readEnvVar(identity.envMockVar) == QStringLiteral("1"))
         return {true, QStringLiteral("Registered mock MCP server in agy")};
 
     const QString agyBin = QStandardPaths::findExecutable(QStringLiteral("agy"));
@@ -228,11 +249,13 @@ QPair<bool, QString> OmarchyHostProbe::registerMcpServer(const QString &selfExec
 }
 
 bool OmarchyHostProbe::parseAgyMcpListEntry(const QString &listOutput, const QString &serverName,
-                                            bool *enabledOut, QString *commandOut) {
+                                            bool *enabledOut, QString *commandOut, QString *typeOut) {
     if (enabledOut)
         *enabledOut = false;
     if (commandOut)
         commandOut->clear();
+    if (typeOut)
+        typeOut->clear();
     const QString target = serverName.trimmed();
     if (target.isEmpty())
         return false;
@@ -247,6 +270,8 @@ bool OmarchyHostProbe::parseAgyMcpListEntry(const QString &listOutput, const QSt
             continue;
         if (cols.at(0) != target)
             continue;
+        if (typeOut)
+            *typeOut = cols.at(1);
         if (enabledOut)
             *enabledOut = (cols.at(2).compare(QStringLiteral("enabled"), Qt::CaseInsensitive) == 0);
         if (commandOut)
@@ -256,7 +281,67 @@ bool OmarchyHostProbe::parseAgyMcpListEntry(const QString &listOutput, const QSt
     return false;
 }
 
-QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &serverName, bool mockMode) {
+bool OmarchyHostProbe::shouldRemoveStaleRegistration(const QString &registeredCommand,
+                                                     const QString &selfExecutablePath,
+                                                     bool allowCanonicalSelfMatch,
+                                                     const QString &transportType) {
+    const QString type = transportType.trimmed();
+    if (!type.isEmpty() && type.compare(QStringLiteral("stdio"), Qt::CaseInsensitive) != 0)
+        return false; // Never misclassify HTTP/SSE/remote MCP servers as dead local binaries.
+
+    const QString cmd = registeredCommand.trimmed();
+    if (cmd.isEmpty())
+        return true;
+    if (cmd.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive)
+        || cmd.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+        || cmd.startsWith(QStringLiteral("ws://"), Qt::CaseInsensitive)
+        || cmd.startsWith(QStringLiteral("wss://"), Qt::CaseInsensitive)) {
+        return false;
+    }
+
+    QString resolvedPath;
+    if (cmd.startsWith(QLatin1Char('/'))) {
+        if (!QFileInfo::exists(cmd))
+            return true; // Dead absolute path — safe to remove.
+        resolvedPath = cmd;
+    } else {
+        resolvedPath = QStandardPaths::findExecutable(cmd);
+        if (resolvedPath.isEmpty())
+            return true; // Not found on PATH — dead registration.
+    }
+
+    if (!allowCanonicalSelfMatch)
+        return false;
+
+    const QString regCanon = QFileInfo(resolvedPath).canonicalFilePath();
+    const QString selfCanon = QFileInfo(selfExecutablePath).canonicalFilePath();
+    return !regCanon.isEmpty() && !selfCanon.isEmpty() && regCanon == selfCanon;
+}
+
+bool OmarchyHostProbe::detectLegacyEnabledRegistration(const QString &listOutput, const AppIdentity &identity,
+                                                       const QString &selfExecutablePath,
+                                                       QString *legacyServerNameOut) {
+    if (legacyServerNameOut)
+        legacyServerNameOut->clear();
+    for (const QString &legacyId : identity.legacyAppIds) {
+        if (legacyId.isEmpty() || legacyId == identity.mcpServerName)
+            continue;
+        bool legEnabled = false;
+        QString legCmd;
+        QString legType;
+        if (parseAgyMcpListEntry(listOutput, legacyId, &legEnabled, &legCmd, &legType)
+            && legEnabled
+            && shouldRemoveStaleRegistration(legCmd, selfExecutablePath, /*allowCanonicalSelfMatch=*/true, legType)) {
+            if (legacyServerNameOut)
+                *legacyServerNameOut = legacyId;
+            return true;
+        }
+    }
+    return false;
+}
+
+QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &serverName, bool mockMode,
+                                                                bool allowCanonicalSelfMatch) {
     const QString name = serverName.trimmed();
     static const QRegularExpression validServerNameRe(QStringLiteral("^[A-Za-z0-9._-]{1,64}$"));
     if (name.isEmpty() || !validServerNameRe.match(name).hasMatch())
@@ -273,9 +358,10 @@ QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &s
         return {false, QStringLiteral("agy mcp list failed")};
 
     QString cmd;
-    if (!parseAgyMcpListEntry(listRes.stdoutText, name, nullptr, &cmd))
+    QString type;
+    if (!parseAgyMcpListEntry(listRes.stdoutText, name, nullptr, &cmd, &type))
         return {false, QStringLiteral("not_registered")};
-    if (cmd.startsWith(QLatin1Char('/')) && QFileInfo::exists(cmd))
+    if (!shouldRemoveStaleRegistration(cmd, QCoreApplication::applicationFilePath(), allowCanonicalSelfMatch, type))
         return {false, QStringLiteral("binary_still_exists")};
 
     const auto res = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("remove"), QStringLiteral("--"), name}, 4000);
@@ -283,14 +369,14 @@ QPair<bool, QString> OmarchyHostProbe::unregisterStaleMcpServer(const QString &s
 }
 
 QPair<bool, QString> OmarchyHostProbe::unregisterMcpServer(const AppIdentity &identity, bool mockMode) {
-    if (mockMode || qEnvironmentVariable(identity.envMockVar.toUtf8().constData()) == QStringLiteral("1"))
+    if (mockMode || identity.readEnvVar(identity.envMockVar) == QStringLiteral("1"))
         return {true, QStringLiteral("Removed mock MCP server from agy")};
 
     const QString agyBin = QStandardPaths::findExecutable(QStringLiteral("agy"));
     if (agyBin.isEmpty())
         return {true, QStringLiteral("agy CLI not installed")};
 
-    const auto res = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("remove"), identity.mcpServerName}, 4000);
+    const auto res = runQuick(agyBin, {QStringLiteral("mcp"), QStringLiteral("remove"), QStringLiteral("--"), identity.mcpServerName}, 4000);
     return {res.ok, res.ok ? QStringLiteral("Removed %1 from agy MCP").arg(identity.mcpServerName) : res.stderrText};
 }
 

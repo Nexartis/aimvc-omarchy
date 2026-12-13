@@ -233,17 +233,37 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
                     owner->m_hostInfo = probed;
                     if (!owner->m_osAgentWatcher.defaultAgent().isEmpty())
                         owner->m_hostInfo.defaultAgent = owner->m_osAgentWatcher.defaultAgent();
-                    if (owner->m_consent.isGranted() && owner->m_consent.scopeExternalMcpRegister
-                        && owner->m_hostInfo.mcpCliAvailable) {
+                    const bool consentAllowsMcp = owner->m_consent.isGranted() && owner->m_consent.scopeExternalMcpRegister;
+                    const bool replaceLegacyWithoutBlocking = !owner->m_consent.isDecided()
+                                                              && owner->m_hostInfo.legacyMcpRegistered;
+                    if (owner->m_hostInfo.mcpCliAvailable && (consentAllowsMcp || replaceLegacyWithoutBlocking)) {
                         const bool serverRenamed = !owner->m_consent.mcpServerName.isEmpty()
                                                    && owner->m_consent.mcpServerName != owner->m_identity.mcpServerName;
-                        if (!owner->m_hostInfo.mcpRegistered || serverRenamed) {
+                        const bool needsRegister = !owner->m_hostInfo.mcpRegistered || serverRenamed;
+                        bool ok = owner->m_hostInfo.mcpRegistered;
+                        if (needsRegister) {
                             const auto reg = OmarchyHostProbe::registerMcpServer(
                                 QCoreApplication::applicationFilePath(), owner->m_identity, false);
-                            if (reg.first) {
-                                if (serverRenamed)
-                                    OmarchyHostProbe::unregisterStaleMcpServer(owner->m_consent.mcpServerName, false);
-                                owner->m_hostInfo.mcpRegistered = true;
+                            ok = reg.first;
+                        }
+                        if (ok && (needsRegister || owner->m_hostInfo.legacyMcpRegistered)) {
+                            QStringList staleNames;
+                            if (serverRenamed)
+                                staleNames.append(owner->m_consent.mcpServerName);
+                            if (!owner->m_hostInfo.legacyMcpServerName.isEmpty()
+                                && !staleNames.contains(owner->m_hostInfo.legacyMcpServerName)) {
+                                staleNames.append(owner->m_hostInfo.legacyMcpServerName);
+                            }
+                            if (owner->m_identity.mcpServerName != QStringLiteral("aimvc")
+                                && !staleNames.contains(QStringLiteral("aimvc"))) {
+                                staleNames.append(QStringLiteral("aimvc"));
+                            }
+                            for (const QString &stale : staleNames)
+                                OmarchyHostProbe::unregisterStaleMcpServer(stale, false, /*allowCanonicalSelfMatch=*/true);
+                            owner->m_hostInfo.mcpRegistered = true;
+                            owner->m_hostInfo.legacyMcpRegistered = false;
+                            owner->m_hostInfo.legacyMcpServerName.clear();
+                            if (consentAllowsMcp) {
                                 owner->m_consent.mcpServerName = owner->m_identity.mcpServerName;
                                 owner->m_consent.mcpRegistered = true;
                                 owner->m_consent = owner->m_consentStore.write(owner->m_consent);
@@ -633,6 +653,10 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
     if (scopeMcp && m_hostInfo.mcpCliAvailable) {
         const auto reg = OmarchyHostProbe::registerMcpServer(QCoreApplication::applicationFilePath(), m_identity, m_mockHost);
         mcpReg = reg.first;
+        if (mcpReg && m_identity.mcpServerName != QStringLiteral("aimvc")) {
+            OmarchyHostProbe::unregisterStaleMcpServer(QStringLiteral("aimvc"), m_mockHost,
+                                                       /*allowCanonicalSelfMatch=*/true);
+        }
     }
 
     const QString chosenHarness = harnessChoice.trimmed().isEmpty() ? preferredHarness() : harnessChoice.trimmed().toLower();
@@ -780,10 +804,10 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
 
 QString BezzController::buildSystemContext() const {
     QStringList lines;
-    lines << QStringLiteral("You are Bezz — the charismatic, crate-digging late-night VJ and personal VoD archivist inside AI Music Video Channel (aimvc).");
+    lines << QStringLiteral("You are Bezz — the charismatic, crate-digging late-night VJ and personal VoD archivist inside Omarchy Rocks.");
     lines << QStringLiteral("Voice & style: warm, playful, sharp, and concise (2-3 punchy sentences max). Use **bold** for show/track highlights or short bullets when helpful. NEVER dump raw URLs or walls of text.");
     lines << QStringLiteral("The AI Music Video Channel (musicvideochannel.ai) is the flagship 24/7 live broadcast (`mvc-live`). You help the operator explore what's on air AND curate their personal VoD archive from open sources.");
-    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_update_playlist`, `bezz_reorder_playlist_tracks`, `bezz_shuffle_playlist`, `bezz_expand_playlist`, `bezz_merge_playlists`, or `bezz_import_community_playlist`, AIMVC automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
+    lines << QStringLiteral("CRITICAL UI CONTRACT: Whenever you call `bezz_search_sources`, `bezz_create_smart_channel`, `bezz_update_playlist`, `bezz_reorder_playlist_tracks`, `bezz_shuffle_playlist`, `bezz_expand_playlist`, `bezz_merge_playlists`, or `bezz_import_community_playlist`, Omarchy Rocks automatically attaches a native interactive playlist card right under your reply with clickable tracks plus Save, Watch, Edit in Playlist Studio, and Share buttons.");
     lines << QStringLiteral("COMPLETE CRATE / PLAYLIST MANAGEMENT: You can inspect any crate's full tracklist & metadata (`bezz_get_playlist`), update title/folder/playMode/description/genre/mood/tags/curatorNote/favorite or add/remove/deduplicate tracks (`bezz_update_playlist`), reorder tracks by fromIndex/toIndex, explicit index permutation, or sort/reverse/interleave_creators (`bezz_reorder_playlist_tracks`), shuffle tracks in-place and optionally enable shuffle mode (`bezz_shuffle_playlist`), reorder crates in the sidebar guide (`bezz_reorder_channels`), jump straight to any track index (`bezz_play_playlist_track`), and undo any crate edit (`bezz_undo_playlist_change`).");
     lines << QStringLiteral("COMMUNITY PLAYLIST HUB (omarchyrocks.com D1): You can search featured & community playlists (`bezz_search_community_playlists`), import any playlist into the user's library (`bezz_import_community_playlist`), monitor new drops (`bezz_monitor_community_feed`), and — on enrolled Omarchy machines — publish local Smart Channels with rich metadata (`bezz_publish_playlist`), rate shared playlists 1-5 stars (`bezz_rate_community_playlist`), and post community comments (`bezz_comment_community_playlist`).");
     lines << QStringLiteral("Therefore: ALWAYS call `bezz_search_sources` (and `bezz_create_smart_channel` when asked to build/save a channel or playlist) instead of inventing titles, then write a short, fun VJ intro riffing on the vibe without listing raw URLs.");
@@ -806,7 +830,7 @@ void BezzController::runLocalCurator(const QString &prompt) {
 
     if (low.contains(QStringLiteral("what's live")) || low.contains(QStringLiteral("whats live"))
         || low.contains(QStringLiteral("live right now")) || low.contains(QStringLiteral("music video channel"))
-        || low.contains(QStringLiteral("aimvc"))) {
+        || low.contains(QStringLiteral("aimvc")) || low.contains(QStringLiteral("omarchy rocks"))) {
         QVariantList liveItems;
         for (const QVariant &v : m_backend->channels()) {
             const QVariantMap ch = v.toMap();
@@ -824,7 +848,7 @@ void BezzController::runLocalCurator(const QString &prompt) {
         }
         const QString show = m_backend->liveShowTitle();
         const QString blurb = show.isEmpty()
-            ? tr("Spinning hot on your **AIMVC & Personal Archive** lineup right now:")
+            ? tr("Spinning hot on your **Omarchy Rocks & Personal Archive** lineup right now:")
             : tr("On air right now on **AI Music Video Channel**: **%1** — plus your live & archive channels below:").arg(show);
         appendChat(QStringLiteral("bezz"),
                    blurb,
@@ -1025,10 +1049,10 @@ QJsonArray BezzController::mcpToolSpecs() {
 
     return QJsonArray{
         spec(QStringLiteral("bezz_get_state"),
-             QStringLiteral("Get active AIMVC channel, playback status, connectors, driving mode, and watch history."),
+             QStringLiteral("Get active Omarchy Rocks channel, playback status, connectors, driving mode, and watch history."),
              {}),
         spec(QStringLiteral("bezz_list_channels"),
-             QStringLiteral("List all channels in the local AIMVC guide (live, smart, open cinema, M3U)."),
+             QStringLiteral("List all channels in the local Omarchy Rocks guide (live, smart, open cinema, M3U)."),
              {}),
         spec(QStringLiteral("bezz_search_sources"),
              QStringLiteral("Search enabled open connectors (youtube, peertube, archive, nasa, ccc, iptv_org, local) for playable media."),
@@ -1050,7 +1074,7 @@ QJsonArray BezzController::mcpToolSpecs() {
               {QStringLiteral("removeSource"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Delete source channel after merging")}}}},
              {QStringLiteral("sourceChannelId"), QStringLiteral("targetChannelId")}),
         spec(QStringLiteral("bezz_tune_channel"),
-             QStringLiteral("Tune the local AIMVC player to a channel ID (e.g. mvc-live or smart-*)."),
+             QStringLiteral("Tune the local Omarchy Rocks player to a channel ID (e.g. mvc-live or smart-*)."),
              {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Channel ID to tune")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_create_smart_channel"),
@@ -1088,7 +1112,7 @@ QJsonArray BezzController::mcpToolSpecs() {
              QStringLiteral("Stop active casting and tear down the opt-in LAN Web Receiver relay."),
              {}),
         spec(QStringLiteral("bezz_set_skin"),
-             QStringLiteral("Switch the active AIMVC visual skin (e.g. 'aimvc-lunar', 'solunaria', or any installed custom skin ID)."),
+             QStringLiteral("Switch the active Omarchy Rocks visual skin (e.g. 'aimvc-lunar', 'solunaria', or any installed custom skin ID)."),
              {{QStringLiteral("skinId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Skin identifier to activate (e.g. aimvc-lunar or solunaria)")}}}},
              {QStringLiteral("skinId")}),
         spec(QStringLiteral("bezz_search_community_playlists"),
@@ -1101,7 +1125,7 @@ QJsonArray BezzController::mcpToolSpecs() {
               {QStringLiteral("sort"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Sort order: featured, recent, rating, popular, or imports")}}},
               {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}, {QStringLiteral("description"), QStringLiteral("Max playlists to return (1-25, default 10)")}}}}),
         spec(QStringLiteral("bezz_import_community_playlist"),
-             QStringLiteral("Import a community playlist from the omarchyrocks.com D1 hub by ID or slug into the local AIMVC guide."),
+             QStringLiteral("Import a community playlist from the omarchyrocks.com D1 hub by ID or slug into the local Omarchy Rocks guide."),
              {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Community playlist ID (pl_...) or slug")}}},
               {QStringLiteral("tune"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Start playing the imported playlist immediately")}}}},
              {QStringLiteral("playlistId")}),
@@ -1181,7 +1205,7 @@ QJsonArray BezzController::mcpToolSpecs() {
               {QStringLiteral("setPlayModeShuffle"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Also set the crate's playMode to 'shuffle' (default false)")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_reorder_channels"),
-             QStringLiteral("Reorder saved Smart Channels / crates in the AIMVC channel guide either by moving sourceId to targetId's position or by supplying orderedIds."),
+             QStringLiteral("Reorder saved Smart Channels / crates in the Omarchy Rocks channel guide either by moving sourceId to targetId's position or by supplying orderedIds."),
              {{QStringLiteral("sourceId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Smart Channel ID to move")}}},
               {QStringLiteral("targetId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Destination Smart Channel ID position")}}},
               {QStringLiteral("orderedIds"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
@@ -1341,7 +1365,7 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         if (!m_backend->enrolled()) {
             respond({{QStringLiteral("ok"), false},
                      {QStringLiteral("error"), QStringLiteral("enrollment_required")},
-                     {QStringLiteral("message"), QStringLiteral("Enroll this Omarchy machine in aimvc to publish playlists to the Community Hub.")}});
+                     {QStringLiteral("message"), QStringLiteral("Enroll this Omarchy machine in Omarchy Rocks to publish playlists to the Community Hub.")}});
             return;
         }
         const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();

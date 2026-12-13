@@ -1,8 +1,8 @@
 # Maintainer: Tony Rose <tony@nexartis.com>
-pkgname=aimvc-omarchy
-pkgver=0.5.1
+pkgname=omarchy-rocks
+pkgver=0.6.0
 pkgrel=1
-pkgdesc="AI Music Video Channel — 24/7 live broadcast, declarative skins, and Bezz personal VoD archive for Omarchy Linux"
+pkgdesc="Omarchy Rocks — Native Linux cinema, 24/7 AI Music Video Channel, declarative skins, and Bezz personal VoD archive for Omarchy Linux"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Nexartis/aimvc-omarchy"
 license=('MIT')
@@ -25,8 +25,9 @@ optdepends=(
   'github-cli: Publish playlists to GitHub Gist'
   'hyprland: Desktop-anchored Minimize UI and live window rounding'
 )
-provides=('aimvc')
-conflicts=('aimvc')
+provides=('omarchy-rocks' 'aimvc' 'aimvc-omarchy')
+replaces=('aimvc-omarchy' 'aimvc')
+conflicts=('aimvc-omarchy' 'aimvc')
 source=()
 
 build() {

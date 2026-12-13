@@ -1,17 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>ai.musicvideochannel.aimvc</id>
-  <name>AI Music Video Channel</name>
-  <summary>24/7 AI Music Video Channel broadcast and Bezz personal VoD archive for Omarchy Linux</summary>
-  <developer id="ai.musicvideochannel">
-    <name>AI Music Video Channel</name>
+  <id>com.omarchyrocks.OmarchyRocks</id>
+  <name>Omarchy Rocks</name>
+  <summary>Native Linux cinema, 24/7 AI Music Video Channel, and Bezz personal VoD archive for Omarchy Linux</summary>
+  <developer id="com.omarchyrocks">
+    <name>Omarchy Rocks</name>
   </developer>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
-  <launchable type="desktop-id">aimvc.desktop</launchable>
+  <launchable type="desktop-id">omarchy-rocks.desktop</launchable>
+  <replaces>
+    <id>ai.musicvideochannel.aimvc</id>
+  </replaces>
   <description>
     <p>
-      AI Music Video Channel (aimvc-omarchy) is a native C++17 and Qt 6 Wayland cinema player built for Omarchy Linux.
+      Omarchy Rocks is a native C++20 and Qt 6 Wayland cinema player built for Omarchy Linux.
     </p>
     <ul>
       <li>24/7 live AI Music Video Channel HLS broadcast with real-time schedule guide and instant local Bezz pre-roll bumpers</li>
@@ -21,9 +24,10 @@
       <li>Zero-key Omarchy OS Agent Co-Drive integration with Take-the-Wheel safety</li>
     </ul>
   </description>
-  <url type="homepage">https://www.musicvideochannel.ai</url>
+  <url type="homepage">https://omarchyrocks.com</url>
   <url type="vcs-browser">https://github.com/Nexartis/aimvc-omarchy</url>
   <provides>
+    <binary>omarchy-rocks</binary>
     <binary>aimvc</binary>
   </provides>
   <categories>
@@ -33,6 +37,11 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.6.0" date="2026-12-13">
+      <description>
+        <p>Renamed to Omarchy Rocks with automatic non-destructive per-file XDG migration, self-healing MCP server registration, C++20 upgrade, and full backward compatibility for aimvc:// links and binaries.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-05">
       <description>
         <p>Launch polish release: 26 Bezz MCP tools with full crate management, hardened Wayland/Qt 6.12 hover and Zen Mode controls, split-sheet and upload thread-safety fixes, and SSRF/socket security hardening.</p>

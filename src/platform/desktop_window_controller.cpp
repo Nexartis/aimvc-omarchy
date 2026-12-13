@@ -129,7 +129,9 @@ DesktopWindowController::HyprClientInfo DesktopWindowController::querySelfClient
 
         const QString cls = obj.value(QStringLiteral("class")).toString().toLower();
         const QString initCls = obj.value(QStringLiteral("initialClass")).toString().toLower();
-        if (info.mapped && (cls == QStringLiteral("aimvc") || initCls == QStringLiteral("aimvc")))
+        const bool isAppClass = (cls == QStringLiteral("omarchy-rocks") || cls == QStringLiteral("aimvc")
+                                 || initCls == QStringLiteral("omarchy-rocks") || initCls == QStringLiteral("aimvc"));
+        if (info.mapped && isAppClass)
             return info;
         if (!fallback.valid || (info.mapped && !fallback.mapped))
             fallback = info;

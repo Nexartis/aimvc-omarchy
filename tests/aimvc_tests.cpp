@@ -26,6 +26,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <sys/stat.h>
 
 #include "agent/acp_client.h"
 #include "agent/bezz_controller.h"
@@ -607,7 +608,12 @@ private slots:
         // ACP permission gate strictly inspects structured tool names — even adversarial
         // shell/file calls whose arguments mention `aimvc` or `bezz_` MUST be rejected!
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "bezz_search_sources"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__omarchy-rocks__bezz_get_state"}}));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__aimvc__bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"arguments", QJsonObject{{"ServerName", "omarchy-rocks"}, {"ToolName", "bezz_get_state"}}},
+        }));
         QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
             {"name", "call_mcp_tool"},
             {"arguments", QJsonObject{{"ServerName", "aimvc"}, {"ToolName", "bezz_get_state"}}},
@@ -767,7 +773,7 @@ private slots:
         QCOMPARE(initResp.first, 200);
         const QJsonObject initJson = QJsonDocument::fromJson(initResp.second).object();
         QCOMPARE(initJson.value("result").toObject().value("serverInfo").toObject().value("name").toString(),
-                 QString("aimvc"));
+                 QString("omarchy-rocks"));
 
         const auto listResp = postJsonSync(nam, mcpUrl, R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})", token);
         QCOMPARE(listResp.first, 200);
@@ -1106,7 +1112,7 @@ private slots:
 
         const auto okHtml = httpGet(QUrl(relay.receiverUrl("127.0.0.1")));
         QCOMPARE(okHtml.first, 200);
-        QVERIFY(okHtml.second.contains("AI Music Video Channel"));
+        QVERIFY(okHtml.second.contains("Omarchy Rocks"));
         QVERIFY(okHtml.second.contains("webkitShowPlaybackTargetPicker"));
         QVERIFY(okHtml.second.contains("liveSyncDurationCount"));
         QVERIFY(okHtml.second.contains("recoverMediaError"));
@@ -3252,6 +3258,354 @@ private slots:
         QVERIFY(!testSt.isLive);
         QVERIFY(testSt.streamUrl.isEmpty());
         QVERIFY(testSt.liveShowTitle.isEmpty());
+    }
+
+    void legacyXdgMigrationPerFileAndMarker() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+
+        const QString oldCfg = root.filePath("old-cfg/aimvc");
+        const QString newCfg = root.filePath("new-cfg/omarchy-rocks");
+        const QString oldData = root.filePath("old-data/aimvc");
+        const QString newData = root.filePath("new-data/omarchy-rocks");
+        const QString oldState = root.filePath("old-state/aimvc");
+        const QString newState = root.filePath("new-state/omarchy-rocks");
+        const QString marker = newCfg + QStringLiteral("/.migrated-from-aimvc");
+
+        auto writeWithParents = [](const QString &p, const QByteArray &data) {
+            return QDir().mkpath(QFileInfo(p).absolutePath()) && write(p, data);
+        };
+
+        // Pre-populate newData with bundled skins & preroll so destination dir ALREADY exists!
+        QVERIFY(writeWithParents(newData + "/skins/aimvc-lunar/skin.json", "{\"id\":\"aimvc-lunar\",\"ver\":\"new\"}"));
+        QVERIFY(writeWithParents(newData + "/preroll/bezz-walk-loop.mp4", "NEW_BUNDLED_CLIP"));
+
+        // Populate legacy config, data, and state files.
+        QVERIFY(writeWithParents(oldCfg + "/config.json", "{\"volume\":0.85}"));
+        QVERIFY(omarchy::fs::writeAtomicFile(oldCfg + "/enrollment.json", "{\"email\":\"a@b.com\"}", true));
+        QVERIFY(omarchy::fs::writeAtomicFile(oldData + "/device.key", "SECRET_ED25519_KEY\n", true));
+        QVERIFY(omarchy::fs::writeAtomicFile(oldData + "/agent-os-token", "0123456789abcdef0123456789abcdef\n", true));
+        QVERIFY(writeWithParents(oldData + "/skins/aimvc-lunar/skin.json", "{\"id\":\"aimvc-lunar\",\"ver\":\"old\"}"));
+        QVERIFY(writeWithParents(oldData + "/skins/user-custom/skin.json", "{\"id\":\"user-custom\"}"));
+        QVERIFY(writeWithParents(oldData + "/preroll/custom-intro.mp4", "CUSTOM_MP4_BYTES"));
+        QVERIFY(writeWithParents(oldData + "/agent-workspace/session.txt", "workspace-state"));
+        QVERIFY(QFile::link(QStringLiteral("/etc/passwd"), oldData + "/agent-workspace/symlink-escape"));
+        QVERIFY(omarchy::fs::writeAtomicFile(oldState + "/runtime.json", "{\"port\":41234}", true));
+
+        const QList<omarchy::fs::LegacyMigrationEntry> cfgEntries{
+            {QStringLiteral("config.json"), false, false},
+            {QStringLiteral("enrollment.json"), false, true},
+        };
+        const QList<omarchy::fs::LegacyMigrationEntry> dataEntries{
+            {QStringLiteral("device.key"), false, true},
+            {QStringLiteral("agent-os-token"), false, true},
+            {QStringLiteral("agent-workspace"), true, false},
+            {QStringLiteral("skins"), true, false},
+            {QStringLiteral("preroll"), true, false},
+        };
+        const QList<omarchy::fs::LegacyMigrationEntry> stateEntries{
+            {QStringLiteral("runtime.json"), false, true},
+        };
+
+        const auto cfgRep = omarchy::fs::migrateLegacyFiles(oldCfg, newCfg, cfgEntries);
+        const auto dataRep = omarchy::fs::migrateLegacyFiles(oldData, newData, dataEntries);
+        const auto stateRep = omarchy::fs::migrateLegacyFiles(oldState, newState, stateEntries, marker);
+
+        QCOMPARE(cfgRep.errors, 0);
+        QCOMPARE(dataRep.errors, 0);
+        QCOMPARE(stateRep.errors, 0);
+        QVERIFY(!stateRep.skippedByMarker);
+        QVERIFY(stateRep.markerWritten);
+        QCOMPARE(cfgRep.copiedFiles, 2);
+        QCOMPARE(dataRep.copiedFiles, 5); // device.key, agent-os-token, session.txt, user-custom/skin.json, custom-intro.mp4
+        QCOMPARE(dataRep.skippedExisting, 1); // skins/aimvc-lunar/skin.json preserved!
+        QCOMPARE(stateRep.copiedFiles, 1);
+
+        // Verify copied contents and strict 0600 permissions on sensitive files + marker.
+        auto checkMode0600 = [](const QString &p) {
+            struct stat st {};
+            return ::stat(p.toLocal8Bit().constData(), &st) == 0 && (st.st_mode & 0777) == 0600;
+        };
+        QVERIFY(checkMode0600(newCfg + "/enrollment.json"));
+        QVERIFY(checkMode0600(newData + "/device.key"));
+        QVERIFY(checkMode0600(newData + "/agent-os-token"));
+        QVERIFY(checkMode0600(newState + "/runtime.json"));
+        QVERIFY(checkMode0600(marker));
+
+        auto readBytes = [](const QString &p) -> QByteArray {
+            QFile f(p);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QCOMPARE(readBytes(newCfg + "/config.json"), QByteArray("{\"volume\":0.85}"));
+        QCOMPARE(readBytes(newData + "/device.key"), QByteArray("SECRET_ED25519_KEY\n"));
+        QCOMPARE(readBytes(newData + "/agent-os-token"), QByteArray("0123456789abcdef0123456789abcdef\n"));
+        QCOMPARE(readBytes(newData + "/skins/aimvc-lunar/skin.json"), QByteArray("{\"id\":\"aimvc-lunar\",\"ver\":\"new\"}"));
+        QCOMPARE(readBytes(newData + "/skins/user-custom/skin.json"), QByteArray("{\"id\":\"user-custom\"}"));
+        QCOMPARE(readBytes(newData + "/preroll/custom-intro.mp4"), QByteArray("CUSTOM_MP4_BYTES"));
+        QCOMPARE(readBytes(newState + "/runtime.json"), QByteArray("{\"port\":41234}"));
+
+        // Symlink inside legacy dir must NOT be copied.
+        QVERIFY(!QFileInfo::exists(newData + "/agent-workspace/symlink-escape"));
+        QVERIFY(!QFileInfo(newData + "/agent-workspace/symlink-escape").isSymLink());
+
+        // Legacy backup files remain completely intact.
+        QVERIFY(QFileInfo::exists(oldData + "/device.key"));
+        QCOMPARE(readBytes(oldCfg + "/config.json"), QByteArray("{\"volume\":0.85}"));
+
+        // Marker prevents duplicate runs even if a new file appears in oldCfg.
+        QVERIFY(write(oldCfg + "/smart-channels.json", "[]"));
+        const auto secondRun = omarchy::fs::migrateLegacyFiles(
+            oldCfg, newCfg, {{QStringLiteral("smart-channels.json"), false, false}}, marker);
+        QVERIFY(secondRun.skippedByMarker);
+        QCOMPARE(secondRun.copiedFiles, 0);
+        QVERIFY(!QFileInfo::exists(newCfg + "/smart-channels.json"));
+    }
+
+    void playlistCodecThreeSchemesAndAimvcEncoding() {
+        SmartChannel sc;
+        sc.title = QStringLiteral("Omarchy Rocks Late Night");
+        sc.query = QStringLiteral("synthwave");
+        MediaItem item;
+        item.id = QStringLiteral("yt-abc123");
+        item.connector = QStringLiteral("youtube");
+        item.title = QStringLiteral("Midnight City Drive");
+        item.creator = QStringLiteral("Synth Crew");
+        item.durationSec = 240;
+        item.sourceUri = QStringLiteral("https://www.youtube.com/watch?v=abc12345678");
+        sc.items.append(item);
+
+        // Encode continues emitting aimvc:// for live playlists-api compatibility until Phase 4F.
+        const QString encoded = PlaylistCodec::encodeShareUri(sc);
+        QVERIFY(encoded.startsWith(QStringLiteral("aimvc://playlist?v=1&d=")));
+
+        QString rocksUri = encoded;
+        rocksUri.replace(QStringLiteral("aimvc://"), QStringLiteral("omarchy-rocks://"));
+        QString legacyUri = encoded;
+        legacyUri.replace(QStringLiteral("aimvc://"), QStringLiteral("omarchytv://"));
+
+        for (const QString &uri : {rocksUri, encoded, legacyUri}) {
+            const PlaylistDecodeResult dec = PlaylistCodec::decodeShareUri(uri);
+            QVERIFY2(dec.ok, qPrintable(dec.error));
+            QCOMPARE(dec.channel.title, sc.title);
+            QCOMPARE(dec.channel.items.size(), 1);
+            QCOMPARE(dec.channel.items.first().sourceUri, item.sourceUri);
+        }
+
+        QString badScheme = encoded;
+        badScheme.replace(QStringLiteral("aimvc://"), QStringLiteral("javascript://"));
+        QVERIFY(!PlaylistCodec::decodeShareUri(badScheme).ok);
+    }
+
+    void staleMcpCanonicalSelfMatchLogic() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString selfBin = dir.filePath("omarchy-rocks");
+        const QString otherBin = dir.filePath("unrelated-server");
+        const QString compatLink = dir.filePath("aimvc");
+        const QString deadBin = dir.filePath("removed-old-bin");
+
+        QVERIFY(write(selfBin, "#!/bin/sh\nexit 0\n"));
+        QVERIFY(write(otherBin, "#!/bin/sh\nexit 0\n"));
+        QVERIFY(QFile::link(selfBin, compatLink));
+
+        // 1. Compat symlink pointing to self: preserved when allowCanonicalSelfMatch=false, cleaned when true.
+        QVERIFY(!OmarchyHostProbe::shouldRemoveStaleRegistration(compatLink, selfBin, false));
+        QVERIFY(OmarchyHostProbe::shouldRemoveStaleRegistration(compatLink, selfBin, true));
+
+        // 2. Unrelated external binary on disk: NEVER removed even when allowCanonicalSelfMatch=true!
+        QVERIFY(!OmarchyHostProbe::shouldRemoveStaleRegistration(otherBin, selfBin, false));
+        QVERIFY(!OmarchyHostProbe::shouldRemoveStaleRegistration(otherBin, selfBin, true));
+
+        // 3. Dead / missing binary path: always safe to remove.
+        QVERIFY(OmarchyHostProbe::shouldRemoveStaleRegistration(deadBin, selfBin, false));
+        QVERIFY(OmarchyHostProbe::shouldRemoveStaleRegistration(deadBin, selfBin, true));
+
+        // 4. ACP tool permission allows both omarchy-rocks and legacy aimvc server prefixes
+        //    ONLY when inner tool enforces toolPrefix (`bezz_`) and is not in denied shell/file tools.
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_omarchy-rocks_bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__omarchy-rocks__bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "omarchy-rocks__bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_aimvc_bezz_get_state"}}));
+        QVERIFY(AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"arguments", QJsonObject{{"ServerName", "omarchy-rocks"}, {"ToolName", "bezz_get_state"}}},
+        }));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__aimvc__run_command"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__omarchy-rocks__bash"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp__omarchy-rocks__bezz_bash"}}));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"arguments", QJsonObject{{"ServerName", "aimvc"}, {"ToolName", "bash"}}},
+        }));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{
+            {"name", "call_mcp_tool"},
+            {"arguments", QJsonObject{{"ServerName", "omarchy-rocks"}, {"ToolName", ""}}},
+        }));
+        QVERIFY(!AcpClient::isPermittedToolCall(QJsonObject{{"name", "mcp_unrelated_bezz_get_state"}}));
+
+        // 5. Disabled legacy `aimvc` entry must NEVER be marked as enabled legacy registration;
+        //    HTTP/SSE remote servers must NEVER be misclassified as dead local binaries.
+        const QString disabledLegacyList =
+            "NAME    TYPE   STATUS    COMMAND/URL\n"
+            "aimvc   stdio  disabled  " + compatLink + " --mcp-bridge\n";
+        QString detectedLegacy;
+        QVERIFY(!OmarchyHostProbe::detectLegacyEnabledRegistration(disabledLegacyList, AppIdentity{}, selfBin, &detectedLegacy));
+        QVERIFY(detectedLegacy.isEmpty());
+
+        const QString enabledLegacyList =
+            "NAME    TYPE   STATUS    COMMAND/URL\n"
+            "aimvc   stdio  enabled   " + compatLink + " --mcp-bridge\n";
+        QVERIFY(OmarchyHostProbe::detectLegacyEnabledRegistration(enabledLegacyList, AppIdentity{}, selfBin, &detectedLegacy));
+        QCOMPARE(detectedLegacy, QStringLiteral("aimvc"));
+
+        QVERIFY(!OmarchyHostProbe::shouldRemoveStaleRegistration("https://mcp.example.com/sse", selfBin, true, "sse"));
+        QVERIFY(!OmarchyHostProbe::shouldRemoveStaleRegistration("http://127.0.0.1:9000/mcp", selfBin, true, "http"));
+        QVERIFY(!OmarchyHostProbe::shouldRemoveStaleRegistration("https://mcp.example.com/rpc", selfBin, true, ""));
+
+        // 6. HeadlessCliClient builds --allowedTools from AppIdentity rather than hardcoded legacy server name.
+        const auto claudeSpec = HeadlessCliClient::buildCommandSpec("claude", "sonnet", "/tmp/m.json", "sys", "hi");
+        QVERIFY(claudeSpec.args.contains(QStringLiteral("mcp__omarchy-rocks__bezz_*")));
+        QVERIFY(!claudeSpec.args.contains(QStringLiteral("mcp__aimvc__*")));
+        AppIdentity customId;
+        customId.mcpServerName = QStringLiteral("custom-app");
+        customId.toolPrefix = QStringLiteral("dj_");
+        const auto customSpec = HeadlessCliClient::buildCommandSpec("claude", "sonnet", "/tmp/m.json", "sys", "hi", customId);
+        QVERIFY(customSpec.args.contains(QStringLiteral("mcp__custom-app__dj_*")));
+    }
+
+    void legacyMigrationSymlinkFifoAndFailClosedHardening() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+
+        // 1. Symlinked device.key must fail closed (errors > 0, marker NOT written).
+        {
+            const QString oldDir = root.filePath("case1-old");
+            const QString newDir = root.filePath("case1-new");
+            const QString marker = root.filePath("case1-marker");
+            QVERIFY(QDir().mkpath(oldDir));
+            QVERIFY(QFile::link(QStringLiteral("/etc/passwd"), oldDir + "/device.key"));
+
+            const auto rep = omarchy::fs::migrateLegacyFiles(
+                oldDir, newDir, {{QStringLiteral("device.key"), false, true}}, marker);
+            QVERIFY(rep.errors > 0);
+            QVERIFY(!rep.markerWritten);
+            QVERIFY(!QFileInfo::exists(marker));
+            QVERIFY(!QFileInfo::exists(newDir + "/device.key"));
+        }
+
+        // 2. Symlinked newDir must fail closed (errors > 0, marker NOT written).
+        {
+            const QString oldDir = root.filePath("case2-old");
+            const QString targetDir = root.filePath("case2-target");
+            const QString symlinkNewDir = root.filePath("case2-new-link");
+            const QString marker = root.filePath("case2-marker");
+            QVERIFY(QDir().mkpath(oldDir));
+            QVERIFY(QDir().mkpath(targetDir));
+            QVERIFY(write(oldDir + "/config.json", "{}"));
+            QVERIFY(QFile::link(targetDir, symlinkNewDir));
+
+            const auto rep = omarchy::fs::migrateLegacyFiles(
+                oldDir, symlinkNewDir, {{QStringLiteral("config.json"), false, false}}, marker);
+            QVERIFY(rep.errors > 0);
+            QVERIFY(!rep.markerWritten);
+            QVERIFY(!QFileInfo::exists(marker));
+            QVERIFY(!QFileInfo::exists(targetDir + "/config.json"));
+        }
+
+        // 3. Symlinked markerPath must fail closed (errors > 0, never treated as already-migrated!).
+        {
+            const QString oldDir = root.filePath("case3-old");
+            const QString newDir = root.filePath("case3-new");
+            const QString decoy = root.filePath("case3-decoy");
+            const QString symlinkMarker = root.filePath("case3-marker-link");
+            QVERIFY(QDir().mkpath(oldDir));
+            QVERIFY(write(decoy, "decoy"));
+            QVERIFY(QFile::link(decoy, symlinkMarker));
+
+            const auto rep = omarchy::fs::migrateLegacyFiles(
+                oldDir, newDir, {{QStringLiteral("config.json"), false, false}}, symlinkMarker);
+            QVERIFY(rep.errors > 0);
+            QVERIFY(!rep.skippedByMarker);
+            QVERIFY(!rep.markerWritten);
+        }
+
+        // 4. FIFO source must fail closed immediately without blocking (O_NONBLOCK + S_ISREG check).
+        {
+            const QString oldDir = root.filePath("case4-old");
+            const QString newDir = root.filePath("case4-new");
+            const QString marker = root.filePath("case4-marker");
+            QVERIFY(QDir().mkpath(oldDir));
+            const QString fifoPath = oldDir + "/device.key";
+            QCOMPARE(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600), 0);
+
+            const auto rep = omarchy::fs::migrateLegacyFiles(
+                oldDir, newDir, {{QStringLiteral("device.key"), false, true}}, marker);
+            QVERIFY(rep.errors > 0);
+            QVERIFY(!rep.markerWritten);
+            QVERIFY(!QFileInfo::exists(marker));
+            QVERIFY(!QFileInfo::exists(newDir + "/device.key"));
+        }
+
+        // 5. writeAtomicFile refuses symlink destination and enforces 0600 on file + 0700 on app dir.
+        {
+            const QString appDir = root.filePath("case5-secret-dir");
+            const QString secretPath = appDir + "/token";
+            QVERIFY(omarchy::fs::writeAtomicFile(secretPath, "topsecret", /*ownerOnly=*/true));
+            struct stat fSt {};
+            struct stat dSt {};
+            QCOMPARE(::lstat(QFile::encodeName(secretPath).constData(), &fSt), 0);
+            QCOMPARE(::lstat(QFile::encodeName(appDir).constData(), &dSt), 0);
+            QCOMPARE(static_cast<int>(fSt.st_mode & 0777), 0600);
+            QCOMPARE(static_cast<int>(dSt.st_mode & 0777), 0700);
+
+            const QString linkDst = appDir + "/link-dst";
+            QVERIFY(QFile::link(secretPath, linkDst));
+            QVERIFY(!omarchy::fs::writeAtomicFile(linkDst, "overwrite", /*ownerOnly=*/true));
+        }
+    }
+
+    void appIdentityEnvFallbackPriority() {
+        const AppIdentity id;
+        QCOMPARE(id.appId, QStringLiteral("omarchy-rocks"));
+        QCOMPARE(id.displayName, QStringLiteral("Omarchy Rocks"));
+        QCOMPARE(id.version, QStringLiteral("0.6.0"));
+        QCOMPARE(id.configFolder, QStringLiteral("omarchy-rocks"));
+        QCOMPARE(id.mcpServerName, QStringLiteral("omarchy-rocks"));
+        QCOMPARE(id.toolPrefix, QStringLiteral("bezz_"));
+        QCOMPARE(id.ipcServerName, QStringLiteral("omarchy-rocks-ipc"));
+
+        struct EnvGuard {
+            const char *key;
+            ~EnvGuard() { qunsetenv(key); }
+        };
+        EnvGuard g1{"OMARCHY_ROCKS_UNIT_TEST_VAL"};
+        EnvGuard g2{"AIMVC_UNIT_TEST_VAL"};
+        EnvGuard g3{"OMARCHYTV_UNIT_TEST_VAL"};
+        EnvGuard g4{"OMARCHYTV_MVC_UNIT_LEGACY"};
+
+        qunsetenv("OMARCHY_ROCKS_UNIT_TEST_VAL");
+        qunsetenv("AIMVC_UNIT_TEST_VAL");
+        qunsetenv("OMARCHYTV_UNIT_TEST_VAL");
+        qunsetenv("OMARCHYTV_MVC_UNIT_LEGACY");
+
+        QCOMPARE(id.readEnv(QStringLiteral("UNIT_TEST_VAL")), QString());
+
+        qputenv("OMARCHYTV_MVC_UNIT_LEGACY", "extra-legacy");
+        QCOMPARE(id.readEnv(QStringLiteral("UNIT_TEST_VAL"), {QStringLiteral("OMARCHYTV_MVC_UNIT_LEGACY")}),
+                 QStringLiteral("extra-legacy"));
+
+        qputenv("OMARCHYTV_UNIT_TEST_VAL", "from-omarchytv");
+        QCOMPARE(id.readEnv(QStringLiteral("UNIT_TEST_VAL"), {QStringLiteral("OMARCHYTV_MVC_UNIT_LEGACY")}),
+                 QStringLiteral("from-omarchytv"));
+
+        qputenv("AIMVC_UNIT_TEST_VAL", "from-aimvc");
+        QCOMPARE(id.readEnv(QStringLiteral("UNIT_TEST_VAL")), QStringLiteral("from-aimvc"));
+        QCOMPARE(id.readEnvVar(QStringLiteral("OMARCHY_ROCKS_UNIT_TEST_VAL")), QStringLiteral("from-aimvc"));
+
+        qputenv("OMARCHY_ROCKS_UNIT_TEST_VAL", "from-omarchy-rocks");
+        QCOMPARE(id.readEnv(QStringLiteral("UNIT_TEST_VAL")), QStringLiteral("from-omarchy-rocks"));
+        QCOMPARE(id.readEnvVar(QStringLiteral("OMARCHY_ROCKS_UNIT_TEST_VAL")), QStringLiteral("from-omarchy-rocks"));
     }
 };
 

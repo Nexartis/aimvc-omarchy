@@ -12,7 +12,7 @@ class QDBusServiceWatcher;
 class IdleInhibitor : public QObject {
     Q_OBJECT
 public:
-    explicit IdleInhibitor(const QString &appName = QStringLiteral("AI Music Video Channel"),
+    explicit IdleInhibitor(const QString &appName = QStringLiteral("Omarchy Rocks"),
                            const QString &reason = QStringLiteral("Watching live video"),
                            QObject *parent = nullptr);
     ~IdleInhibitor() override;

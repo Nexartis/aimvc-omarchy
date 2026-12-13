@@ -102,7 +102,7 @@ void McpLoopbackServer::stop() {
 }
 
 QString McpLoopbackServer::loadOrCreateToken() const {
-    const QString envTok = qEnvironmentVariable(m_identity.envTokenVar.toUtf8().constData()).trimmed();
+    const QString envTok = m_identity.readEnvVar(m_identity.envTokenVar);
     if (!envTok.isEmpty())
         return envTok;
 
@@ -378,27 +378,52 @@ void McpLoopbackServer::sendHttpJson(QTcpSocket *socket, int statusCode, const Q
 }
 
 int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
-    auto resolveOrigin = [&identity]() -> QString {
-        const QString envUrl = qEnvironmentVariable(identity.envLiveUrlVar.toUtf8().constData()).trimmed();
+    QStringList probeIds{identity.appId};
+    for (const QString &leg : identity.legacyAppIds) {
+        if (!leg.isEmpty() && !probeIds.contains(leg))
+            probeIds.append(leg);
+    }
+
+    auto resolveOrigin = [&identity, &probeIds](QString *matchedAppIdOut) -> QString {
+        if (matchedAppIdOut)
+            matchedAppIdOut->clear();
+        const QString envUrl = identity.readEnvVar(identity.envLiveUrlVar);
         if (!envUrl.isEmpty() && isLoopbackUrl(QUrl(envUrl)))
             return envUrl;
-        QFile f(omarchy::fs::xdgStateDir(identity.appId) + QStringLiteral("/runtime.json"));
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-            const int port = obj.value(QStringLiteral("port")).toInt();
-            if (port > 0 && port < 65536)
-                return QStringLiteral("http://127.0.0.1:%1").arg(port);
+        for (const QString &appId : probeIds) {
+            QFile f(omarchy::fs::xdgStateDir(appId) + QStringLiteral("/runtime.json"));
+            if (f.open(QIODevice::ReadOnly)) {
+                const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+                const int port = obj.value(QStringLiteral("port")).toInt();
+                if (port > 0 && port < 65536) {
+                    if (matchedAppIdOut)
+                        *matchedAppIdOut = appId;
+                    return QStringLiteral("http://127.0.0.1:%1").arg(port);
+                }
+            }
         }
         return QString();
     };
 
-    auto resolveToken = [&identity]() -> QString {
-        const QString envTok = qEnvironmentVariable(identity.envTokenVar.toUtf8().constData()).trimmed();
+    auto resolveToken = [&identity, &probeIds](const QString &preferredAppId) -> QString {
+        const QString envTok = identity.readEnvVar(identity.envTokenVar);
         if (!envTok.isEmpty())
             return envTok;
-        QFile f(omarchy::fs::xdgDataDir(identity.appId) + QStringLiteral("/agent-os-token"));
-        if (f.open(QIODevice::ReadOnly))
-            return QString::fromUtf8(f.readAll()).trimmed();
+        QStringList order;
+        if (!preferredAppId.isEmpty())
+            order.append(preferredAppId);
+        for (const QString &appId : probeIds) {
+            if (!order.contains(appId))
+                order.append(appId);
+        }
+        for (const QString &appId : order) {
+            QFile f(omarchy::fs::xdgDataDir(appId) + QStringLiteral("/agent-os-token"));
+            if (f.open(QIODevice::ReadOnly)) {
+                const QString tok = QString::fromUtf8(f.readAll()).trimmed();
+                if (!tok.isEmpty())
+                    return tok;
+            }
+        }
         return QString();
     };
 
@@ -414,8 +439,9 @@ int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
         const QJsonObject reqObj = reqDoc.object();
         const bool isNotification = !reqObj.contains(QStringLiteral("id"));
 
-        const QString liveOrigin = resolveOrigin();
-        const QString token = resolveToken();
+        QString matchedAppId;
+        const QString liveOrigin = resolveOrigin(&matchedAppId);
+        const QString token = resolveToken(matchedAppId);
         if (liveOrigin.isEmpty()) {
             if (!isNotification) {
                 const QJsonObject errObj{

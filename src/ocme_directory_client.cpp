@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "platform/app_identity.h"
 #include "platform/fs_util.h"
 
 namespace {
@@ -135,7 +136,7 @@ QString OcmeChannel::displayDomain() const {
 
 OcmeDirectoryClient::OcmeDirectoryClient(QNetworkAccessManager *nam, const QString &cacheFilePath, QObject *parent)
     : QObject(parent), m_nam(nam), m_cacheFilePath(cacheFilePath) {
-    const QString envOverride = qEnvironmentVariable("AIMVC_OCME_REGISTRY_ORIGIN").trimmed();
+    const QString envOverride = AppIdentity{}.readEnv(QStringLiteral("OCME_REGISTRY_ORIGIN"));
     if (!envOverride.isEmpty())
         setRegistryOriginOverride(envOverride);
 }
@@ -744,7 +745,7 @@ void OcmeDirectoryClient::startFetchHop(const QUrl &url, const QString &ifNoneMa
         QNetworkRequest req(url);
         req.setTransferTimeout(kRequestTimeoutMs);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AIMVC/0.5.1"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyRocks/0.6.0"));
         req.setRawHeader("Accept", "application/json");
         const QString cleanEtag = sanitizeEtag(ifNoneMatch);
         if (!cleanEtag.isEmpty())

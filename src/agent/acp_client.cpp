@@ -90,7 +90,13 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
     const QString title = toolCall.value(QStringLiteral("title")).toString().trimmed().toLower();
     const QString effectiveName = !name.isEmpty() ? name : title;
     const QString prefix = toolPrefix.toLower();
-    const QString server = mcpServerName.toLower();
+    const QString server = mcpServerName.trimmed().toLower();
+    QStringList allowedServers;
+    if (!server.isEmpty()) {
+        allowedServers.append(server);
+        if (server == QStringLiteral("omarchy-rocks"))
+            allowedServers.append(QStringLiteral("aimvc"));
+    }
 
     // Never permit shell execution, arbitrary file writes, or unknown unnamed calls —
     // even if their arguments mention our server or tool prefix!
@@ -102,29 +108,49 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
     if (effectiveName.isEmpty() || kDeniedTools.contains(effectiveName))
         return false;
 
+    auto isAllowedInnerTool = [&](const QString &inner) -> bool {
+        if (inner.isEmpty() || kDeniedTools.contains(inner))
+            return false;
+        if (!prefix.isEmpty()) {
+            if (!inner.startsWith(prefix))
+                return false;
+            const QString tail = inner.mid(prefix.size());
+            if (tail.isEmpty() || kDeniedTools.contains(tail))
+                return false;
+        }
+        return true;
+    };
+
     // 1. Direct MCP tool matching this app's prefix or server-namespaced MCP prefixes
-    //    (Claude/OpenCode use `mcp__<server>__*`; Antigravity ACP inline servers use `mcp_<server>_<tool>`).
+    //    (Claude/OpenCode use `mcp__<server>__<prefix>*`; Antigravity ACP inline servers use `mcp_<server>_<prefix>*`).
     if (!prefix.isEmpty() && effectiveName.startsWith(prefix))
-        return true;
-    if (!server.isEmpty() && effectiveName.startsWith(QStringLiteral("mcp__") + server + QStringLiteral("__")))
-        return true;
-    if (!server.isEmpty() && !prefix.isEmpty()) {
-        if (effectiveName.startsWith(QStringLiteral("mcp_") + server + QLatin1Char('_') + prefix)
-            || effectiveName.startsWith(server + QStringLiteral("__") + prefix)
-            || effectiveName.startsWith(server + QLatin1Char('_') + prefix)) {
-            return true;
+        return isAllowedInnerTool(effectiveName);
+    for (const QString &srv : allowedServers) {
+        const QStringList namespaces{
+            QStringLiteral("mcp__") + srv + QStringLiteral("__"),
+            QStringLiteral("mcp_") + srv + QLatin1Char('_'),
+            srv + QStringLiteral("__"),
+            srv + QLatin1Char('_'),
+        };
+        for (const QString &ns : namespaces) {
+            if (effectiveName.startsWith(ns))
+                return isAllowedInnerTool(effectiveName.mid(ns.size()));
         }
     }
 
     const QJsonObject args = extractToolArgs(toolCall);
 
-    // 2. Generic `call_mcp_tool` wrapper strictly scoped to this app's MCP server.
+    // 2. Generic `call_mcp_tool` wrapper strictly scoped to this app's MCP server & toolPrefix.
     if (effectiveName == QStringLiteral("call_mcp_tool")) {
         const QString srv = args.value(QStringLiteral("ServerName"))
                                 .toString(args.value(QStringLiteral("serverName")).toString())
                                 .trimmed()
                                 .toLower();
-        return !server.isEmpty() && srv == server;
+        const QString innerTool = args.value(QStringLiteral("ToolName"))
+                                      .toString(args.value(QStringLiteral("toolName")).toString())
+                                      .trimmed()
+                                      .toLower();
+        return !srv.isEmpty() && allowedServers.contains(srv) && isAllowedInnerTool(innerTool);
     }
 
     // 3. Read-only MCP schema lookup strictly anchored to canonical app-data / config MCP roots
@@ -144,10 +170,12 @@ bool AcpClient::isPermittedToolCall(const QJsonObject &toolCall, const QString &
                                 || lowerResolved.endsWith(QStringLiteral("/instructions.md"));
         if (!allowedExt)
             return false;
-        const QStringList roots = allowedMcpServerRoots(server);
-        for (const QString &root : roots) {
-            if (lowerResolved.startsWith(root.toLower()))
-                return true;
+        for (const QString &srv : allowedServers) {
+            const QStringList roots = allowedMcpServerRoots(srv);
+            for (const QString &root : roots) {
+                if (lowerResolved.startsWith(root.toLower()))
+                    return true;
+            }
         }
         return false;
     }
@@ -169,7 +197,7 @@ void AcpClient::connectAsync(const QString &harness, const QString &workspaceDir
         return;
     }
 
-    m_mockMode = mockMode || qEnvironmentVariable(m_identity.envMockVar.toUtf8().constData()) == QStringLiteral("1");
+    m_mockMode = mockMode || m_identity.readEnvVar(m_identity.envMockVar) == QStringLiteral("1");
     if (m_mockMode) {
         m_connected = true;
         m_activeHarness = targetHarness;
@@ -516,7 +544,7 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
         if (label.contains(QStringLiteral(".system_generated/"), Qt::CaseInsensitive))
             label = QStringLiteral("Reading search results...");
         else if (label.contains(QStringLiteral("/mcp/"), Qt::CaseInsensitive))
-            label = QStringLiteral("Inspecting AIMVC tool schema...");
+            label = QStringLiteral("Inspecting Omarchy Rocks tool schema...");
         if (label.isEmpty() && name == QStringLiteral("call_mcp_tool")) {
             const QString toolName = args.value(QStringLiteral("ToolName"))
                                          .toString(args.value(QStringLiteral("toolName")).toString());
@@ -524,15 +552,26 @@ void AcpClient::handleSessionUpdate(const QJsonObject &params) {
                 label = QStringLiteral("Running ") + toolName + QStringLiteral("...");
         }
         if (label.isEmpty() && name == QStringLiteral("read_file"))
-            label = QStringLiteral("Inspecting AIMVC tool schema...");
+            label = QStringLiteral("Inspecting Omarchy Rocks tool schema...");
         if (label.isEmpty() && !name.isEmpty()) {
             QString clean = name;
-            const QString singlePrefix = QStringLiteral("mcp_") + m_identity.mcpServerName + QLatin1Char('_');
-            const QString doublePrefix = QStringLiteral("mcp__") + m_identity.mcpServerName + QStringLiteral("__");
-            if (clean.startsWith(singlePrefix, Qt::CaseInsensitive))
-                clean = clean.mid(singlePrefix.size());
-            else if (clean.startsWith(doublePrefix, Qt::CaseInsensitive))
-                clean = clean.mid(doublePrefix.size());
+            QStringList serverNames{m_identity.mcpServerName};
+            for (const QString &leg : m_identity.legacyAppIds) {
+                if (!serverNames.contains(leg))
+                    serverNames.append(leg);
+            }
+            for (const QString &srv : serverNames) {
+                const QString singlePrefix = QStringLiteral("mcp_") + srv + QLatin1Char('_');
+                const QString doublePrefix = QStringLiteral("mcp__") + srv + QStringLiteral("__");
+                if (clean.startsWith(singlePrefix, Qt::CaseInsensitive)) {
+                    clean = clean.mid(singlePrefix.size());
+                    break;
+                }
+                if (clean.startsWith(doublePrefix, Qt::CaseInsensitive)) {
+                    clean = clean.mid(doublePrefix.size());
+                    break;
+                }
+            }
             label = QStringLiteral("Running ") + clean + QStringLiteral("...");
         }
         if (label.isEmpty())

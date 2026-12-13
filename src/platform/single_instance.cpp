@@ -1,5 +1,6 @@
 #include "single_instance.h"
 
+#include "platform/app_identity.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QLocalSocket>
@@ -17,7 +18,7 @@ constexpr int kClientIdleTimeoutMs = 3000;
 QString resolveSocketBaseDir() {
     QString base = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (base.isEmpty())
-        base = QDir::tempPath() + QStringLiteral("/aimvc-%1").arg(static_cast<qulonglong>(::getuid()));
+        base = QDir::tempPath() + QStringLiteral("/omarchy-rocks-%1").arg(static_cast<qulonglong>(::getuid()));
     QDir().mkpath(base);
     return base;
 }
@@ -25,7 +26,7 @@ QString resolveSocketBaseDir() {
 } // namespace
 
 SingleInstance::SingleInstance(const QString &serverName, QObject *parent) : QObject(parent) {
-    const QString name = serverName.isEmpty() ? QStringLiteral("aimvc-ipc") : serverName;
+    const QString name = serverName.isEmpty() ? AppIdentity{}.ipcServerName : serverName;
     if (QDir::isAbsolutePath(name)) {
         m_socketPath = name;
         m_lockPath = name + QStringLiteral(".lock");

@@ -6,12 +6,13 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include "platform/app_identity.h"
 #include "playlist_codec.h"
 
 namespace {
 
 constexpr const char *kDefaultPlaylistHubUrl = "https://aimvc-playlists-api.nexartis.workers.dev";
-constexpr const char *kHubUserAgent = "AIMVC-Omarchy/0.5.1 (Linux; Omarchy)";
+constexpr const char *kHubUserAgent = "OmarchyRocks/0.6.0 (Linux; Omarchy)";
 constexpr int kRequestTimeoutMs = 15000;
 
 QString normalizeHubBase(const QString &raw) {
@@ -68,7 +69,7 @@ PlaylistHubClient::PlaylistHubClient(QObject *parent)
     : QObject(parent), m_hubUrl(defaultHubUrl()) {}
 
 QString PlaylistHubClient::defaultHubUrl() {
-    const QString envUrl = normalizeHubBase(qEnvironmentVariable("AIMVC_PLAYLIST_HUB_URL"));
+    const QString envUrl = normalizeHubBase(AppIdentity{}.readEnv(QStringLiteral("PLAYLIST_HUB_URL")));
     if (!envUrl.isEmpty())
         return envUrl;
     return QString::fromLatin1(kDefaultPlaylistHubUrl);

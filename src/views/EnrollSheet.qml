@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// Optional one-time passwordless aimvc-omarchy machine authorization & OCME Creator Pass.
+// Optional one-time passwordless Omarchy Rocks machine authorization & OCME Creator Pass.
 // ONLY needed for the hosted 24/7 AI Music Video Channel live broadcast & OCME uploads.
 // Bezz AI curation, playlists, open-stream connectors (YouTube, PeerTube, Internet Archive,
 // NASA 4K, CCC, iptv-org), custom M3U lists, local videos, and LAN casting NEVER require an account.
@@ -106,7 +106,7 @@ ModalSheet {
 
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("One passwordless link for AI Music Video Channel & OCME")
+                    text: qsTr("One passwordless link for Omarchy Rocks & OCME")
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold

@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <memory>
 
+#include "platform/app_identity.h"
 #include "platform/fs_util.h"
 #include "playlist_codec.h"
 
@@ -33,8 +34,8 @@ constexpr const char *kEnrollPollPath = "/api/omarchy/v1/enroll/poll";
 constexpr const char *kEnrollRevokePath = "/api/omarchy/v1/enroll/revoke";
 constexpr const char *kNowPlayingPath = "/api/broadcasts/schedule/weekly/now-playing";
 constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
-constexpr const char *kUserAgent = "AIMVC/0.5.1";
-constexpr const char *kAppVersion = "0.5.1";
+constexpr const char *kUserAgent = "OmarchyRocks/0.6.0";
+constexpr const char *kAppVersion = "0.6.0";
 constexpr int kRequestTimeoutMs = 8000;
 constexpr qint64 kRebootstrapDebounceMs = 3000;
 constexpr int kMaxMvcRetries = 2;
@@ -85,7 +86,7 @@ void backupCorruptJsonFile(const QString &path) {
 Backend::Backend(const QString &configDir, QObject *parent)
     : QObject(parent),
       m_configDir(configDir.isEmpty()
-                      ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/aimvc"
+                      ? omarchy::fs::xdgConfigDir(AppIdentity{}.configFolder)
                       : configDir),
       m_deviceIdentity(configDir.isEmpty() ? QString() : configDir),
       m_ocmeClient(&m_network, QString()),
@@ -93,9 +94,7 @@ Backend::Backend(const QString &configDir, QObject *parent)
     m_filterModel.setSourceModel(&m_channelModel);
     QString cacheDir;
     if (configDir.isEmpty()) {
-        const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-        cacheDir = cacheBase.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache/aimvc"))
-                                       : (cacheBase + QStringLiteral("/aimvc"));
+        cacheDir = omarchy::fs::xdgCacheDir(AppIdentity{}.appId);
     } else {
         cacheDir = m_configDir + QStringLiteral("/cache");
     }
@@ -107,9 +106,8 @@ Backend::Backend(const QString &configDir, QObject *parent)
     loadSmartChannels();
     loadWatchHistory();
     if (m_mvcOrigin.isEmpty()) {
-        const QString envOrigin = !qEnvironmentVariable("AIMVC_ORIGIN").trimmed().isEmpty()
-                                      ? qEnvironmentVariable("AIMVC_ORIGIN").trimmed()
-                                      : qEnvironmentVariable("OMARCHYTV_MVC_ORIGIN").trimmed();
+        const QString envOrigin = AppIdentity{}.readEnv(
+            QStringLiteral("ORIGIN"), {QStringLiteral("OMARCHYTV_MVC_ORIGIN")});
         if (!envOrigin.isEmpty())
             m_mvcOrigin = resolveOrigin(envOrigin);
     }
@@ -2635,17 +2633,18 @@ bool Backend::previewImportFromString(const QString &uriOrPath) {
     PlaylistDecodeResult decoded;
     QString sourceSummary;
 
-    if (input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)
+    if (input.startsWith(QStringLiteral("omarchy-rocks://"), Qt::CaseInsensitive)
+        || input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)
         || input.startsWith(QStringLiteral("aimvc://"), Qt::CaseInsensitive)) {
         decoded = PlaylistCodec::decodeShareUri(input);
-        sourceSummary = QStringLiteral("AIMVC share link");
+        sourceSummary = QStringLiteral("Omarchy Rocks share link");
     } else {
         QString localPath = input;
         if (localPath.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive))
             localPath = QUrl(localPath).toLocalFile();
         const QFileInfo fi(localPath);
         if (!fi.exists() || !fi.isFile()) {
-            showToast(tr("Paste an aimvc:// share link or drop a .m3u8 / .aimvc.json file"),
+            showToast(tr("Paste an omarchy-rocks:// or aimvc:// share link or drop a .m3u8 / .aimvc.json file"),
                       QStringLiteral("error"));
             return false;
         }
@@ -3753,7 +3752,7 @@ void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefres
     }
 
     if (m_sentinelRefreshToken.isEmpty()) {
-        callback(false, QString(), tr("Verify your email in aimvc-omarchy to activate creator uploads."));
+        callback(false, QString(), tr("Verify your email in Omarchy Rocks to activate creator uploads."));
         return;
     }
 
@@ -4021,7 +4020,7 @@ void Backend::unlinkDevice() {
     m_sentinelRefreshToken.clear();
     saveEnrollment();
     emit enrollmentChanged();
-    showToast(tr("Device unlinked from aimvc-omarchy"));
+    showToast(tr("Device unlinked from Omarchy Rocks"));
 }
 
 void Backend::addM3uPlaylist(const QString &urlOrPath) {

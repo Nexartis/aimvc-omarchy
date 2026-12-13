@@ -184,6 +184,7 @@ QString PlaylistCodec::encodeShareUri(const SmartChannel &channel) {
     const QByteArray compact = QJsonDocument(root).toJson(QJsonDocument::Compact);
     const QByteArray compressed = qCompress(compact, 9);
     const QByteArray b64 = compressed.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    // Continue encoding `aimvc://` until playlists-api accepts `omarchy-rocks://` in Phase 4F.
     return QStringLiteral("aimvc://playlist?v=1&d=") + QString::fromLatin1(b64);
 }
 
@@ -193,9 +194,12 @@ PlaylistDecodeResult PlaylistCodec::decodeShareUri(const QString &uri) {
     const QString trimmed = uri.trimmed();
     const QUrl parsed(trimmed);
     const QString scheme = parsed.scheme().toLower();
-    if (!parsed.isValid() || (scheme != QStringLiteral("omarchytv") && scheme != QStringLiteral("aimvc"))
+    const bool validScheme = (scheme == QStringLiteral("omarchy-rocks")
+                              || scheme == QStringLiteral("aimvc")
+                              || scheme == QStringLiteral("omarchytv"));
+    if (!parsed.isValid() || !validScheme
         || parsed.host().compare(QStringLiteral("playlist"), Qt::CaseInsensitive) != 0) {
-        out.error = QStringLiteral("Not a valid aimvc:// or omarchytv:// playlist link");
+        out.error = QStringLiteral("Not a valid omarchy-rocks://, aimvc://, or omarchytv:// playlist link");
         return out;
     }
 
@@ -316,7 +320,7 @@ PlaylistDecodeResult PlaylistCodec::fromBundleJson(const QByteArray &jsonBytes, 
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-        out.error = QStringLiteral("Invalid AIMVC JSON playlist");
+        out.error = QStringLiteral("Invalid Omarchy Rocks JSON playlist");
         return out;
     }
 

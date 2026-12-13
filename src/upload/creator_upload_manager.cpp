@@ -28,7 +28,7 @@
 
 namespace {
 
-constexpr const char *kUploadUserAgent = "AIMVC/0.5.1";
+constexpr const char *kUploadUserAgent = "OmarchyRocks/0.6.0";
 constexpr int kMaxUploadSplitRows = 25;
 
 QString normalizeEtag(const QByteArray &raw) {
@@ -803,7 +803,7 @@ void CreatorUploadManager::startUploadAndPublish(const QString &title, const QSt
     if (m_busy)
         return;
     if (!m_backend || !m_backend->hasCreatorSession()) {
-        setPhaseState(QStringLiteral("error"), {}, false, tr("Verify your email in aimvc-omarchy to upload videos."));
+        setPhaseState(QStringLiteral("error"), {}, false, tr("Verify your email in Omarchy Rocks to upload videos."));
         return;
     }
     if (m_filePath.isEmpty() || m_fileHash.isEmpty()) {

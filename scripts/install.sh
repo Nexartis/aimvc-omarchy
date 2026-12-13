@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Auto-detecting Linux installer for AI Music Video Channel (aimvc-omarchy).
+# Auto-detecting Linux installer for Omarchy Rocks (omarchy-rocks).
 # Detects OS, CPU architecture (x86_64 / aarch64), and distro (Omarchy / Arch / Ubuntu / Debian / Fedora),
 # downloads the matching signed GitHub Release tarball, verifies SHA-256, and installs cleanly.
 #
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/Nexartis/aimvc-omarchy/master/scripts/install.sh | bash
-#   ./scripts/install.sh [--system] [--from-source] [--version v0.5.1] [--skip-deps]
+#   ./scripts/install.sh [--system] [--from-source] [--version v0.6.0] [--skip-deps] [--skip-checksum]
 
 set -euo pipefail
 
-REPO="${AIMVC_REPO:-Nexartis/aimvc-omarchy}"
-RELEASE_BASE="${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}"
+REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/aimvc-omarchy}}"
+RELEASE_BASE="${OMARCHY_ROCKS_RELEASE_BASE:-${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0
 FROM_SOURCE=0
 SKIP_DEPS=0
+SKIP_CHECKSUM=0
 REQUESTED_VERSION=""
 
 while [[ $# -gt 0 ]]; do
@@ -23,24 +24,32 @@ while [[ $# -gt 0 ]]; do
     --system) SYSTEM_INSTALL=1; PREFIX="/usr/local"; shift ;;
     --from-source) FROM_SOURCE=1; shift ;;
     --skip-deps) SKIP_DEPS=1; shift ;;
+    --skip-checksum) SKIP_CHECKSUM=1; shift ;;
     --version) REQUESTED_VERSION="${2:-}"; shift 2 ;;
     -h|--help)
-      echo "aimvc-omarchy installer — auto-detects Linux distro & CPU architecture (x86_64 / aarch64)"
-      echo "Options: --system | --from-source | --version <tag> | --skip-deps"
+      echo "omarchy-rocks installer — auto-detects Linux distro & CPU architecture (x86_64 / aarch64)"
+      echo "Options: --system | --from-source | --version <tag> | --skip-deps | --skip-checksum"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
 
-info() { printf '\033[1;36m[aimvc]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[aimvc]\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[1;31m[aimvc]\033[0m %s\n' "$*" >&2; exit 1; }
+info() { printf '\033[1;36m[omarchy-rocks]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[omarchy-rocks]\033[0m %s\n' "$*" >&2; }
+err()  { printf '\033[1;31m[omarchy-rocks]\033[0m %s\n' "$*" >&2; exit 1; }
+run_priv() {
+  if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
 
 # 1. Detect OS & CPU architecture
 OS="$(uname -s)"
 if [[ "$OS" != "Linux" ]]; then
-  err "aimvc-omarchy is a native Linux (Wayland / Qt 6) desktop app (detected: ${OS}). Watch on the web at https://www.musicvideochannel.ai"
+  err "omarchy-rocks is a native Linux (Wayland / Qt 6) desktop app (detected: ${OS}). Watch on the web at https://omarchyrocks.com"
 fi
 
 RAW_ARCH="$(uname -m)"
@@ -101,30 +110,36 @@ TMPDIR_WORK="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
 
 build_from_source() {
-  info "Building aimvc-omarchy natively from source for ${DISTRO_ID}/${ARCH}..."
+  info "Building omarchy-rocks natively from source for ${DISTRO_ID}/${ARCH}..."
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
   local src_dir="${TMPDIR_WORK}/src"
   mkdir -p "$src_dir"
-  local tag_try="${TAG:-v0.5.1}"
+  local tag_try="${REQUESTED_VERSION:-${TAG:-v0.6.0}}"
   local ver_try="${tag_try#v}"
-  local src_archive="aimvc-omarchy-${ver_try}-src.tar.gz"
+  local src_archive="omarchy-rocks-${ver_try}-src.tar.gz"
   if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then
-    info "Fetched verified source bundle from ${RELEASE_BASE}/${tag_try}/${src_archive}"
-    if curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${RELEASE_BASE}/${tag_try}/SHA256SUMS" 2>/dev/null; then
+    info "Fetched source bundle from ${RELEASE_BASE}/${tag_try}/${src_archive}"
+    if [[ "$SKIP_CHECKSUM" -eq 0 ]]; then
+      command -v sha256sum >/dev/null 2>&1 || err "sha256sum is required to verify source bundle (or pass --skip-checksum)."
+      if ! curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${RELEASE_BASE}/${tag_try}/SHA256SUMS" 2>/dev/null; then
+        err "Failed to fetch SHA256SUMS for ${src_archive} (pass --skip-checksum to override)."
+      fi
       (cd "$TMPDIR_WORK" && grep "  ${src_archive}\$" SHA256SUMS | sha256sum -c -)
+    else
+      warn "Skipping SHA-256 verification for ${src_archive} (--skip-checksum)."
     fi
     tar -xzf "${TMPDIR_WORK}/${src_archive}" -C "$src_dir" --strip-components=1
   else
     command -v git >/dev/null 2>&1 || err "git is required when source archive is unavailable."
-    git clone --depth 1 "https://github.com/${REPO}.git" "$src_dir"
+    if [[ -n "$REQUESTED_VERSION" ]]; then
+      git clone --depth 1 --branch "$REQUESTED_VERSION" "https://github.com/${REPO}.git" "$src_dir"
+    else
+      git clone --depth 1 "https://github.com/${REPO}.git" "$src_dir"
+    fi
   fi
   cmake -S "$src_dir" -B "${TMPDIR_WORK}/build" -DCMAKE_BUILD_TYPE=Release
   cmake --build "${TMPDIR_WORK}/build" -j"$(nproc)"
-  if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
-    sudo cmake --install "${TMPDIR_WORK}/build" --prefix "$PREFIX"
-  else
-    cmake --install "${TMPDIR_WORK}/build" --prefix "$PREFIX"
-  fi
+  run_priv cmake --install "${TMPDIR_WORK}/build" --prefix "$PREFIX"
 }
 
 # 3. Auto-detect matching release tarball + SHA-256 verification
@@ -151,9 +166,17 @@ else
     VER="${TAG#v}"
     CANDIDATES=()
     if [[ "$IS_ARCH" -eq 1 && "$ARCH" == "x86_64" ]]; then
-      CANDIDATES+=("aimvc-omarchy-${VER}-arch-x86_64.tar.gz" "aimvc-omarchy-${VER}-linux-x86_64.tar.gz")
+      CANDIDATES+=(
+        "omarchy-rocks-${VER}-arch-x86_64.tar.gz"
+        "omarchy-rocks-${VER}-linux-x86_64.tar.gz"
+        "aimvc-omarchy-${VER}-arch-x86_64.tar.gz"
+        "aimvc-omarchy-${VER}-linux-x86_64.tar.gz"
+      )
     else
-      CANDIDATES+=("aimvc-omarchy-${VER}-linux-${ARCH}.tar.gz")
+      CANDIDATES+=(
+        "omarchy-rocks-${VER}-linux-${ARCH}.tar.gz"
+        "aimvc-omarchy-${VER}-linux-${ARCH}.tar.gz"
+      )
     fi
 
     DOWNLOADED_ASSET=""
@@ -191,17 +214,23 @@ else
   fi
 fi
 
-# 4. Refresh desktop & icon caches so app launcher picks up aimvc immediately
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database "${PREFIX}/share/applications" >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+# 4. Remove stale legacy aimvc.desktop entry (including broken symlinks) to prevent duplicate launcher entries
+run_priv rm -f "${PREFIX}/share/applications/aimvc.desktop"
+if [[ -e "${HOME}/.local/share/applications/aimvc.desktop" || -L "${HOME}/.local/share/applications/aimvc.desktop" ]]; then
+  rm -f "${HOME}/.local/share/applications/aimvc.desktop"
 fi
 
-info "Installed successfully! Binary: ${PREFIX}/bin/aimvc (alias: aimvc-omarchy)"
-if [[ ":$PATH:" != *":${PREFIX}/bin:"* ]]; then
-  warn "Add ${PREFIX}/bin to your PATH to launch 'aimvc' from your terminal."
+# 5. Refresh desktop & icon caches so app launcher picks up omarchy-rocks immediately
+if command -v update-desktop-database >/dev/null 2>&1; then
+  run_priv update-desktop-database "${PREFIX}/share/applications" >/dev/null 2>&1 || true
 fi
-info "Launch 'AI Music Video Channel' from your app launcher or run: aimvc"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  run_priv gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
+info "Installed successfully! Binary: ${PREFIX}/bin/omarchy-rocks (compat aliases: aimvc, aimvc-omarchy)"
+if [[ ":$PATH:" != *":${PREFIX}/bin:"* ]]; then
+  warn "Add ${PREFIX}/bin to your PATH to launch 'omarchy-rocks' from your terminal."
+fi
+info "Launch 'Omarchy Rocks' from your app launcher or run: omarchy-rocks"
 info "Want to contribute? PRs welcome at https://github.com/${REPO}"

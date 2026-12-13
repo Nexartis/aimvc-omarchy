@@ -57,11 +57,14 @@ QStringList PrerollCatalog::defaultSearchDirs(const QString &bundledOverride) {
     QStringList dirs;
     const QString appDir = QCoreApplication::applicationDirPath();
     if (!appDir.isEmpty()) {
-        // Installed prefix layout: <prefix>/bin/aimvc -> <prefix>/share/aimvc/preroll
+        // Installed prefix layout: <prefix>/bin/omarchy-rocks -> <prefix>/share/omarchy-rocks/preroll
+        dirs << QDir::cleanPath(appDir + QStringLiteral("/../share/omarchy-rocks/preroll"));
         dirs << QDir::cleanPath(appDir + QStringLiteral("/../share/aimvc/preroll"));
-        // Dev build layout: <repo>/build/aimvc -> <repo>/assets/preroll
+        // Dev build layout: <repo>/build/omarchy-rocks -> <repo>/assets/preroll
         dirs << QDir::cleanPath(appDir + QStringLiteral("/../assets/preroll"));
     }
+    dirs << QStringLiteral("/usr/share/omarchy-rocks/preroll");
+    dirs << QStringLiteral("/usr/local/share/omarchy-rocks/preroll");
     dirs << QStringLiteral("/usr/share/aimvc/preroll");
     dirs << QStringLiteral("/usr/local/share/aimvc/preroll");
     dirs.removeDuplicates();

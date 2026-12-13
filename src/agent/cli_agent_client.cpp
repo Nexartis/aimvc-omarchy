@@ -41,7 +41,8 @@ void HeadlessCliClient::cancel() {
 HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(const QString &harnessId, const QString &modelId,
                                                                    const QString &mcpConfigPath,
                                                                    const QString &systemContext,
-                                                                   const QString &userMessage) {
+                                                                   const QString &userMessage,
+                                                                   const AppIdentity &identity) {
     CommandSpec spec;
     const QString id = harnessId.trimmed().toLower();
     static const QRegularExpression safeModelRe(QStringLiteral(R"(^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$)"));
@@ -54,9 +55,11 @@ HeadlessCliClient::CommandSpec HeadlessCliClient::buildCommandSpec(const QString
         if (!safeModel.isEmpty())
             spec.args << QStringLiteral("--model") << safeModel;
         if (!mcpConfigPath.isEmpty()) {
+            const QString allowedTools = QStringLiteral("mcp__") + identity.mcpServerName
+                                         + QStringLiteral("__") + identity.toolPrefix + QLatin1Char('*');
             spec.args << QStringLiteral("--strict-mcp-config")
                       << QStringLiteral("--mcp-config") << mcpConfigPath
-                      << QStringLiteral("--allowedTools") << QStringLiteral("mcp__aimvc__*");
+                      << QStringLiteral("--allowedTools") << allowedTools;
         }
         spec.args << QStringLiteral("--") << userMessage;
         spec.valid = true;
@@ -115,7 +118,7 @@ void HeadlessCliClient::runPrompt(const QString &harnessId, const QString &model
     const QString mcpCfg = normHarness == QStringLiteral("claude")
                                ? writeTempMcpConfig(workspaceDir, selfExePath, liveOrigin, bearerToken)
                                : QString();
-    const CommandSpec spec = buildCommandSpec(harnessId, modelId, mcpCfg, systemContext, userMessage);
+    const CommandSpec spec = buildCommandSpec(harnessId, modelId, mcpCfg, systemContext, userMessage, m_identity);
     if (!spec.valid) {
         emit failed(QStringLiteral("Unsupported CLI harness: ") + harnessId);
         return;

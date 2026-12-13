@@ -1,7 +1,8 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
-    <file alias="aimvc.svg">../share/aimvc.svg</file>
+    <file alias="omarchy-rocks.svg">../share/omarchy-rocks.svg</file>
+    <file alias="aimvc.svg">../share/omarchy-rocks.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/da.json</file>
     <file>OmarchyUI/qmldir</file>
