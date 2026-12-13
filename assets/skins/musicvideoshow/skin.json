@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "id": "musicvideoshow",
+  "name": "MusicVideoShow · MVS",
+  "subtitle": "Flagship OCME Showrunner · musicvideoshow.ai",
+  "author": "AI Music Video Show",
+  "palette": {
+    "light": false,
+    "background": "#06050b",
+    "foreground": "#f4f3f7",
+    "accent": "#8b5cf6",
+    "secondary": "#06b6d4",
+    "muted": "#a7a6b2",
+    "red": "#f43f5e",
+    "green": "#10b981",
+    "yellow": "#d97706",
+    "blue": "#3b82f6",
+    "magenta": "#a855f7",
+    "cyan": "#06b6d4",
+    "chassis": "#06050b",
+    "railBg": "#08070d",
+    "panelBg": "#0b0a12",
+    "surfaceHover": "#11101a",
+    "surfacePressed": "#1a1826",
+    "borderPanel": "#1b1924",
+    "borderIdle": "#2a2736",
+    "inkTitle": "#e8e7ed",
+    "inkMeta": "#62616d",
+    "inkDomain": "#514e5e",
+    "accentBright": "#a855f7",
+    "accentDeep": "#7c3aed"
+  },
+  "typography": {
+    "displayFamily": "Poppins",
+    "bodyFamily": "Poppins",
+    "monoFamily": "JetBrains Mono",
+    "heroHeadline": "AI Music Video Show",
+    "heroTagline": "Open Commercial Media Ecosystem · musicvideoshow.ai · 24/7 creator broadcasts"
+  },
+  "stage": {
+    "backdrop": "backdrop.jpg",
+    "backdropWidth": 1376,
+    "backdropHeight": 768,
+    "backdropOpacity": 0.90,
+    "backdropBiasXLandscape": 0.60,
+    "backdropBiasXPortrait": 0.78,
+    "backdropBiasY": 0.50,
+    "brandMark": "brand-mark.svg",
+    "emblem": "emblem.svg",
+    "tvPlacement": {
+      "leftLandmark": 0.155,
+      "rightLandmark": 0.685,
+      "topLandmark": 0.365,
+      "perspectiveAngle": 7.5,
+      "bezelRadius": 12,
+      "ambientSpill": true
+    },
+    "fractal": {
+      "enabled": true,
+      "centerX": -0.7436438870371587,
+      "centerY": 0.1318259042053120,
+      "zoom": 1.05,
+      "intensity": 0.72
+    },
+    "flag": {
+      "enabled": false
+    }
+  },
+  "defaultPlayback": {
+    "channelId": "mvc-live",
+    "label": "CH 01 · The AI Music and Video Channel (24/7 Live)"
+  }
+}

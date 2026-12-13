@@ -90,6 +90,7 @@ Basic.Button {
                                               - (control.iconName.length > 0 ? (control.iconSize + Tokens.spaceSm) : 0)
                                               - (control.shortcutHint.length > 0 ? 52 : 0))
             text: control.text
+            textFormat: Text.PlainText
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBody
             font.weight: control.variant === "primary" ? Font.DemiBold : Font.Medium

@@ -75,6 +75,7 @@ GlassPanel {
             Text { text: qsTr("Session"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: backend.sessionMode.length > 0 ? backend.sessionMode : "—"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
             }
@@ -82,6 +83,7 @@ GlassPanel {
             Text { text: qsTr("Origin"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: backend.sessionOriginActive.length > 0 ? backend.sessionOriginActive : "—"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
             }
@@ -89,6 +91,7 @@ GlassPanel {
             Text { text: qsTr("Video"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: (backend.videoResolution.length > 0 ? backend.videoResolution : "—")
                       + (backend.videoCodec.length > 0 ? (" · " + backend.videoCodec) : "")
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
@@ -97,6 +100,7 @@ GlassPanel {
             Text { text: qsTr("Audio"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: (backend.audioCodec.length > 0 ? backend.audioCodec : "—")
                       + " · " + Math.round((backend.muted ? 0 : backend.volume) * 100) + "%"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight

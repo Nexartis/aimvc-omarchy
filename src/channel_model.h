@@ -5,6 +5,9 @@
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QString>
+#include <QVariantList>
+
+struct OcmeChannelLiveState;
 
 struct ChannelEntry {
     QString id;
@@ -14,9 +17,38 @@ struct ChannelEntry {
     QString badge;
     QString logoUrl;
     QString url;
-    QString kind; // "mvc", "open", "m3u"
+    QString kind; // "mvc", "ocme", "smart", "open", "m3u"
     bool live = false;
     bool favorite = false;
+
+    // OCME v2 Network & Live EPG metadata.
+    int channelNumber = 0;
+    QString displayNumber;
+    QString slug;
+    QString tagline;
+    QString accentColor;
+    QString posterUrl;
+    QString thumbnailUrl;
+    QString publicOrigin;
+    QString tvGuideUrl;
+    QString directoryVisibility; // "public" | "coming_soon" | "unlisted" | "hidden"
+    bool playable = true;
+    bool featured = false;
+    int featuredRank = 0;
+    QString featuredBadge;
+    QString channelMode; // "live" | "test"
+    QString liveShowTitle;
+    QString liveTrackTitle;
+    double liveProgress = 0.0;
+    QString nextSlotTitle;
+    QString nextSlotTime;
+    QString showrunnerName;
+    QString showrunnerUrl;
+    QString showrunnerDomain;
+    QVariantList creators;
+    bool goLiveActive = false;
+    QString goLiveTitle;
+    QString goLiveHost;
 };
 
 class ChannelModel : public QAbstractListModel {
@@ -35,7 +67,34 @@ public:
         KindRole,
         LiveRole,
         FavoriteRole,
-        SourceIndexRole
+        SourceIndexRole,
+        ChannelNumberRole,
+        DisplayNumberRole,
+        SlugRole,
+        TaglineRole,
+        AccentColorRole,
+        PosterUrlRole,
+        ThumbnailUrlRole,
+        PublicOriginRole,
+        TvGuideUrlRole,
+        DirectoryVisibilityRole,
+        PlayableRole,
+        FeaturedRole,
+        FeaturedRankRole,
+        FeaturedBadgeRole,
+        ChannelModeRole,
+        LiveShowTitleRole,
+        LiveTrackTitleRole,
+        LiveProgressRole,
+        NextSlotTitleRole,
+        NextSlotTimeRole,
+        ShowrunnerNameRole,
+        ShowrunnerUrlRole,
+        ShowrunnerDomainRole,
+        CreatorsRole,
+        GoLiveActiveRole,
+        GoLiveTitleRole,
+        GoLiveHostRole
     };
 
     explicit ChannelModel(QObject *parent = nullptr);
@@ -46,6 +105,8 @@ public:
 
     void setChannels(const QList<ChannelEntry> &channels);
     void setFavorites(const QSet<QString> &favoriteIds);
+    bool updateChannelLiveMetadata(const QString &channelId, const OcmeChannelLiveState &state,
+                                   const QString &fallbackPosterOrLogo = {});
     const QList<ChannelEntry> &channels() const { return m_channels; }
 
 signals:
@@ -81,5 +142,5 @@ protected:
 
 private:
     QString m_searchQuery;
-    QString m_categoryFilter = QStringLiteral("all"); // "all", "live", "favorites", "open", "m3u"
+    QString m_categoryFilter = QStringLiteral("all"); // "all", "ocme", "live", "favorites", "smart", "open", "m3u"
 };

@@ -559,6 +559,7 @@ ModalSheet {
 
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: trackRow.title
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontBodySmall
@@ -570,6 +571,7 @@ ModalSheet {
                             Text {
                                 Layout.fillWidth: true
                                 visible: trackRow.creator.length > 0
+                                textFormat: Text.PlainText
                                 text: trackRow.creator
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: 11
@@ -748,6 +750,7 @@ ModalSheet {
                 Text {
                     Layout.fillWidth: true
                     text: root.draggingTitle
+                    textFormat: Text.PlainText
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold

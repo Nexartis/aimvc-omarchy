@@ -236,6 +236,7 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: backend.liveShowTitle.length > 0 ? backend.liveShowTitle : "24/7 Live · musicvideochannel.ai"
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -245,9 +246,9 @@ Item {
                     }
 
                     PillBadge {
-                        text: "LIVE"
-                        variant: "live"
-                        pulsing: true
+                        text: backend.liveOnAir ? qsTr("LIVE") : qsTr("STANDBY")
+                        variant: backend.liveOnAir ? "live" : "muted"
+                        pulsing: backend.liveOnAir
                     }
                 }
             }
@@ -772,6 +773,7 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: root.draggingChannelTitle
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontBodySmall
@@ -938,6 +940,7 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: modelData.title || ""
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontBodySmall
@@ -951,6 +954,7 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 visible: (modelData.description || "").length > 0
+                                textFormat: Text.PlainText
                                 text: modelData.description || ""
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: 11
@@ -966,6 +970,7 @@ Item {
 
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: qsTr("%1 tracks · @%2 · %3 comments")
                                           .arg(modelData.trackCount || 0)
                                           .arg(modelData.authorHandle || "omarchyrocks")
@@ -1021,6 +1026,7 @@ Item {
                                 Text {
                                     visible: (modelData.curatorNote || "").length > 0
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: qsTr("Curator note: %1").arg(modelData.curatorNote || "")
                                     font.family: Tokens.sansFamily
                                     font.pixelSize: 11
@@ -1200,6 +1206,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
                             text: backend.communityLoading
                                   ? qsTr("Loading Community Playlist Hub...")
                                   : (backend.communityError.length > 0 ? backend.communityError : qsTr("No playlists matched your search."))
@@ -1261,6 +1268,7 @@ Item {
                             spacing: 6
 
                             Text {
+                                textFormat: Text.PlainText
                                 text: (modelData.dayName || "").toUpperCase()
                                 font.family: Tokens.monoFamily
                                 font.pixelSize: 10
@@ -1279,6 +1287,7 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: modelData.title || ""
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontBodySmall
@@ -1289,6 +1298,7 @@ Item {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: (modelData.timeRange || "") + (modelData.durationLabel ? (" · " + modelData.durationLabel) : "")
                             font.family: Tokens.monoFamily
                             font.pixelSize: 10

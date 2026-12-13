@@ -240,6 +240,7 @@ ModalSheet {
                     Text {
                         Layout.fillWidth: true
                         text: uploader.publishedContentDid
+                        textFormat: Text.PlainText
                         font.family: Tokens.monoFamily
                         font.pixelSize: 11
                         color: theme.foreground
@@ -273,6 +274,7 @@ ModalSheet {
                     Text {
                         Layout.fillWidth: true
                         text: uploader.publishedSplitSheetDid
+                        textFormat: Text.PlainText
                         font.family: Tokens.monoFamily
                         font.pixelSize: 11
                         color: theme.secondaryText
@@ -319,6 +321,7 @@ ModalSheet {
                               : qsTr("Split Sheet collaborator invites sent: %1 (pending acceptance: %2)")
                                     .arg(uploader.invitationsSent)
                                     .arg(uploader.pendingInvites)
+                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: uploader.invitationWarning.length > 0 ? theme.liveColor : theme.secondaryText
@@ -342,7 +345,7 @@ ModalSheet {
                         variant: "primary"
                         iconName: "external-link"
                         text: qsTr("Build your CubiCube®")
-                        onClicked: Qt.openUrlExternally(uploader.cubicubeLaunchUrl())
+                        onClicked: backend.openExternalEcosystemUrl(uploader.cubicubeLaunchUrl())
                     }
 
                     ActionButton {
@@ -483,6 +486,7 @@ ModalSheet {
                         Text {
                             visible: uploader.sitesError.length > 0
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: uploader.sitesError
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -537,6 +541,7 @@ ModalSheet {
                                         }
 
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: modelData.name || modelData.domain || modelData.showrunnerSlug
                                             font.family: Tokens.sansFamily
                                             font.pixelSize: Tokens.fontCaption
@@ -547,6 +552,7 @@ ModalSheet {
 
                                         Text {
                                             visible: (modelData.domain || "").length > 0 && modelData.domain !== modelData.name
+                                            textFormat: Text.PlainText
                                             text: modelData.domain
                                             font.family: Tokens.monoFamily
                                             font.pixelSize: 10
@@ -630,6 +636,7 @@ ModalSheet {
                             Text {
                                 Layout.fillWidth: true
                                 text: uploader.fileName.length > 0 ? uploader.fileName : qsTr("No video selected")
+                                textFormat: Text.PlainText
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontBody
                                 font.weight: Font.DemiBold
@@ -690,6 +697,7 @@ ModalSheet {
                         anchors.fill: parent
                         anchors.margins: 8
                         text: qsTr("Duplicate fast-path: this file is already in your OCME collection (%1). Submitting will share it immediately with your selected Showrunners without re-uploading!").arg(uploader.duplicateContentDid)
+                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: theme.foreground
@@ -899,6 +907,7 @@ ModalSheet {
 
                                         Text {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: modelData.creatorEmail
                                             font.family: Tokens.monoFamily
                                             font.pixelSize: 10
@@ -1069,6 +1078,7 @@ ModalSheet {
                                         }
 
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: modelData.name + " · " + modelData.email
                                             font.family: Tokens.sansFamily
                                             font.pixelSize: 11
@@ -1083,6 +1093,7 @@ ModalSheet {
                         Text {
                             visible: !uploader.splitValid && uploader.splitError.length > 0
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: uploader.splitError
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -1117,6 +1128,7 @@ ModalSheet {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: uploader.statusText
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -1165,6 +1177,7 @@ ModalSheet {
             Text {
                 visible: uploader.errorText.length > 0
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: uploader.errorText
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall

@@ -253,6 +253,78 @@ QColor Theme::hairlineStrong() const {
     return withAlpha(foreground(), light() ? 0.22 : 0.22);
 }
 
+QColor Theme::chassis() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("chassis")))
+        return m_brandPalette.colors.value(QStringLiteral("chassis"));
+    return light() ? mix(background(), QColor("#000000"), 0.03) : background();
+}
+
+QColor Theme::railBg() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("railBg")))
+        return m_brandPalette.colors.value(QStringLiteral("railBg"));
+    return light() ? mix(background(), QColor("#000000"), 0.05) : mix(chassis(), foreground(), 0.015);
+}
+
+QColor Theme::panelBg() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("panelBg")))
+        return m_brandPalette.colors.value(QStringLiteral("panelBg"));
+    return light() ? mix(background(), QColor("#ffffff"), 0.55) : mix(chassis(), foreground(), 0.03);
+}
+
+QColor Theme::surfaceHover() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("surfaceHover")))
+        return m_brandPalette.colors.value(QStringLiteral("surfaceHover"));
+    return surface1();
+}
+
+QColor Theme::surfacePressed() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("surfacePressed")))
+        return m_brandPalette.colors.value(QStringLiteral("surfacePressed"));
+    return surface2();
+}
+
+QColor Theme::borderPanel() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("borderPanel")))
+        return m_brandPalette.colors.value(QStringLiteral("borderPanel"));
+    return hairline();
+}
+
+QColor Theme::borderIdle() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("borderIdle")))
+        return m_brandPalette.colors.value(QStringLiteral("borderIdle"));
+    return hairlineStrong();
+}
+
+QColor Theme::inkTitle() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("inkTitle")))
+        return m_brandPalette.colors.value(QStringLiteral("inkTitle"));
+    return mix(foreground(), background(), 0.05);
+}
+
+QColor Theme::inkMeta() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("inkMeta")))
+        return m_brandPalette.colors.value(QStringLiteral("inkMeta"));
+    return withAlpha(foreground(), light() ? 0.52 : 0.44);
+}
+
+QColor Theme::inkDomain() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("inkDomain")))
+        return m_brandPalette.colors.value(QStringLiteral("inkDomain"));
+    return withAlpha(foreground(), light() ? 0.46 : 0.38);
+}
+
+QColor Theme::accentBright() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("accentBright")))
+        return m_brandPalette.colors.value(QStringLiteral("accentBright"));
+    return color("cyan");
+}
+
+QColor Theme::accentDeep() const {
+    if (m_brandPaletteEnabled && m_brandPalette.colors.contains(QStringLiteral("accentDeep")))
+        return m_brandPalette.colors.value(QStringLiteral("accentDeep"));
+    return mix(accent(), QColor("#000000"), 0.16);
+}
+
 void Theme::reload() {
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
