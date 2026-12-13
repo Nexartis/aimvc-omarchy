@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QThread>
 
 #include "backend.h"
 #include "cast/cast_manager.h"
@@ -100,9 +101,12 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
       m_cli(m_identity) {
     m_consent = m_consentStore.read();
     m_drivingMode = m_consent.defaultMode.isEmpty() ? QStringLiteral("codrive") : m_consent.defaultMode;
-    m_hostInfo = OmarchyHostProbe::probe(m_identity, m_mockHost);
-    if (!m_mockHost && !m_osAgentWatcher.defaultAgent().isEmpty())
+    if (m_mockHost) {
+        m_hostInfo = OmarchyHostProbe::probe(m_identity, true);
+    } else if (!m_osAgentWatcher.defaultAgent().isEmpty()) {
         m_hostInfo.defaultAgent = m_osAgentWatcher.defaultAgent();
+        m_hostInfo.defaultLocalModel = m_osAgentWatcher.defaultLocalModel();
+    }
 
     m_mcp.setTools(mcpToolSpecs());
     m_mcp.setAsyncToolHandler(
@@ -200,24 +204,87 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     appendChat(QStringLiteral("bezz"),
                tr("Yo! I'm **Bezz** — tell me a vibe, artist, or playlist to dig up, play, or remix."));
 
-    if (!m_mockHost && m_consent.isGranted() && m_consent.scopeExternalMcpRegister && m_hostInfo.mcpCliAvailable) {
-        const bool serverRenamed = !m_consent.mcpServerName.isEmpty()
-                                   && m_consent.mcpServerName != m_identity.mcpServerName;
-        if (!m_hostInfo.mcpRegistered || serverRenamed) {
-            const auto reg = OmarchyHostProbe::registerMcpServer(QCoreApplication::applicationFilePath(), m_identity, false);
-            if (reg.first) {
-                if (serverRenamed)
-                    OmarchyHostProbe::unregisterStaleMcpServer(m_consent.mcpServerName, false);
-                m_hostInfo.mcpRegistered = true;
-                m_consent.mcpServerName = m_identity.mcpServerName;
-                m_consent.mcpRegistered = true;
-                m_consent = m_consentStore.write(m_consent);
-            }
-        }
-    }
+    m_probeLifecycle = std::make_shared<ProbeLifecycle>();
+    m_probeLifecycle->owner = this;
 
-    if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost)
-        connectSelectedTransport();
+    // Defer read-only OS host probing off the critical startup GUI path so the main window
+    // renders and tunes into live video immediately. All consent/MCP mutations remain strictly
+    // serialized on the GUI thread after verifying current consent state.
+    if (!m_mockHost) {
+        const AppIdentity identityCopy = m_identity;
+        const int gen = ++m_hostGen;
+        const auto lifecycle = m_probeLifecycle;
+        QThread *probeThread = QThread::create([lifecycle, identityCopy, gen] {
+            const OmarchyHostInfo probed = OmarchyHostProbe::probe(identityCopy, false);
+            std::lock_guard<std::mutex> lock(lifecycle->mu);
+            if (lifecycle->destroyed || !lifecycle->owner)
+                return;
+            BezzController *owner = lifecycle->owner;
+            QMetaObject::invokeMethod(
+                owner,
+                [lifecycle, owner, probed, gen] {
+                    {
+                        std::lock_guard<std::mutex> innerLock(lifecycle->mu);
+                        if (lifecycle->destroyed || lifecycle->owner != owner)
+                            return;
+                    }
+                    if (gen != owner->m_hostGen)
+                        return;
+                    owner->m_hostInfo = probed;
+                    if (!owner->m_osAgentWatcher.defaultAgent().isEmpty())
+                        owner->m_hostInfo.defaultAgent = owner->m_osAgentWatcher.defaultAgent();
+                    if (owner->m_consent.isGranted() && owner->m_consent.scopeExternalMcpRegister
+                        && owner->m_hostInfo.mcpCliAvailable) {
+                        const bool serverRenamed = !owner->m_consent.mcpServerName.isEmpty()
+                                                   && owner->m_consent.mcpServerName != owner->m_identity.mcpServerName;
+                        if (!owner->m_hostInfo.mcpRegistered || serverRenamed) {
+                            const auto reg = OmarchyHostProbe::registerMcpServer(
+                                QCoreApplication::applicationFilePath(), owner->m_identity, false);
+                            if (reg.first) {
+                                if (serverRenamed)
+                                    OmarchyHostProbe::unregisterStaleMcpServer(owner->m_consent.mcpServerName, false);
+                                owner->m_hostInfo.mcpRegistered = true;
+                                owner->m_consent.mcpServerName = owner->m_identity.mcpServerName;
+                                owner->m_consent.mcpRegistered = true;
+                                owner->m_consent = owner->m_consentStore.write(owner->m_consent);
+                                emit owner->consentChanged();
+                            }
+                        }
+                    }
+                    emit owner->hostChanged();
+                    emit owner->agentSelectionChanged();
+                    if (owner->m_agentRequested && owner->m_consent.isGranted()
+                        && owner->m_consent.scopeOsAgentAcp && !owner->m_acp.isConnected()) {
+                        owner->connectSelectedTransport();
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+        m_probeThread = probeThread;
+        connect(probeThread, &QThread::finished, probeThread, &QObject::deleteLater);
+        probeThread->start();
+    }
+}
+
+BezzController::~BezzController() {
+    if (m_probeLifecycle) {
+        std::lock_guard<std::mutex> lock(m_probeLifecycle->mu);
+        m_probeLifecycle->destroyed = true;
+        m_probeLifecycle->owner = nullptr;
+    }
+    if (m_probeThread) {
+        m_probeThread->requestInterruption();
+        if (m_probeThread->isRunning())
+            m_probeThread->wait(4000);
+    }
+}
+
+void BezzController::setCastManager(CastManager *castManager) {
+    m_cast = castManager;
+}
+
+void BezzController::setSkinManager(SkinManager *skinManager) {
+    m_skin = skinManager;
 }
 
 QString BezzController::deriveSmartChannelTitle(const QString &prompt) {
@@ -508,11 +575,20 @@ void BezzController::setDrivingMode(const QString &mode) {
 }
 
 void BezzController::refreshHost() {
+    ++m_hostGen;
     m_hostInfo = OmarchyHostProbe::probe(m_identity, m_mockHost);
     if (!m_mockHost && !m_osAgentWatcher.defaultAgent().isEmpty())
         m_hostInfo.defaultAgent = m_osAgentWatcher.defaultAgent();
     emit hostChanged();
     emit agentSelectionChanged();
+}
+
+void BezzController::ensureAgentReady() {
+    m_agentRequested = true;
+    if (m_mockHost || !m_consent.isGranted() || !m_consent.scopeOsAgentAcp)
+        return;
+    if (!m_acp.isConnected())
+        connectSelectedTransport();
 }
 
 void BezzController::setPreferredHarness(const QString &harnessId) {
@@ -1480,6 +1556,10 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             for (const QVariant &v : m_skin->availableSkins())
                 skinList.append(QJsonObject::fromVariantMap(v.toMap()));
         }
+        QJsonArray historyArr;
+        const QStringList hist = m_backend->watchHistory();
+        for (int i = 0; i < qMin(static_cast<int>(hist.size()), 25); ++i)
+            historyArr.append(hist.at(i));
         return {
             {QStringLiteral("ok"), true},
             {QStringLiteral("drivingMode"), m_drivingMode},
@@ -1490,6 +1570,7 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("availableSkins"), skinList},
             {QStringLiteral("currentChannelId"), m_backend->currentChannelId()},
             {QStringLiteral("currentTitle"), m_backend->currentTitle()},
+            {QStringLiteral("currentLive"), m_backend->currentLive()},
             {QStringLiteral("currentIsSmart"), m_backend->currentIsSmart()},
             {QStringLiteral("currentSmartTrackTitle"), m_backend->currentSmartTrackTitle()},
             {QStringLiteral("currentSmartTrackPosition"), m_backend->currentSmartTrackPosition()},
@@ -1498,10 +1579,24 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("prerollCount"), m_backend->prerollCount()},
             {QStringLiteral("currentPrerollTitle"), m_backend->currentPrerollTitle()},
             {QStringLiteral("playing"), m_backend->playing()},
+            {QStringLiteral("buffering"), m_backend->buffering()},
+            {QStringLiteral("mainVideoReady"), m_backend->mainVideoReady()},
             {QStringLiteral("loading"), m_backend->loading()},
+            {QStringLiteral("mediaPositionMs"), m_backend->mediaPositionMs()},
+            {QStringLiteral("mediaDurationMs"), m_backend->mediaDurationMs()},
+            {QStringLiteral("mediaSeekable"), m_backend->mediaSeekable()},
+            {QStringLiteral("playbackRate"), m_backend->playbackRate()},
+            {QStringLiteral("volume"), m_backend->volume()},
+            {QStringLiteral("muted"), m_backend->muted()},
             {QStringLiteral("statusText"), m_backend->statusText()},
             {QStringLiteral("errorText"), m_backend->errorText()},
             {QStringLiteral("activeStreamHost"), m_backend->activeStreamUrl().host()},
+            {QStringLiteral("sessionOriginActive"), m_backend->sessionOriginActive()},
+            {QStringLiteral("sessionMode"), m_backend->sessionMode()},
+            {QStringLiteral("enrolled"), m_backend->enrolled()},
+            {QStringLiteral("liveOnAir"), m_backend->liveOnAir()},
+            {QStringLiteral("liveShowTitle"), m_backend->liveShowTitle()},
+            {QStringLiteral("liveTrackTitle"), m_backend->liveTrackTitle()},
             {QStringLiteral("videoResolution"), m_backend->videoResolution()},
             {QStringLiteral("videoCodec"), m_backend->videoCodec()},
             {QStringLiteral("audioCodec"), m_backend->audioCodec()},
@@ -1511,6 +1606,7 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("relayActive"), m_cast ? m_cast->relayActive() : false},
             {QStringLiteral("totalChannels"), m_backend->totalChannelCount()},
             {QStringLiteral("smartChannels"), m_backend->smartChannelCount()},
+            {QStringLiteral("watchHistory"), historyArr},
             {QStringLiteral("connectors"), QJsonObject::fromVariantMap(m_backend->connectors()->statusMap())},
         };
     }

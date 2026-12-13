@@ -71,8 +71,11 @@ Basic.ApplicationWindow {
             bezzOpen = false
     }
     onBezzOpenChanged: {
-        if (bezzOpen && singleDrawerMode)
-            drawerOpen = false
+        if (bezzOpen) {
+            bezz.ensureAgentReady()
+            if (singleDrawerMode)
+                drawerOpen = false
+        }
     }
     onSingleDrawerModeChanged: {
         if (singleDrawerMode && drawerOpen && bezzOpen)

@@ -18,8 +18,11 @@
 #include <QUrlQuery>
 #include <QXmlStreamReader>
 #include <algorithm>
+#include <fcntl.h>
 #include <limits>
 #include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "platform/fs_util.h"
 
@@ -232,15 +235,19 @@ void collectManifestMasterPaths(const QString &dirPath, const QString &canonRoot
 
 bool isPrivateOrLoopbackHost(const QString &host) {
     QString h = host.trimmed().toLower();
+    while (h.endsWith(QLatin1Char('.')))
+        h.chop(1);
     if (h.startsWith(QLatin1Char('[')) && h.endsWith(QLatin1Char(']')) && h.size() >= 2)
         h = h.mid(1, h.size() - 2);
-    if (h.isEmpty() || h == QStringLiteral("localhost") || h.endsWith(QStringLiteral(".local"))
-        || h.endsWith(QStringLiteral(".internal")))
+    if (const qsizetype pct = h.indexOf(QLatin1Char('%')); pct >= 0)
+        h = h.left(pct);
+    if (h.isEmpty())
         return true;
+
     QHostAddress addr;
     if (addr.setAddress(h)) {
         if (addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() || addr.isNull()
-            || addr.isUniqueLocalUnicast() || !addr.isGlobal())
+            || addr.isUniqueLocalUnicast() || addr.isSiteLocal() || !addr.isGlobal())
             return true;
         bool okV4 = false;
         const quint32 ip = addr.toIPv4Address(&okV4);
@@ -253,7 +260,66 @@ bool isPrivateOrLoopbackHost(const QString &host) {
                 || (ip & 0xFFC00000u) == 0x64400000u    // 100.64.0.0/10 (CGNAT)
                 || (ip & 0xFF000000u) == 0x00000000u)   // 0.0.0.0/8
                 return true;
+            return false;
         }
+        if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
+            const Q_IPV6ADDR v6 = addr.toIPv6Address();
+            const bool isAllZero96 = v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0
+                                     && v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0
+                                     && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0;
+            if (isAllZero96) // ::/96 deprecated IPv4-compatible IPv6
+                return true;
+            if (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0 && v6[3] == 0 && v6[4] == 0
+                && v6[5] == 0 && v6[6] == 0 && v6[7] == 0) // 100::/64 Discard-Only
+                return true;
+            if (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b) {
+                if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0
+                    && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) // 64:ff9b::/96 NAT64
+                    return true;
+                if (v6[4] == 0 && v6[5] == 1) // 64:ff9b:1::/48 Local-Use NAT64
+                    return true;
+            }
+            if (v6[0] == 0x20 && v6[1] == 0x02) // 2002::/16 6to4
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00) // 2001::/32 Teredo
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x02
+                && v6[4] == 0 && v6[5] == 0) // 2001:2::/48 Benchmarking
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8) // 2001:db8::/32 Docs
+                return true;
+        }
+        return false;
+    }
+
+    const QByteArray ace = QUrl::toAce(h);
+    if (ace.isEmpty())
+        return true;
+    QString canonical = QString::fromLatin1(ace).toLower();
+    while (canonical.endsWith(QLatin1Char('.')))
+        canonical.chop(1);
+    if (canonical.isEmpty() || canonical == QStringLiteral("localhost")
+        || canonical.endsWith(QStringLiteral(".localhost")) || canonical.endsWith(QStringLiteral(".local"))
+        || canonical.endsWith(QStringLiteral(".internal")) || canonical.endsWith(QStringLiteral(".localdomain"))
+        || canonical.endsWith(QStringLiteral(".arpa")) || canonical == QStringLiteral("metadata.goog")
+        || canonical.endsWith(QStringLiteral(".metadata.goog")) || canonical == QStringLiteral("instance-data")
+        || canonical.endsWith(QStringLiteral(".instance-data")) || canonical.endsWith(QStringLiteral(".nip.io"))
+        || canonical.endsWith(QStringLiteral(".sslip.io")) || canonical.endsWith(QStringLiteral(".localtest.me"))) {
+        return true;
+    }
+
+    static const QRegularExpression allNumLabels(
+        QStringLiteral(R"(^(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)){0,3}$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (allNumLabels.match(canonical).hasMatch())
+        return true;
+
+    const QStringList labels = canonical.split(QLatin1Char('.'));
+    if (labels.size() < 2)
+        return true;
+    for (const QString &label : labels) {
+        if (label.isEmpty() || label.startsWith(QStringLiteral("xn--")))
+            return true;
     }
     return false;
 }
@@ -458,12 +524,46 @@ ConnectorManager::ConnectorManager(QObject *parent)
       m_localMediaDir(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)) {
     if (m_localMediaDir.isEmpty())
         m_localMediaDir = QDir::homePath() + QStringLiteral("/Videos");
+    m_cacheSaveTimer.setSingleShot(true);
+    m_cacheSaveTimer.setInterval(1500);
+    connect(&m_cacheSaveTimer, &QTimer::timeout, this, [this] { saveUrlCacheNow(); });
+}
+
+void ConnectorManager::setCacheDir(const QString &dirPath) {
+    const QString cleaned = dirPath.trimmed();
+    if (cleaned == m_cacheDir)
+        return;
+    if (m_cacheSaveTimer.isActive()) {
+        m_cacheSaveTimer.stop();
+        saveUrlCacheNow();
+    }
+    m_urlCache.clear();
+    m_cacheDir = cleaned;
+    loadUrlCache();
+}
+
+bool ConnectorManager::hasWarmUrl(const QString &sourceUri) const {
+    if (sourceUri.isEmpty())
+        return false;
+    const auto it = m_urlCache.constFind(sourceUri);
+    if (it == m_urlCache.constEnd() || it->negative)
+        return false;
+    // Consider warm if valid for at least another 2 minutes.
+    return it->expiresAtMs > (QDateTime::currentMSecsSinceEpoch() + 120000);
+}
+
+QString ConnectorManager::findYtDlpExecutable() const {
+    if (!m_ytDlpProbed || (!m_cachedYtDlpPath.isEmpty() && !QFileInfo::exists(m_cachedYtDlpPath))) {
+        m_cachedYtDlpPath = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
+        m_ytDlpProbed = true;
+    }
+    return m_cachedYtDlpPath;
 }
 
 QVariantMap ConnectorManager::statusMap() const {
     return {
         {QStringLiteral("youtubeEnabled"), m_youtubeEnabled},
-        {QStringLiteral("youtubeAvailable"), !QStandardPaths::findExecutable(QStringLiteral("yt-dlp")).isEmpty()},
+        {QStringLiteral("youtubeAvailable"), !findYtDlpExecutable().isEmpty()},
         {QStringLiteral("peertubeEnabled"), m_peertubeEnabled},
         {QStringLiteral("archiveEnabled"), m_archiveEnabled},
         {QStringLiteral("nasaEnabled"), m_nasaEnabled},
@@ -472,6 +572,7 @@ QVariantMap ConnectorManager::statusMap() const {
         {QStringLiteral("localMediaEnabled"), m_localMediaEnabled},
         {QStringLiteral("localMediaDir"), m_localMediaDir},
         {QStringLiteral("maxResolution"), m_maxResolution},
+        {QStringLiteral("warmUrlCacheEntries"), static_cast<int>(m_urlCache.size())},
     };
 }
 
@@ -716,8 +817,9 @@ QString ConnectorManager::pickArchiveMp4FromMetadata(const QString &identifier, 
     }
     if (bestName.isEmpty())
         return QString();
+    const QString safeId = QString::fromUtf8(QUrl::toPercentEncoding(identifier));
     const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(bestName, "/"));
-    return QStringLiteral("https://archive.org/download/%1/%2").arg(identifier, encoded);
+    return QStringLiteral("https://archive.org/download/%1/%2").arg(safeId, encoded);
 }
 
 QList<MediaItem> ConnectorManager::parseNasaSearchJson(const QByteArray &jsonBytes) {
@@ -1325,10 +1427,12 @@ void ConnectorManager::searchIptvOrgAsync(const QString &query, int limit,
     auto fetchUrl = [this](const QString &url, std::function<void(const QByteArray &)> done) {
         QNetworkRequest req{QUrl(url)};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(9000);
         QNetworkReply *reply = m_network.get(req);
         connect(reply, &QNetworkReply::finished, this, [reply, done = std::move(done)] {
-            const QByteArray data = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+            static constexpr qint64 kMaxIptvJsonBytes = 16 * 1024 * 1024;
+            const QByteArray data = reply->error() == QNetworkReply::NoError ? reply->read(kMaxIptvJsonBytes) : QByteArray();
             reply->deleteLater();
             done(data);
         });
@@ -1345,6 +1449,12 @@ void ConnectorManager::searchIptvOrgAsync(const QString &query, int limit,
 }
 
 ConnectorManager::~ConnectorManager() {
+    if (m_cacheSaveTimer.isActive()) {
+        m_cacheSaveTimer.stop();
+        saveUrlCacheNow();
+    }
+    m_ytDlpQueue.clear();
+    m_inFlightResolves.clear();
     for (QProcess *proc : findChildren<QProcess *>()) {
         proc->disconnect(this);
         if (proc->state() != QProcess::NotRunning) {
@@ -1355,12 +1465,13 @@ ConnectorManager::~ConnectorManager() {
 }
 
 bool ConnectorManager::isSafeYoutubeUrl(const QUrl &url) {
-    if (!url.isValid())
+    if (!url.isValid() || !url.userInfo().isEmpty())
         return false;
-    const QString scheme = url.scheme().toLower();
-    if (scheme != QStringLiteral("https") && scheme != QStringLiteral("http"))
+    if (url.scheme().toLower() != QStringLiteral("https"))
         return false;
-    const QString host = url.host().toLower();
+    QString host = url.host().toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
     return host == QStringLiteral("youtube.com")
            || host == QStringLiteral("www.youtube.com")
            || host == QStringLiteral("m.youtube.com")
@@ -1369,7 +1480,7 @@ bool ConnectorManager::isSafeYoutubeUrl(const QUrl &url) {
 }
 
 bool ConnectorManager::isSafePublicHttpsUrl(const QUrl &url) {
-    if (!url.isValid())
+    if (!url.isValid() || !url.userInfo().isEmpty())
         return false;
     if (url.scheme().toLower() != QStringLiteral("https"))
         return false;
@@ -1537,7 +1648,7 @@ void ConnectorManager::searchAsync(const QString &query, const QStringList &conn
                     if (*settled)
                         return;
                     *settled = true;
-                    const QByteArray out = proc->readAllStandardOutput();
+                    const QByteArray out = proc->readAllStandardOutput().left(2 * 1024 * 1024);
                     proc->deleteLater();
                     if (status == QProcess::NormalExit && code == 0) {
                         state->ytItems = parseYtDlpFlatJsonLines(out);
@@ -1795,8 +1906,172 @@ void ConnectorManager::expandFromSeedsAsync(const QList<MediaItem> &seeds, const
 }
 
 void ConnectorManager::invalidateCachedUrl(const QString &sourceUri) {
-    if (!sourceUri.isEmpty())
-        m_urlCache.remove(sourceUri);
+    if (!sourceUri.isEmpty() && m_urlCache.remove(sourceUri) > 0)
+        scheduleUrlCacheSave();
+}
+
+qint64 ConnectorManager::extractStreamExpiryMs(const QUrl &url, qint64 nowMs, qint64 defaultTtlMs) {
+    static constexpr qint64 kSafetyMarginMs = 10 * 60 * 1000;   // 10 min safety margin
+    static constexpr qint64 kMinTtlMs = 5 * 60 * 1000;          // 5 min floor
+    static constexpr qint64 kMaxSignedTtlMs = 330 * 60 * 1000;  // 5.5 hours cap
+
+    const QString raw = url.toString(QUrl::FullyEncoded);
+    qint64 expireSec = 0;
+
+    // Match either query `?expire=1797...` / `&expire=1797...` or HLS path `/expire/1797.../`.
+    static const QRegularExpression queryExpRe(QStringLiteral(R"((?:[?&]|%3F|%26)expire(?:=|%3D)(\d{9,12})(?:[&#%/]|$))"));
+    static const QRegularExpression pathExpRe(QStringLiteral(R"(/expire/(\d{9,12})(?:/|$))"));
+    QRegularExpressionMatch m = queryExpRe.match(raw);
+    if (!m.hasMatch())
+        m = pathExpRe.match(raw);
+    if (m.hasMatch()) {
+        bool ok = false;
+        const qint64 parsed = m.captured(1).toLongLong(&ok);
+        if (ok && parsed > 1700000000LL)
+            expireSec = parsed;
+    }
+
+    if (expireSec > 0) {
+        const qint64 rawExpMs = expireSec * 1000LL;
+        const qint64 remaining = rawExpMs - nowMs - kSafetyMarginMs;
+        if (remaining >= kMinTtlMs)
+            return nowMs + qMin(remaining, kMaxSignedTtlMs);
+        // Signed URL already near expiry — keep briefly so immediate playback uses it, then re-resolve.
+        if (rawExpMs > nowMs + 30000)
+            return rawExpMs - 30000;
+    }
+    return nowMs + qMax(kMinTtlMs, defaultTtlMs);
+}
+
+bool ConnectorManager::isPermanentYoutubeFailure(const QString &stderrText) {
+    const QString s = stderrText.toLower();
+    return s.contains(QStringLiteral("this video is unavailable"))
+           || s.contains(QStringLiteral("video unavailable"))
+           || s.contains(QStringLiteral("private video"))
+           || s.contains(QStringLiteral("this video has been removed"))
+           || s.contains(QStringLiteral("has been terminated"))
+           || s.contains(QStringLiteral("join this channel to get access"))
+           || s.contains(QStringLiteral("copyright claim"));
+}
+
+void ConnectorManager::pruneUrlCache(qint64 nowMs) {
+    static constexpr int kMaxUrlCacheEntries = 512;
+    for (auto it = m_urlCache.begin(); it != m_urlCache.end();) {
+        if (it->expiresAtMs <= nowMs)
+            it = m_urlCache.erase(it);
+        else
+            ++it;
+    }
+    while (m_urlCache.size() > kMaxUrlCacheEntries) {
+        auto oldest = m_urlCache.begin();
+        for (auto it = m_urlCache.begin(); it != m_urlCache.end(); ++it) {
+            if (it->expiresAtMs < oldest->expiresAtMs)
+                oldest = it;
+        }
+        m_urlCache.erase(oldest);
+    }
+}
+
+void ConnectorManager::cacheResolvedUrl(const QString &key, const QUrl &url, qint64 defaultTtlMs) {
+    if (key.isEmpty() || !url.isValid())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 exp = extractStreamExpiryMs(url, now, defaultTtlMs);
+    m_urlCache.insert(key, CachedUrl{url, exp, false, {}});
+    pruneUrlCache(now);
+    scheduleUrlCacheSave();
+}
+
+void ConnectorManager::cacheNegativeResult(const QString &key, const QString &reason, qint64 ttlMs) {
+    if (key.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_urlCache.insert(key, CachedUrl{QUrl(), now + ttlMs, true, reason});
+    pruneUrlCache(now);
+}
+
+void ConnectorManager::loadUrlCache() {
+    if (m_cacheDir.isEmpty())
+        return;
+    static constexpr qint64 kMaxLoadedTtlMs = 6LL * 60 * 60 * 1000;
+    static constexpr int kMaxLoadedEntries = 512;
+    const QString path = m_cacheDir + QStringLiteral("/url-cache.json");
+    const QByteArray encodedPath = QFile::encodeName(path);
+    const int fd = ::open(encodedPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return;
+
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+        ::close(fd);
+        return;
+    }
+    if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+        if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+            ::close(fd);
+            return;
+        }
+    }
+
+    QFile f;
+    if (!f.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(f.read(2 * 1024 * 1024));
+    f.close();
+    if (!doc.isObject())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 maxExp = now + kMaxLoadedTtlMs;
+    const QJsonObject root = doc.object();
+    int loaded = 0;
+    for (auto it = root.constBegin(); it != root.constEnd() && loaded < kMaxLoadedEntries; ++it) {
+        if (!it.value().isObject())
+            continue;
+        const QJsonObject entry = it.value().toObject();
+        const QUrl u(entry.value(QStringLiteral("url")).toString().trimmed());
+        const qint64 rawExp = static_cast<qint64>(entry.value(QStringLiteral("expiresAtMs")).toDouble(0.0));
+        const qint64 clampedExp = qMin(rawExp, maxExp);
+        if (clampedExp > now + 30000 && isSafePublicHttpsUrl(u)) {
+            m_urlCache.insert(it.key(), CachedUrl{u, clampedExp, false, {}});
+            ++loaded;
+        }
+    }
+    pruneUrlCache(now);
+}
+
+void ConnectorManager::scheduleUrlCacheSave() {
+    if (m_cacheDir.isEmpty())
+        return;
+    if (!m_cacheSaveTimer.isActive())
+        m_cacheSaveTimer.start();
+}
+
+void ConnectorManager::saveUrlCacheNow() const {
+    if (m_cacheDir.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject root;
+    for (auto it = m_urlCache.constBegin(); it != m_urlCache.constEnd(); ++it) {
+        if (it->negative || it->expiresAtMs <= now + 30000 || !isSafePublicHttpsUrl(it->url))
+            continue;
+        root.insert(it.key(), QJsonObject{
+                                  {QStringLiteral("url"), it->url.toString(QUrl::FullyEncoded)},
+                                  {QStringLiteral("expiresAtMs"), static_cast<double>(it->expiresAtMs)},
+                              });
+    }
+    omarchy::fs::writeAtomicFile(m_cacheDir + QStringLiteral("/url-cache.json"),
+                                 QJsonDocument(root).toJson(QJsonDocument::Compact),
+                                 /*ownerOnly=*/true);
+}
+
+void ConnectorManager::completeInFlight(const QString &key, bool ok, const QUrl &url, const QString &err) {
+    const QList<ResolveCallback> callbacks = m_inFlightResolves.take(key);
+    for (const ResolveCallback &cb : callbacks) {
+        if (cb)
+            cb(ok, url, err);
+    }
 }
 
 QStringList ConnectorManager::youtubeResolveArgs(const QString &sourceUri, int maxResolution, int tier) {
@@ -1808,6 +2083,8 @@ QStringList ConnectorManager::youtubeResolveArgs(const QString &sourceUri, int m
         const QString fmt = QStringLiteral("best[height<=%1]/best").arg(maxResolution);
         return {QStringLiteral("--no-warnings"),
                 QStringLiteral("--no-playlist"),
+                QStringLiteral("--socket-timeout"),
+                QStringLiteral("6"),
                 QStringLiteral("--extractor-args"),
                 QStringLiteral("youtube:player_client=web_embedded"),
                 QStringLiteral("-g"),
@@ -1821,6 +2098,8 @@ QStringList ConnectorManager::youtubeResolveArgs(const QString &sourceUri, int m
             .arg(maxResolution);
     return {QStringLiteral("--no-warnings"),
             QStringLiteral("--no-playlist"),
+            QStringLiteral("--socket-timeout"),
+            QStringLiteral("6"),
             QStringLiteral("--extractor-args"),
             QStringLiteral("youtube:player_client=web_embedded,tv_samsung,web"),
             QStringLiteral("-g"),
@@ -1830,54 +2109,108 @@ QStringList ConnectorManager::youtubeResolveArgs(const QString &sourceUri, int m
             sourceUri};
 }
 
-void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QString &sourceUri, int tier,
-                                               ResolveCallback cb) {
+void ConnectorManager::enqueueYoutubeResolve(const QString &ytDlpBin, const QString &sourceUri,
+                                             ResolvePriority priority) {
+    static constexpr int kMaxBackgroundQueue = 16;
+    static constexpr int kHardQueueCap = 32;
+    if (priority == ResolvePriority::Background && m_ytDlpQueue.size() >= kMaxBackgroundQueue) {
+        completeInFlight(sourceUri, false, {}, QStringLiteral("Pre-warm queue saturated"));
+        return;
+    }
+    while (m_ytDlpQueue.size() >= kHardQueueCap) {
+        const PendingYtDlpJob dropped = m_ytDlpQueue.takeLast();
+        completeInFlight(dropped.sourceUri, false, {}, QStringLiteral("Resolve queue saturated"));
+    }
+    PendingYtDlpJob job{ytDlpBin, sourceUri, priority};
+    if (priority == ResolvePriority::Normal)
+        m_ytDlpQueue.prepend(job);
+    else
+        m_ytDlpQueue.append(job);
+    pumpYoutubeQueue();
+}
+
+void ConnectorManager::pumpYoutubeQueue() {
+    static constexpr int kMaxConcurrentNormal = 3;
+    static constexpr int kMaxConcurrentBackground = 2;
+    while (!m_ytDlpQueue.isEmpty()) {
+        const ResolvePriority nextPrio = m_ytDlpQueue.constFirst().priority;
+        const int limit = (nextPrio == ResolvePriority::Normal) ? kMaxConcurrentNormal : kMaxConcurrentBackground;
+        if (m_activeYtDlpCount >= limit)
+            break;
+        const PendingYtDlpJob job = m_ytDlpQueue.takeFirst();
+        ++m_activeYtDlpCount;
+        resolveYoutubeTierAsync(job.ytDlpBin, job.sourceUri, 0);
+    }
+}
+
+void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QString &sourceUri, int tier) {
     auto *proc = new QProcess(this);
     auto *killTimer = new QTimer(proc);
     killTimer->setSingleShot(true);
-    killTimer->setInterval(18000);
+    killTimer->setInterval(12000);
     connect(killTimer, &QTimer::timeout, proc, [proc] {
         if (proc->state() != QProcess::NotRunning)
             proc->kill();
     });
 
     auto settled = std::make_shared<bool>(false);
+    auto finishSlot = [this]() {
+        m_activeYtDlpCount = qMax(0, m_activeYtDlpCount - 1);
+        pumpYoutubeQueue();
+    };
+
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, proc, killTimer, ytDlpBin, sourceUri, tier, cb, settled](int code, QProcess::ExitStatus status) {
+            [this, proc, killTimer, ytDlpBin, sourceUri, tier, settled, finishSlot](
+                int code, QProcess::ExitStatus status) {
                 killTimer->stop();
                 if (*settled)
                     return;
                 *settled = true;
-                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
-                const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                const QString out = QString::fromUtf8(proc->readAllStandardOutput().left(1024 * 1024)).trimmed();
+                const QString err = QString::fromUtf8(proc->readAllStandardError().left(256 * 1024)).trimmed();
                 proc->deleteLater();
                 const QString firstLine = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts).value(0).trimmed();
                 if (status == QProcess::NormalExit && code == 0 && firstLine.startsWith(QStringLiteral("http"))) {
                     const QUrl resolved(firstLine);
-                    m_urlCache.insert(sourceUri, {resolved, QDateTime::currentMSecsSinceEpoch() + 20 * 60 * 1000});
-                    cb(true, resolved, {});
+                    if (isSafePublicHttpsUrl(resolved)) {
+                        cacheResolvedUrl(sourceUri, resolved, 20 * 60 * 1000);
+                        finishSlot();
+                        completeInFlight(sourceUri, true, resolved, {});
+                        return;
+                    }
+                    finishSlot();
+                    completeInFlight(sourceUri, false, {}, QStringLiteral("Blocked unsafe resolved YouTube stream URL"));
                     return;
                 }
-                if (tier == 0) {
-                    // Embed-disabled or region-specific fallback: retry with default client.
-                    resolveYoutubeTierAsync(ytDlpBin, sourceUri, 1, cb);
+                if (tier == 0 && !isPermanentYoutubeFailure(err)) {
+                    // Embed-disabled or region-specific fallback: retry with multi-client Tier 1
+                    // within the same concurrency slot.
+                    resolveYoutubeTierAsync(ytDlpBin, sourceUri, 1);
                     return;
                 }
-                cb(false, {}, err.isEmpty() ? QStringLiteral("Could not resolve YouTube stream") : err.left(180));
+                const QString cleanErr = err.isEmpty() ? QStringLiteral("Could not resolve YouTube stream") : err.left(180);
+                if (isPermanentYoutubeFailure(err))
+                    cacheNegativeResult(sourceUri, cleanErr, 15 * 60 * 1000);
+                finishSlot();
+                completeInFlight(sourceUri, false, {}, cleanErr);
             });
-    connect(proc, &QProcess::errorOccurred, this, [proc, killTimer, cb, settled](QProcess::ProcessError err) {
-        if (err != QProcess::FailedToStart || *settled)
-            return;
-        killTimer->stop();
-        *settled = true;
-        proc->deleteLater();
-        cb(false, {}, QStringLiteral("yt-dlp process failed"));
-    });
+    connect(proc, &QProcess::errorOccurred, this,
+            [this, proc, killTimer, sourceUri, settled, finishSlot](QProcess::ProcessError err) {
+                if (err != QProcess::FailedToStart || *settled)
+                    return;
+                killTimer->stop();
+                *settled = true;
+                proc->deleteLater();
+                finishSlot();
+                completeInFlight(sourceUri, false, {}, QStringLiteral("yt-dlp process failed"));
+            });
     killTimer->start();
     proc->start(ytDlpBin, youtubeResolveArgs(sourceUri, m_maxResolution, tier));
 }
 
-void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb) {
+void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb,
+                                               ResolvePriority priority) {
+    static constexpr qint64 kMaxMetadataBytes = 4 * 1024 * 1024;
     if (!item.playableUrl.isEmpty()) {
         if (item.playableUrl.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
             if (isSafeLocalMediaUrl(item.playableUrl, m_localMediaDir, m_localMediaEnabled)) {
@@ -1892,7 +2225,8 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             || item.connector == QStringLiteral("ccc")) {
             const QUrl u(item.playableUrl);
             const QString s = u.scheme().toLower();
-            if (u.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))) {
+            if (u.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))
+                && !isPrivateOrLoopbackHost(u.host())) {
                 cb(true, u, {});
                 return;
             }
@@ -1901,8 +2235,34 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (auto it = m_urlCache.constFind(item.sourceUri); it != m_urlCache.constEnd() && it->expiresAtMs > now) {
+        if (it->negative) {
+            cb(false, {}, it->negativeReason);
+            return;
+        }
         cb(true, it->url, {});
         return;
+    }
+
+    // Coalesce duplicate in-flight resolutions for the exact same sourceUri!
+    // If an interactive Normal request arrives for an already-queued Background warm job,
+    // promote that job to the front of the yt-dlp queue immediately.
+    if (!item.sourceUri.isEmpty()) {
+        auto inflight = m_inFlightResolves.find(item.sourceUri);
+        if (inflight != m_inFlightResolves.end()) {
+            inflight->append(std::move(cb));
+            if (priority == ResolvePriority::Normal) {
+                for (int i = 0; i < m_ytDlpQueue.size(); ++i) {
+                    if (m_ytDlpQueue.at(i).sourceUri == item.sourceUri) {
+                        PendingYtDlpJob promoted = m_ytDlpQueue.takeAt(i);
+                        promoted.priority = ResolvePriority::Normal;
+                        m_ytDlpQueue.prepend(promoted);
+                        pumpYoutubeQueue();
+                        break;
+                    }
+                }
+            }
+            return;
+        }
     }
 
     // 1. PeerTube /api/v1/videos/{uuid} -> direct HLS master.m3u8
@@ -1912,23 +2272,24 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             cb(false, {}, QStringLiteral("Blocked unsafe PeerTube URI"));
             return;
         }
+        const QString key = item.sourceUri;
+        m_inFlightResolves.insert(key, {std::move(cb)});
         QNetworkRequest req{ptTarget};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
-        const QString key = item.sourceUri;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, key, cb] {
-            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->read(kMaxMetadataBytes) : QByteArray();
             reply->deleteLater();
             const QString stream = pickPeerTubeStreamUrl(body);
-            if (stream.isEmpty()) {
-                cb(false, {}, QStringLiteral("Could not resolve PeerTube HLS stream"));
+            const QUrl resolved(stream);
+            if (stream.isEmpty() || !isSafePublicHttpsUrl(resolved)) {
+                completeInFlight(key, false, {}, QStringLiteral("Could not resolve PeerTube HLS stream"));
                 return;
             }
-            const QUrl resolved(stream);
-            m_urlCache.insert(key, {resolved, QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000});
-            cb(true, resolved, {});
+            cacheResolvedUrl(key, resolved, 6 * 60 * 60 * 1000);
+            completeInFlight(key, true, resolved, {});
         });
         return;
     }
@@ -1942,23 +2303,24 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             cb(false, {}, QStringLiteral("Blocked unsafe NASA URI"));
             return;
         }
+        const QString key = item.sourceUri;
+        m_inFlightResolves.insert(key, {std::move(cb)});
         QNetworkRequest req{nasaTarget};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
-        const QString key = item.sourceUri;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, key, cb] {
-            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray();
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->read(kMaxMetadataBytes) : QByteArray();
             reply->deleteLater();
             const QString mp4 = pickNasaMp4FromCollection(body);
-            if (mp4.isEmpty()) {
-                cb(false, {}, QStringLiteral("No playable MP4 found in NASA collection"));
+            const QUrl resolved(mp4);
+            if (mp4.isEmpty() || !isSafePublicHttpsUrl(resolved)) {
+                completeInFlight(key, false, {}, QStringLiteral("No playable MP4 found in NASA collection"));
                 return;
             }
-            const QUrl resolved(mp4);
-            m_urlCache.insert(key, {resolved, QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000});
-            cb(true, resolved, {});
+            cacheResolvedUrl(key, resolved, 6 * 60 * 60 * 1000);
+            completeInFlight(key, true, resolved, {});
         });
         return;
     }
@@ -1971,18 +2333,21 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             cb(false, {}, QStringLiteral("Invalid YouTube source URI"));
             return;
         }
-        const QString ytDlpBin = QStandardPaths::findExecutable(QStringLiteral("yt-dlp"));
+        const QString ytDlpBin = findYtDlpExecutable();
         if (ytDlpBin.isEmpty()) {
             cb(false, {}, QStringLiteral("yt-dlp not installed"));
             return;
         }
-        resolveYoutubeTierAsync(ytDlpBin, item.sourceUri, 0, cb);
+        const QString key = item.sourceUri;
+        m_inFlightResolves.insert(key, {std::move(cb)});
+        enqueueYoutubeResolve(ytDlpBin, key, priority);
         return;
     }
 
     // 4. Internet Archive metadata -> direct MP4 resolution
+    const QString srcHost = srcUrl.host().toLower();
     if (item.connector == QStringLiteral("archive")
-        || (srcUrl.host().toLower().endsWith(QStringLiteral("archive.org"))
+        || ((srcHost == QStringLiteral("archive.org") || srcHost.endsWith(QStringLiteral(".archive.org")))
             && srcUrl.path().contains(QStringLiteral("/details/")))) {
         const QString marker = QStringLiteral("/details/");
         const qsizetype idx = item.sourceUri.indexOf(marker);
@@ -1992,27 +2357,29 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             cb(false, {}, QStringLiteral("Invalid Internet Archive identifier"));
             return;
         }
+        const QString key = item.sourceUri;
+        m_inFlightResolves.insert(key, {std::move(cb)});
         QNetworkRequest req{QUrl(QStringLiteral("https://archive.org/metadata/") + safeIdent)};
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUa));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(8000);
         QNetworkReply *reply = m_network.get(req);
-        const QString key = item.sourceUri;
-        connect(reply, &QNetworkReply::finished, this, [this, reply, ident, key, cb] {
-            const QByteArray body = reply->readAll();
+        connect(reply, &QNetworkReply::finished, this, [this, reply, ident, key] {
+            const QByteArray body = reply->error() == QNetworkReply::NoError ? reply->read(kMaxMetadataBytes) : QByteArray();
             const bool ok = (reply->error() == QNetworkReply::NoError);
             reply->deleteLater();
             if (!ok) {
-                cb(false, {}, QStringLiteral("Could not fetch Internet Archive metadata"));
+                completeInFlight(key, false, {}, QStringLiteral("Could not fetch Internet Archive metadata"));
                 return;
             }
             const QString mp4 = pickArchiveMp4FromMetadata(ident, body);
-            if (mp4.isEmpty()) {
-                cb(false, {}, QStringLiteral("No playable MP4 found in Archive item"));
+            const QUrl resolved(mp4);
+            if (mp4.isEmpty() || !isSafePublicHttpsUrl(resolved)) {
+                completeInFlight(key, false, {}, QStringLiteral("No playable MP4 found in Archive item"));
                 return;
             }
-            const QUrl resolved(mp4);
-            m_urlCache.insert(key, {resolved, QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000});
-            cb(true, resolved, {});
+            cacheResolvedUrl(key, resolved, 6 * 60 * 60 * 1000);
+            completeInFlight(key, true, resolved, {});
         });
         return;
     }
@@ -2026,7 +2393,8 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             return;
         }
         const QString s = srcUrl.scheme().toLower();
-        if (srcUrl.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))) {
+        if (srcUrl.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))
+            && !isPrivateOrLoopbackHost(srcUrl.host())) {
             cb(true, srcUrl, {});
             return;
         }

@@ -14,6 +14,7 @@
 
 #include "channel_model.h"
 #include "connectors/content_connector.h"
+#include "hls_live_edge_proxy.h"
 #include "platform/device_identity.h"
 #include "playlist_hub_client.h"
 #include "playlist_items_model.h"
@@ -51,6 +52,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentSmartTrackPosition READ currentSmartTrackPosition NOTIFY smartTrackChanged)
     Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
+    Q_PROPERTY(QUrl localPlaybackUrl READ localPlaybackUrl NOTIFY localPlaybackUrlChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
     Q_PROPERTY(bool homeMode READ homeMode WRITE setHomeMode NOTIFY homeModeChanged)
     Q_PROPERTY(QUrl currentPrerollUrl READ currentPrerollUrl NOTIFY prerollChanged)
@@ -60,6 +62,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList prerollClips READ prerollClips NOTIFY prerollChanged)
     Q_PROPERTY(QString prerollDirectory READ prerollDirectory CONSTANT)
     Q_PROPERTY(bool playing READ playing WRITE setPlaying NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool buffering READ buffering WRITE setBuffering NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool mainVideoReady READ mainVideoReady WRITE setMainVideoReady NOTIFY playbackStateChanged)
     Q_PROPERTY(qint64 mediaPositionMs READ mediaPositionMs NOTIFY timelineChanged)
     Q_PROPERTY(qint64 mediaDurationMs READ mediaDurationMs NOTIFY timelineChanged)
     Q_PROPERTY(bool mediaSeekable READ mediaSeekable NOTIFY timelineChanged)
@@ -184,6 +188,7 @@ public:
     QString currentSmartTrackPosition() const;
     QString currentArtworkUrl() const;
     QUrl activeStreamUrl() const { return m_activeStreamUrl; }
+    QUrl localPlaybackUrl() const { return m_localPlaybackUrl; }
     bool playbackRequested() const { return m_playbackRequested; }
     bool homeMode() const { return m_homeMode; }
     void setHomeMode(bool on);
@@ -194,6 +199,8 @@ public:
     QVariantList prerollClips() const { return m_preroll.toVariantList(); }
     QString prerollDirectory() const { return m_preroll.userDirectory(); }
     bool playing() const { return m_playing; }
+    bool buffering() const { return m_buffering; }
+    bool mainVideoReady() const { return m_mainVideoReady; }
     qint64 mediaPositionMs() const { return m_mediaPositionMs; }
     qint64 mediaDurationMs() const { return m_mediaDurationMs; }
     bool mediaSeekable() const { return m_mediaSeekable; }
@@ -282,6 +289,8 @@ public:
     int toastSeq() const { return m_toastSeq; }
 
     void setPlaying(bool playing);
+    void setBuffering(bool buffering);
+    void setMainVideoReady(bool ready);
     void setPlaybackRate(double rate);
     void setMusicVideoChannelEnabled(bool enabled);
     void setMvcOrigin(const QString &origin);
@@ -369,6 +378,7 @@ public:
 
     Q_INVOKABLE void tuneChannel(int index, bool fromAgent = false);
     Q_INVOKABLE bool tuneChannelById(const QString &channelId, bool fromAgent = false);
+    Q_INVOKABLE void warmChannel(const QString &channelId);
     Q_INVOKABLE void skipSmartTrack();
     Q_INVOKABLE void previousSmartTrack();
     Q_INVOKABLE void handleMediaEnded();
@@ -394,7 +404,7 @@ public:
     Q_INVOKABLE void showToast(const QString &message, const QString &kind = QStringLiteral("info"));
     Q_INVOKABLE void handleIpcCommand(const QString &command);
 
-    Q_INVOKABLE void refreshBroadcastGuide();
+    Q_INVOKABLE void refreshBroadcastGuide(bool forceWeekly = false);
     Q_INVOKABLE void startBroadcastGuidePolling();
     Q_INVOKABLE void startEnrollment(const QString &email);
     Q_INVOKABLE void cancelEnrollment();
@@ -418,6 +428,7 @@ signals:
     void currentChannelChanged();
     void smartTrackChanged();
     void streamChanged();
+    void localPlaybackUrlChanged();
     void homeModeChanged();
     void prerollChanged();
     void playbackStateChanged();
@@ -466,11 +477,14 @@ private:
     void pollEnrollmentStatus();
     QString loadOrCreateTvId() const;
     void rebuildChannels();
-    void bootstrapMvcSession(int targetIndex, bool isRetry);
+    void setActiveStreamUrl(const QUrl &url, bool useLiveEdgeProxy = false, bool silentRefresh = false);
+    void clearMediaTelemetry();
+    void bootstrapMvcSession(int targetIndex, bool isRetry, bool silentRefresh = false);
     void tuneSmartChannelIndex(int targetIndex);
     void resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel);
     bool tryRecoverSmartTrack(const QString &reason);
     void prefetchNextSmartItem(const SmartChannel &sc);
+    void warmFeaturedPlaylists();
     void fetchM3uUrl(const QString &url);
     void fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback);
     void fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback);
@@ -483,6 +497,7 @@ private:
     QString m_configDir;
     DeviceIdentity m_deviceIdentity;
     QNetworkAccessManager m_network;
+    HlsLiveEdgeProxy m_hlsProxy;
     ConnectorManager m_connectors;
     PlaylistHubClient m_playlistHub;
     QList<ChannelEntry> m_channels;
@@ -523,10 +538,14 @@ private:
     QString m_adHocTitle;
     QString m_adHocSubtitle;
     QUrl m_activeStreamUrl;
+    QUrl m_localPlaybackUrl;
+    QString m_activeProxySlotId;
     bool m_playbackRequested = false;
     bool m_homeMode = true;
     PrerollCatalog m_preroll;
     bool m_playing = false;
+    bool m_buffering = false;
+    bool m_mainVideoReady = false;
     qint64 m_mediaPositionMs = 0;
     qint64 m_mediaDurationMs = 0;
     bool m_mediaSeekable = false;
@@ -545,6 +564,11 @@ private:
     bool m_fillScreen = true;
 
     QTimer m_guideTimer;
+    QElapsedTimer m_lastWeeklyFetchTimer;
+    bool m_hasFetchedWeekly = false;
+    bool m_nowPlayingInFlight = false;
+    bool m_weeklyScheduleInFlight = false;
+    QByteArray m_rawWeeklyScheduleJson;
     QString m_liveShowTitle;
     QString m_liveSlotId;
     QString m_liveTrackTitle;
@@ -587,8 +611,11 @@ private:
     QTimer m_enrollPollTimer;
     QTimer m_sessionRefreshTimer;
     QTimer m_volumeSaveTimer;
+    QTimer m_warmKeepAliveTimer;
+    bool m_featuredWarmScheduled = false;
     QElapsedTimer m_lastBootstrapTimer;
     bool m_hasBootstrapped = false;
+    int m_mvcRetryCount = 0;
     int m_requestGen = 0;
     int m_enrollGen = 0;
     bool m_enrollPollInFlight = false;

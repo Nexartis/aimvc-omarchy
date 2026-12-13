@@ -67,6 +67,10 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // Default to QtMultimedia's FFmpeg backend for consistent HLS + VA-API/V4L2 HW decode.
+    if (qEnvironmentVariableIsEmpty("QT_MEDIA_BACKEND"))
+        qputenv("QT_MEDIA_BACKEND", "ffmpeg");
+
     // PipeWire / PulseAudio video media role so WirePlumber routes audio & call ducking cleanly.
     if (qEnvironmentVariableIsEmpty("PULSE_PROP_media.role"))
         qputenv("PULSE_PROP_media.role", "video");

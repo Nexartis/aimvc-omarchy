@@ -17,6 +17,8 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -32,6 +34,7 @@
 #include "cast/cast_relay_server.h"
 #include "cast/qr_matrix.h"
 #include "connectors/content_connector.h"
+#include "hls_live_edge_proxy.h"
 #include "platform/desktop_window_controller.h"
 #include "playlist_codec.h"
 #include "playlist_hub_client.h"
@@ -2660,6 +2663,361 @@ private slots:
         const QJsonObject mcpRes = bezz.invokeMcpTool("bezz_sync_local_studio_playlists", {{"silent", true}});
         QVERIFY(mcpRes.value("ok").toBool());
         QVERIFY(mcpRes.contains("syncedPlaylists"));
+    }
+
+    void hlsLiveEdgeProxyAndTelemetryHardening() {
+        // 1. Upstream URL validation (SSRF / private-IP / shorthand-IP / scheme / credential / slotId guards).
+        QVERIFY(HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://www.musicvideochannel.ai/api/hls/channel/master.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("http://127.0.0.1:8787/playlist.m3u8"), /*allowLoopback=*/false));
+        QVERIFY(HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("http://127.0.0.1:8787/playlist.m3u8"), /*allowLoopback=*/true));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://127.0.0.1/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://169.254.169.254/latest/meta-data")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://10.0.0.1/internal.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://localhost./live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://127.1/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://2130706433/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[100::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[64:ff9b:1::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[2001:2::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[::127.0.0.1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[2001:db8::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("http://example.com/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("file:///etc/passwd")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://user:pass@example.com/live.m3u8")));
+        QVERIFY(HlsLiveEdgeProxy::isValidSlotId("g42"));
+        QVERIFY(!HlsLiveEdgeProxy::isValidSlotId("../evil"));
+        QVERIFY(!HlsLiveEdgeProxy::isValidSlotId("bad.m3u8"));
+        QVERIFY(!HlsLiveEdgeProxy::isLikelyHlsUrl(QUrl("https://cdn.example.com/hls/movie.mp4")));
+        QVERIFY(HlsLiveEdgeProxy::isLikelyHlsUrl(QUrl("https://cdn.example.com/hls/master.m3u8")));
+
+        // 2. Live 20-segment playlist trimmed to last 3 segments with RFC 8216 sequence,
+        //    discontinuity sequence, carried KEY/MAP, and absolute upstream segment URLs.
+        QStringList liveLines = {
+            "#EXTM3U",
+            "#EXT-X-VERSION:6",
+            "#EXT-X-TARGETDURATION:4",
+            "#EXT-X-MEDIA-SEQUENCE:100",
+            "#EXT-X-DISCONTINUITY-SEQUENCE:2",
+            "#EXT-X-INDEPENDENT-SEGMENTS",
+        };
+        for (int i = 0; i < 20; ++i) {
+            if (i == 0) {
+                liveLines << "#EXT-X-KEY:METHOD=AES-128,URI=\"keys/k0.key\"";
+                liveLines << "#EXT-X-MAP:URI=\"init/seg0.mp4\"";
+            }
+            if (i == 5 || i == 12)
+                liveLines << "#EXT-X-DISCONTINUITY";
+            liveLines << "#EXTINF:3.000000,";
+            liveLines << QStringLiteral("seg-%1.ts?sig=ok").arg(i);
+        }
+        const QUrl upstreamLive("https://www.musicvideochannel.ai/api/hls/partner/omarchytv/playlist.m3u8?sid=abc");
+        const QByteArray trimmed = HlsLiveEdgeProxy::rewritePlaylist(
+            (liveLines.join('\n') + '\n').toUtf8(), upstreamLive, {}, 3);
+        const QString trimmedStr = QString::fromUtf8(trimmed);
+        QVERIFY(trimmedStr.contains("#EXT-X-MEDIA-SEQUENCE:117"));
+        QVERIFY(trimmedStr.contains("#EXT-X-DISCONTINUITY-SEQUENCE:4"));
+        QVERIFY(trimmedStr.contains("#EXT-X-KEY:METHOD=AES-128,URI=\"https://www.musicvideochannel.ai/api/hls/partner/omarchytv/keys/k0.key\""));
+        QVERIFY(trimmedStr.contains("#EXT-X-MAP:URI=\"https://www.musicvideochannel.ai/api/hls/partner/omarchytv/init/seg0.mp4\""));
+        QVERIFY(!trimmedStr.contains("seg-16.ts"));
+        QVERIFY(trimmedStr.contains("https://www.musicvideochannel.ai/api/hls/partner/omarchytv/seg-17.ts?sig=ok"));
+        QVERIFY(trimmedStr.contains("https://www.musicvideochannel.ai/api/hls/partner/omarchytv/seg-18.ts?sig=ok"));
+        QVERIFY(trimmedStr.contains("https://www.musicvideochannel.ai/api/hls/partner/omarchytv/seg-19.ts?sig=ok"));
+
+        // 3. VoD playlist (#EXT-X-ENDLIST) MUST NOT be trimmed.
+        QStringList vodLines = liveLines;
+        vodLines << "#EXT-X-ENDLIST";
+        const QByteArray vodOut = HlsLiveEdgeProxy::rewritePlaylist(
+            (vodLines.join('\n') + '\n').toUtf8(), upstreamLive, {}, 3);
+        const QString vodStr = QString::fromUtf8(vodOut);
+        QVERIFY(vodStr.contains("#EXT-X-MEDIA-SEQUENCE:100"));
+        QVERIFY(vodStr.contains("seg-0.ts?sig=ok"));
+        QVERIFY(vodStr.contains("#EXT-X-ENDLIST"));
+
+        // 4. Master playlist rewrites variant & rendition playlist URIs through proxy callback.
+        const QByteArray masterIn =
+            "#EXTM3U\n"
+            "#EXT-X-VERSION:7\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",URI=\"audio/en.m3u8\"\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\n"
+            "1080p/playlist.m3u8\n";
+        QList<QUrl> capturedVariants;
+        const QByteArray masterOut = HlsLiveEdgeProxy::rewritePlaylist(
+            masterIn, QUrl("https://eacc.tv/api/hls/channel/master.m3u8"),
+            [&capturedVariants](const QUrl &u) {
+                capturedVariants.append(u);
+                return QUrl(QStringLiteral("http://127.0.0.1:9999/v%1.m3u8").arg(capturedVariants.size()));
+            });
+        QCOMPARE(capturedVariants.size(), 2);
+        QCOMPARE(capturedVariants.at(0), QUrl("https://eacc.tv/api/hls/channel/audio/en.m3u8"));
+        QCOMPARE(capturedVariants.at(1), QUrl("https://eacc.tv/api/hls/channel/1080p/playlist.m3u8"));
+        QVERIFY(QString::fromUtf8(masterOut).contains("http://127.0.0.1:9999/v2.m3u8"));
+
+        // 4b. Remote HTTPS manifest CANNOT pivot to loopback/private/file URIs or overflow sequence numbers.
+        const QByteArray evilMaster =
+            "#EXTM3U\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"ssrf\",URI=\"http://127.0.0.1:47719/health\"\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=5000000\n"
+            "https://169.254.169.254/latest/meta-data\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000\n"
+            "https://cdn.example.com/safe/720p.m3u8\n";
+        QList<QUrl> safeOnlyVariants;
+        const QByteArray sanitizedMaster = HlsLiveEdgeProxy::rewritePlaylist(
+            evilMaster, QUrl("https://evil.example/master.m3u8"),
+            [&safeOnlyVariants](const QUrl &u) {
+                safeOnlyVariants.append(u);
+                return u;
+            },
+            3, /*allowLoopbackTargets=*/false);
+        QCOMPARE(safeOnlyVariants.size(), 1);
+        QCOMPARE(safeOnlyVariants.first(), QUrl("https://cdn.example.com/safe/720p.m3u8"));
+        QVERIFY(!sanitizedMaster.contains("127.0.0.1"));
+        QVERIFY(!sanitizedMaster.contains("169.254.169.254"));
+
+        const QByteArray evilMedia =
+            "#EXTM3U\n"
+            "#EXT-X-MEDIA-SEQUENCE:9223372036854775807\n"
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"file:///etc/passwd\"\n"
+            "#EXT-X-MAP:URI=\"   \"\n"
+            "#EXTINF:3.0,\n"
+            "file:///etc/shadow\n"
+            "#EXTINF:3.0,\n"
+            "https://cdn.example.com/seg1.ts\n"
+            "#EXTINF:3.0,\n"
+            "https://cdn.example.com/seg2.ts\n"
+            "#EXTINF:3.0,\n"
+            "https://cdn.example.com/seg3.ts\n"
+            "#EXTINF:3.0,\n"
+            "https://cdn.example.com/seg4.ts\n";
+        const QByteArray sanitizedMedia = HlsLiveEdgeProxy::rewritePlaylist(
+            evilMedia, QUrl("https://evil.example/live.m3u8"), {}, 3, /*allowLoopbackTargets=*/false);
+        QVERIFY(!sanitizedMedia.contains("file://"));
+        QVERIFY(!sanitizedMedia.contains("#EXT-X-MAP:"));
+        QVERIFY(sanitizedMedia.contains("#EXT-X-MEDIA-SEQUENCE:9223372036854775807"));
+        QVERIFY(sanitizedMedia.contains("seg4.ts"));
+
+        // 5. Live loopback proxy HTTP server: security gates + live-edge rewrite + seamless slot rotation.
+        QTcpServer mockOrigin;
+        QVERIFY(mockOrigin.listen(QHostAddress::LocalHost, 0));
+        QByteArray currentManifest = (liveLines.join('\n') + '\n').toUtf8();
+        QObject::connect(&mockOrigin, &QTcpServer::newConnection, &mockOrigin, [&mockOrigin, &currentManifest] {
+            while (QTcpSocket *s = mockOrigin.nextPendingConnection()) {
+                QObject::connect(s, &QTcpSocket::readyRead, s, [s, &currentManifest] {
+                    s->readAll();
+                    QByteArray resp = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: "
+                                      + QByteArray::number(currentManifest.size()) + "\r\nConnection: close\r\n\r\n"
+                                      + currentManifest;
+                    s->write(resp);
+                    s->disconnectFromHost();
+                });
+                QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+
+        HlsLiveEdgeProxy proxy;
+        const QUrl originUrl(QStringLiteral("http://127.0.0.1:%1/playlist.m3u8").arg(mockOrigin.serverPort()));
+        const QUrl proxyUrl = proxy.registerStream(QStringLiteral("live1"), originUrl);
+        QVERIFY(proxy.isRunning());
+        QCOMPARE(proxyUrl.host(), QStringLiteral("127.0.0.1"));
+
+        auto rawReq = [&](const QByteArray &reqBytes) -> QByteArray {
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, proxy.port());
+            if (!sock.waitForConnected(2000))
+                return {};
+            sock.write(reqBytes);
+            sock.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < 3000 && sock.state() != QAbstractSocket::UnconnectedState) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (sock.bytesAvailable() > 0)
+                    resp.append(sock.readAll());
+            }
+            resp.append(sock.readAll());
+            return resp;
+        };
+
+        // Browser Origin header rejected (403).
+        const QByteArray csrfResp = rawReq(
+            "GET " + proxyUrl.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\nOrigin: https://evil.example\r\n\r\n");
+        QVERIFY(csrfResp.startsWith("HTTP/1.1 403"));
+
+        // DNS-rebinding Host rejected (403).
+        const QByteArray rebindResp = rawReq(
+            "GET " + proxyUrl.path().toUtf8() + " HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+        QVERIFY(rebindResp.startsWith("HTTP/1.1 403"));
+
+        // Wrong path token rejected (403).
+        const QByteArray badTokResp = rawReq(
+            "GET /hls/0000badtoken/slot/live1.m3u8 HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(badTokResp.startsWith("HTTP/1.1 403"));
+
+        // Portless Host rejected (403) and duplicate Host / Transfer-Encoding rejected (400).
+        const QByteArray portlessResp = rawReq(
+            "GET " + proxyUrl.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        QVERIFY(portlessResp.startsWith("HTTP/1.1 403"));
+
+        const QByteArray dupHostResp = rawReq(
+            "GET " + proxyUrl.path().toUtf8() + " HTTP/1.1\r\nHost: evil.example\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(dupHostResp.startsWith("HTTP/1.1 400"));
+
+        const QByteArray teResp = rawReq(
+            "GET " + proxyUrl.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\nTransfer-Encoding: chunked\r\n\r\n");
+        QVERIFY(teResp.startsWith("HTTP/1.1 400"));
+
+        // Valid request succeeds with trimmed 3-segment manifest & security headers!
+        const QByteArray okResp = rawReq(
+            "GET " + proxyUrl.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(okResp.startsWith("HTTP/1.1 200"));
+        QVERIFY(okResp.contains("X-Content-Type-Options: nosniff"));
+        QVERIFY(okResp.contains("#EXT-X-MEDIA-SEQUENCE:117"));
+        QVERIFY(!okResp.contains("seg-16.ts"));
+        QVERIFY(okResp.contains("seg-19.ts"));
+
+        // 6. Enriched `bezz_get_state` telemetry & duplicate smart-channel ID deduplication on load.
+        QTemporaryDir cfgDir, stDir, dataDir;
+        QVERIFY(write(cfgDir.filePath("smart-channels.json"),
+                      R"JSON([
+                        {"id":"smart-dup","title":"Dup A","items":[]},
+                        {"id":"smart-dup","title":"Dup B","items":[]}
+                      ])JSON"));
+        Backend be(cfgDir.path());
+        QCOMPARE(be.smartChannelCount(), 1);
+        be.setBuffering(true);
+        be.setMainVideoReady(true);
+
+        BezzController bezz(&be, stDir.path(), dataDir.path(), true, false);
+        const QJsonObject st = bezz.invokeMcpTool("bezz_get_state", {});
+        QVERIFY(st.value("ok").toBool());
+        QVERIFY(st.contains("currentLive"));
+        QVERIFY(st.contains("buffering"));
+        QVERIFY(st.contains("mainVideoReady"));
+        QVERIFY(st.contains("mediaPositionMs"));
+        QVERIFY(st.contains("mediaDurationMs"));
+        QVERIFY(st.contains("mediaSeekable"));
+        QVERIFY(st.contains("playbackRate"));
+        QVERIFY(st.contains("volume"));
+        QVERIFY(st.contains("muted"));
+        QVERIFY(st.contains("sessionOriginActive"));
+        QVERIFY(st.contains("sessionMode"));
+        QVERIFY(st.contains("liveOnAir"));
+        QVERIFY(st.contains("liveShowTitle"));
+        QVERIFY(st.contains("watchHistory"));
+        QCOMPARE(st.value("buffering").toBool(), true);
+        QCOMPARE(st.value("mainVideoReady").toBool(), true);
+    }
+
+    void connectorCacheCoalescingAndPrewarmingHardening() {
+        // 1. Signed stream `expire=` parsing (both query `?expire=` and HLS path `/expire/`).
+        const qint64 nowMs = 1797100000000LL; // 1797100000 sec
+        const qint64 futureExpSec = 1797100000LL + 6 * 3600; // +6h
+        const QUrl ytQueryUrl(QStringLiteral("https://rr2.googlevideo.com/videoplayback?expire=%1&itag=18").arg(futureExpSec));
+        const qint64 exp1 = ConnectorManager::extractStreamExpiryMs(ytQueryUrl, nowMs, 20 * 60 * 1000);
+        // Capped at 5.5 hours (330m) with 10m safety margin applied.
+        QCOMPARE(exp1, nowMs + 330 * 60 * 1000LL);
+
+        const QUrl ytPathUrl(QStringLiteral("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/%1/id/abc/index.m3u8")
+                                 .arg(1797100000LL + 3600)); // +1h
+        const qint64 exp2 = ConnectorManager::extractStreamExpiryMs(ytPathUrl, nowMs, 20 * 60 * 1000);
+        // +1h minus 10m safety margin = +50m.
+        QCOMPARE(exp2, nowMs + 50 * 60 * 1000LL);
+
+        // Plain URL without expire= uses defaultTtlMs.
+        const QUrl plainUrl("https://cdn.example.com/video/master.m3u8");
+        QCOMPARE(ConnectorManager::extractStreamExpiryMs(plainUrl, nowMs, 60 * 60 * 1000), nowMs + 60 * 60 * 1000);
+
+        // 2. Permanent YouTube failure detection avoids wasting Tier 1 fallback on dead videos.
+        QVERIFY(ConnectorManager::isPermanentYoutubeFailure("ERROR: [youtube] OKnpPCGlOxA: This video is unavailable"));
+        QVERIFY(ConnectorManager::isPermanentYoutubeFailure("ERROR: [youtube] xyz: Private video. Sign in"));
+        QVERIFY(!ConnectorManager::isPermanentYoutubeFailure("ERROR: [youtube] abc: Sign in to confirm you're not a bot"));
+        QVERIFY(!ConnectorManager::isPermanentYoutubeFailure("ERROR: Requested format is not available"));
+
+        // 3. Persistent 0600 disk URL cache round-trip + expired/unsafe entry pruning.
+        QTemporaryDir cacheTmp;
+        const qint64 realNow = QDateTime::currentMSecsSinceEpoch();
+        const QString cacheFile = cacheTmp.filePath("url-cache.json");
+        const QJsonObject seed{
+            {"https://www.youtube.com/watch?v=warm1234567",
+             QJsonObject{{"url", "https://rr1.googlevideo.com/videoplayback?id=1"},
+                         {"expiresAtMs", static_cast<double>(realNow + 3600000)}}},
+            {"https://www.youtube.com/watch?v=expired1234",
+             QJsonObject{{"url", "https://rr1.googlevideo.com/videoplayback?id=2"},
+                         {"expiresAtMs", static_cast<double>(realNow - 5000)}}},
+            {"https://www.youtube.com/watch?v=ssrf1234567",
+             QJsonObject{{"url", "http://127.0.0.1:8080/internal.m3u8"},
+                         {"expiresAtMs", static_cast<double>(realNow + 3600000)}}},
+        };
+        QVERIFY(write(cacheFile, QJsonDocument(seed).toJson(QJsonDocument::Compact)));
+
+        ConnectorManager cm;
+        cm.setCacheDir(cacheTmp.path());
+        QCOMPARE(cm.cachedUrlCount(), 1);
+        QVERIFY(cm.hasWarmUrl("https://www.youtube.com/watch?v=warm1234567"));
+        QVERIFY(!cm.hasWarmUrl("https://www.youtube.com/watch?v=expired1234"));
+        QVERIFY(!cm.hasWarmUrl("https://www.youtube.com/watch?v=ssrf1234567"));
+
+        // Cached entry resolves synchronously with zero subprocess spawn!
+        MediaItem cachedItem;
+        cachedItem.connector = "youtube";
+        cachedItem.sourceUri = "https://www.youtube.com/watch?v=warm1234567";
+        bool gotOk = false;
+        QUrl gotUrl;
+        cm.resolvePlayableUrlAsync(cachedItem, [&](bool ok, const QUrl &u, const QString &) {
+            gotOk = ok;
+            gotUrl = u;
+        });
+        QVERIFY(gotOk);
+        QCOMPARE(gotUrl, QUrl("https://rr1.googlevideo.com/videoplayback?id=1"));
+
+        // 4. Resolved URL SSRF guard rejects trailing-dot, shorthand-IP, userInfo, and loopback URLs.
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://localhost./secret.m3u8")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://metadata.google.internal./v1")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://127.1/secret.m3u8")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://user:pass@cdn.example.com/a.mp4")));
+        QVERIFY(!ConnectorManager::isSafeYoutubeUrl(QUrl("http://www.youtube.com/watch?v=NYFGCESmikA")));
+        QVERIFY(ConnectorManager::isSafeYoutubeUrl(QUrl("https://www.youtube.com/watch?v=NYFGCESmikA")));
+
+        MediaItem ssrfItem;
+        ssrfItem.connector = "iptv";
+        ssrfItem.playableUrl = "http://127.0.0.1:9999/secret.m3u8";
+        ssrfItem.sourceUri = "http://127.0.0.1:9999/secret.m3u8";
+        bool ssrfOk = true;
+        cm.resolvePlayableUrlAsync(ssrfItem, [&](bool ok, const QUrl &, const QString &) { ssrfOk = ok; });
+        QVERIFY(!ssrfOk);
+
+        // 5. Invalidating a cached URL removes it and marks it not warm.
+        cm.invalidateCachedUrl("https://www.youtube.com/watch?v=warm1234567");
+        QVERIFY(!cm.hasWarmUrl("https://www.youtube.com/watch?v=warm1234567"));
+
+        // 6. writeAtomicFile enforces 0600 permissions & loadUrlCache rejects symlinks + IPv6 special ranges.
+        QTemporaryDir secCacheDir;
+        const QString atomicTarget = secCacheDir.filePath("secret.json");
+        QVERIFY(omarchy::fs::writeAtomicFile(atomicTarget, "{\"k\":\"v\"}", /*ownerOnly=*/true));
+        const QFileDevice::Permissions p = QFileInfo(atomicTarget).permissions();
+        QVERIFY((p & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                      | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther))
+                == 0);
+
+        const QString symTarget = secCacheDir.filePath("outside.json");
+        QVERIFY(write(symTarget, QJsonDocument(seed).toJson(QJsonDocument::Compact)));
+        const QString symCachePath = secCacheDir.filePath("url-cache.json");
+        QVERIFY(QFile::link(symTarget, symCachePath));
+        ConnectorManager symCm;
+        symCm.setCacheDir(secCacheDir.path());
+        QCOMPARE(symCm.cachedUrlCount(), 0);
+
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[100::1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[64:ff9b:1::1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[2001:2::1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[::127.0.0.1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://test.nip.io/v.mp4")));
     }
 };
 

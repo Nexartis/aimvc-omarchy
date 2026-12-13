@@ -35,7 +35,9 @@ constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
 constexpr const char *kUserAgent = "AIMVC/0.5.1";
 constexpr const char *kAppVersion = "0.5.1";
 constexpr int kRequestTimeoutMs = 8000;
-constexpr qint64 kRebootstrapCooldownMs = 60000;
+constexpr qint64 kRebootstrapDebounceMs = 3000;
+constexpr int kMaxMvcRetries = 2;
+constexpr qint64 kWeeklyScheduleTtlMs = 900000; // 15 minutes (487 KB uncached endpoint)
 constexpr int kMaxUndoDepth = 20;
 
 bool isLoopbackHttp(const QString &url) {
@@ -86,6 +88,13 @@ Backend::Backend(const QString &configDir, QObject *parent)
                       : configDir),
       m_deviceIdentity(configDir.isEmpty() ? QString() : configDir) {
     m_filterModel.setSourceModel(&m_channelModel);
+    if (configDir.isEmpty()) {
+        const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+        m_connectors.setCacheDir(cacheBase.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache/aimvc"))
+                                                     : (cacheBase + QStringLiteral("/aimvc")));
+    } else {
+        m_connectors.setCacheDir(m_configDir + QStringLiteral("/cache"));
+    }
     m_tvId = loadOrCreateTvId();
     loadConfig();
     loadEnrollment();
@@ -99,19 +108,26 @@ Backend::Backend(const QString &configDir, QObject *parent)
             m_mvcOrigin = resolveOrigin(envOrigin);
     }
     m_guideTimer.setInterval(45000);
-    connect(&m_guideTimer, &QTimer::timeout, this, &Backend::refreshBroadcastGuide);
+    connect(&m_guideTimer, &QTimer::timeout, this, [this] { refreshBroadcastGuide(false); });
     m_enrollPollTimer.setInterval(2000);
     connect(&m_enrollPollTimer, &QTimer::timeout, this, &Backend::pollEnrollmentStatus);
     m_sessionRefreshTimer.setSingleShot(true);
     connect(&m_sessionRefreshTimer, &QTimer::timeout, this, [this] {
         if (m_playbackRequested && m_currentIndex >= 0 && m_currentIndex < m_channels.size()
             && m_channels.at(m_currentIndex).kind == QStringLiteral("mvc")) {
-            bootstrapMvcSession(m_currentIndex, true);
+            bootstrapMvcSession(m_currentIndex, true, /*silentRefresh=*/true);
         }
     });
     m_volumeSaveTimer.setSingleShot(true);
     m_volumeSaveTimer.setInterval(400);
     connect(&m_volumeSaveTimer, &QTimer::timeout, this, [this] { saveConfig(); });
+    m_warmKeepAliveTimer.setInterval(12 * 60 * 1000); // Re-warm active neighborhood every 12m
+    connect(&m_warmKeepAliveTimer, &QTimer::timeout, this, [this] {
+        if (m_playbackRequested && currentIsSmart()) {
+            if (const SmartChannel *sc = findSmartChannel(currentChannelId()))
+                prefetchNextSmartItem(*sc);
+        }
+    });
     rebuildChannels();
     for (const QString &url : m_playlistUrls)
         fetchM3uUrl(url);
@@ -286,19 +302,35 @@ QVariantList Backend::parseWeeklyScheduleJson(const QByteArray &jsonBytes, const
 }
 
 void Backend::startBroadcastGuidePolling() {
-    refreshBroadcastGuide();
+    refreshBroadcastGuide(/*forceWeekly=*/true);
     if (!m_guideTimer.isActive())
         m_guideTimer.start();
+    if (!m_warmKeepAliveTimer.isActive())
+        m_warmKeepAliveTimer.start();
+    if (!m_featuredWarmScheduled) {
+        m_featuredWarmScheduled = true;
+        // Start gentle background pre-warming of featured playlists 2.5s after startup
+        // so it never competes with initial stream tune-in.
+        QTimer::singleShot(2500, this, &Backend::warmFeaturedPlaylists);
+    }
 }
 
-void Backend::refreshBroadcastGuide() {
+void Backend::refreshBroadcastGuide(bool forceWeekly) {
+    if (!m_mvcEnabled && !forceWeekly)
+        return;
     const QString origin = resolveOrigin(m_mvcOrigin);
     const bool allowFallback = (origin != defaultMvcOrigin());
     fetchNowPlayingFrom(origin, allowFallback);
-    fetchWeeklyScheduleFrom(origin, allowFallback);
+    const bool weeklyStale = !m_hasFetchedWeekly || m_scheduleSlots.isEmpty()
+                             || m_lastWeeklyFetchTimer.elapsed() >= kWeeklyScheduleTtlMs;
+    if (forceWeekly || weeklyStale)
+        fetchWeeklyScheduleFrom(origin, allowFallback);
 }
 
 void Backend::fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback) {
+    if (m_nowPlayingInFlight)
+        return;
+    m_nowPlayingInFlight = true;
     QNetworkRequest req{QUrl(origin + QString::fromLatin1(kNowPlayingPath))};
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setRawHeader("Accept", "application/json");
@@ -306,6 +338,7 @@ void Backend::fetchNowPlayingFrom(const QString &origin, bool allowPublicFallbac
     QNetworkReply *reply = m_network.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, allowPublicFallback] {
         reply->deleteLater();
+        m_nowPlayingInFlight = false;
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
             if (allowPublicFallback)
@@ -315,17 +348,26 @@ void Backend::fetchNowPlayingFrom(const QString &origin, bool allowPublicFallbac
         const QVariantMap np = parseNowPlayingJson(reply->readAll());
         if (np.isEmpty())
             return;
+        const QString prevSlotId = m_liveSlotId;
         m_liveOnAir = np.value(QStringLiteral("isLive"), true).toBool();
         m_liveSlotId = np.value(QStringLiteral("slotId")).toString();
         m_liveShowTitle = np.value(QStringLiteral("showTitle")).toString();
         m_liveTrackTitle = np.value(QStringLiteral("trackTitle")).toString();
         m_liveTrackCreator = np.value(QStringLiteral("trackCreator")).toString();
         m_liveProgress = np.value(QStringLiteral("progress"), 0.0).toDouble();
+        if (m_liveSlotId != prevSlotId && !m_rawWeeklyScheduleJson.isEmpty()) {
+            const QVariantList updated = parseWeeklyScheduleJson(m_rawWeeklyScheduleJson, m_liveSlotId);
+            if (!updated.isEmpty())
+                m_scheduleSlots = updated;
+        }
         emit broadcastGuideChanged();
     });
 }
 
 void Backend::fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback) {
+    if (m_weeklyScheduleInFlight)
+        return;
+    m_weeklyScheduleInFlight = true;
     QNetworkRequest req{QUrl(origin + QString::fromLatin1(kWeeklySchedulePath))};
     req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
     req.setRawHeader("Accept", "application/json");
@@ -333,14 +375,19 @@ void Backend::fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFal
     QNetworkReply *reply = m_network.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, allowPublicFallback] {
         reply->deleteLater();
+        m_weeklyScheduleInFlight = false;
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
             if (allowPublicFallback)
                 fetchWeeklyScheduleFrom(defaultMvcOrigin(), false);
             return;
         }
-        const QVariantList parsedSlots = parseWeeklyScheduleJson(reply->readAll(), m_liveSlotId);
+        const QByteArray raw = reply->readAll();
+        const QVariantList parsedSlots = parseWeeklyScheduleJson(raw, m_liveSlotId);
         if (!parsedSlots.isEmpty()) {
+            m_rawWeeklyScheduleJson = raw;
+            m_hasFetchedWeekly = true;
+            m_lastWeeklyFetchTimer.restart();
             m_scheduleSlots = parsedSlots;
             if (m_liveShowTitle.isEmpty())
                 m_liveShowTitle = parsedSlots.first().toMap().value(QStringLiteral("title")).toString();
@@ -548,6 +595,25 @@ void Backend::setPlaying(bool playing) {
     emit playbackStateChanged();
 }
 
+void Backend::setBuffering(bool buffering) {
+    if (m_buffering == buffering)
+        return;
+    m_buffering = buffering;
+    emit playbackStateChanged();
+}
+
+void Backend::setMainVideoReady(bool ready) {
+    if (m_mainVideoReady == ready)
+        return;
+    m_mainVideoReady = ready;
+    if (ready) {
+        m_mvcRetryCount = 0;
+        m_smartRetryCount = 0;
+        m_smartConsecutiveSkips = 0;
+    }
+    emit playbackStateChanged();
+}
+
 void Backend::setPlaybackRate(double rate) {
     const double clamped = qRound(qBound(0.5, rate, 2.0) * 100.0) / 100.0;
     if (qFuzzyCompare(m_playbackRate + 1.0, clamped + 1.0))
@@ -745,9 +811,11 @@ bool Backend::seedDefaultSmartChannelsIfMissing() {
     const QJsonArray arr = QJsonDocument::fromJson(bundled.readAll()).array();
     if (arr.isEmpty())
         return false;
+    QSet<QString> seenIds;
     for (const QJsonValue &v : arr) {
         SmartChannel sc = SmartChannel::fromJson(v.toObject());
-        if (!sc.id.isEmpty() && !sc.title.isEmpty()) {
+        if (!sc.id.isEmpty() && !sc.title.isEmpty() && !seenIds.contains(sc.id)) {
+            seenIds.insert(sc.id);
             if (sc.subtitle.isEmpty())
                 refreshSmartChannelSubtitle(sc);
             m_smartChannels.append(sc);
@@ -2338,6 +2406,53 @@ void Backend::cancelPendingImport() {
     emit pendingImportChanged();
 }
 
+void Backend::clearMediaTelemetry() {
+    const bool hadAny = !m_videoResolution.isEmpty() || !m_videoCodec.isEmpty()
+                        || !m_audioCodec.isEmpty() || m_bufferProgress > 0.0;
+    m_videoResolution.clear();
+    m_videoCodec.clear();
+    m_audioCodec.clear();
+    m_bufferProgress = 0.0;
+    if (hadAny)
+        emit telemetryChanged();
+}
+
+void Backend::setActiveStreamUrl(const QUrl &url, bool useLiveEdgeProxy, bool silentRefresh) {
+    const bool activeChanged = (m_activeStreamUrl != url);
+    m_activeStreamUrl = url;
+
+    QUrl nextLocal = url;
+    if (url.isEmpty()) {
+        if (!m_activeProxySlotId.isEmpty()) {
+            m_hlsProxy.clearSlot(m_activeProxySlotId);
+            m_activeProxySlotId.clear();
+        }
+        nextLocal = QUrl();
+    } else if (useLiveEdgeProxy && HlsLiveEdgeProxy::isLikelyHlsUrl(url)) {
+        // On silent Partner Door session rotation, reuse the existing proxy slot so
+        // FFmpeg picks up the rotated `sid` seamlessly on its next playlist reload
+        // with zero MediaPlayer source teardown or rebuffer hiccup.
+        const QString slotId = (silentRefresh && !m_activeProxySlotId.isEmpty())
+                                   ? m_activeProxySlotId
+                                   : QStringLiteral("g%1").arg(m_requestGen);
+        if (!m_activeProxySlotId.isEmpty() && m_activeProxySlotId != slotId)
+            m_hlsProxy.clearSlot(m_activeProxySlotId);
+        m_activeProxySlotId = slotId;
+        nextLocal = m_hlsProxy.registerStream(slotId, url);
+    } else if (!m_activeProxySlotId.isEmpty()) {
+        m_hlsProxy.clearSlot(m_activeProxySlotId);
+        m_activeProxySlotId.clear();
+    }
+
+    const bool localChanged = (m_localPlaybackUrl != nextLocal);
+    m_localPlaybackUrl = nextLocal;
+
+    if (activeChanged || !silentRefresh)
+        emit streamChanged();
+    if (localChanged)
+        emit localPlaybackUrlChanged();
+}
+
 void Backend::playAdHocMediaItem(const MediaItem &item) {
     const int gen = ++m_requestGen;
     m_sessionRefreshTimer.stop();
@@ -2345,14 +2460,14 @@ void Backend::playAdHocMediaItem(const MediaItem &item) {
     m_adHocTitle = item.title;
     m_adHocSubtitle = item.creator;
     m_playbackRequested = true;
-    m_activeStreamUrl = QUrl();
+    setActiveStreamUrl(QUrl());
     nextPreroll(QStringLiteral("connecting"));
     // Unified single-Home-page experience: channels start right inside the Home page player
     // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
+    clearMediaTelemetry();
     emit currentChannelChanged();
     emit smartTrackChanged();
-    emit streamChanged();
     resolveAndPlayItem(item, gen, QStringLiteral("Bezz · ") + item.connector.toUpper());
 }
 
@@ -2452,25 +2567,20 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     m_adHocTitle.clear();
     m_adHocSubtitle.clear();
     m_playbackRequested = true;
-    if (!m_activeStreamUrl.isEmpty()) {
-        m_activeStreamUrl = QUrl();
-        emit streamChanged();
-    }
+    m_mvcRetryCount = 0;
+    if (!m_activeStreamUrl.isEmpty() || !m_localPlaybackUrl.isEmpty())
+        setActiveStreamUrl(QUrl());
     nextPreroll(QStringLiteral("connecting"));
     // Unified single-Home-page experience: channels start right inside the Home page player
     // floating over the full-screen Astronaut background (unless already in fullscreen/compact).
     m_errorText.clear();
-    m_videoResolution.clear();
-    m_videoCodec.clear();
-    m_audioCodec.clear();
-    m_bufferProgress = 0.0;
+    clearMediaTelemetry();
     emit currentChannelChanged();
     emit smartTrackChanged();
-    emit telemetryChanged();
 
     const ChannelEntry ch = m_channels.at(index);
     if (ch.kind == QStringLiteral("mvc")) {
-        bootstrapMvcSession(index, false);
+        bootstrapMvcSession(index, false, false);
         return;
     }
     if (ch.kind == QStringLiteral("smart")) {
@@ -2485,10 +2595,11 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     m_statusText = ch.title;
     m_sessionOriginActive = QUrl(ch.url).host();
     m_sessionMode = ch.kind == QStringLiteral("m3u") ? QStringLiteral("M3U / HLS") : QStringLiteral("Direct MP4/MOV");
-    m_activeStreamUrl = QUrl(ch.url);
+    const QUrl directUrl(ch.url);
+    const bool useLiveEdge = ch.live || ch.kind == QStringLiteral("m3u");
+    setActiveStreamUrl(directUrl, useLiveEdge);
     emit statusChanged();
     emit telemetryChanged();
-    emit streamChanged();
 }
 
 bool Backend::tuneChannelById(const QString &channelId, bool fromAgent) {
@@ -2563,10 +2674,9 @@ void Backend::tuneSmartChannelIndex(int targetIndex) {
             continue;
         if (sc.items.isEmpty()) {
             m_loading = false;
-            m_activeStreamUrl = QUrl();
+            setActiveStreamUrl(QUrl());
             m_errorText = tr("Playlist has no playable items yet — double-click to edit or expand with Bezz");
             emit statusChanged();
-            emit streamChanged();
             return;
         }
         sc.cursor = qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
@@ -2588,6 +2698,7 @@ void Backend::tuneSmartChannelIndex(int targetIndex) {
 void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &sessionLabel) {
     m_loading = true;
     m_errorText.clear();
+    clearMediaTelemetry();
     m_activeSmartSourceUri = item.sourceUri;
     m_statusText = m_smartRetryCount > 0 ? tr("Retrying %1...").arg(item.title) : tr("Resolving %1...").arg(item.title);
     m_sessionOriginActive = QUrl(item.sourceUri).host();
@@ -2596,25 +2707,25 @@ void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &
     emit telemetryChanged();
     emit streamChanged();
 
-    m_connectors.resolvePlayableUrlAsync(item, [this, gen, item](bool ok, const QUrl &url, const QString &err) {
-        if (gen != m_requestGen)
+    QPointer<Backend> self(this);
+    m_connectors.resolvePlayableUrlAsync(item, [self, gen, item](bool ok, const QUrl &url, const QString &err) {
+        if (!self || gen != self->m_requestGen)
             return;
         if (!ok || !url.isValid()) {
-            const QString reason = err.isEmpty() ? tr("Could not resolve media stream") : err;
-            if (tryRecoverSmartTrack(reason))
+            const QString reason = err.isEmpty() ? self->tr("Could not resolve media stream") : err;
+            if (self->tryRecoverSmartTrack(reason))
                 return;
-            m_loading = false;
-            m_errorText = reason;
-            emit statusChanged();
+            self->m_loading = false;
+            self->m_errorText = reason;
+            emit self->statusChanged();
             return;
         }
-        m_loading = false;
-        m_errorText.clear();
-        m_statusText = item.title;
-        m_activeStreamUrl = url;
-        recordWatchHistory(item.id);
-        emit statusChanged();
-        emit streamChanged();
+        self->m_loading = false;
+        self->m_errorText.clear();
+        self->m_statusText = item.title;
+        self->setActiveStreamUrl(url, item.live);
+        self->recordWatchHistory(item.id);
+        emit self->statusChanged();
     });
 }
 
@@ -2643,7 +2754,7 @@ bool Backend::tryRecoverSmartTrack(const QString &reason) {
     if (m_smartRetryCount < 1) {
         ++m_smartRetryCount;
         const int gen = ++m_requestGen;
-        m_activeStreamUrl = QUrl();
+        setActiveStreamUrl(QUrl());
         resolveAndPlayItem(failedItem, gen, QStringLiteral("Bezz Smart · ") + failedItem.connector.toUpper());
         return true;
     }
@@ -2655,7 +2766,7 @@ bool Backend::tryRecoverSmartTrack(const QString &reason) {
         m_smartRetryCount = 0;
         sc->cursor = (sc->cursor + 1) % n;
         saveSmartChannels();
-        m_activeStreamUrl = QUrl();
+        setActiveStreamUrl(QUrl());
         showToast(tr("Skipped unavailable track: %1").arg(failedItem.title), QStringLiteral("info"));
         tuneSmartChannelIndex(m_currentIndex);
         return true;
@@ -2666,10 +2777,77 @@ bool Backend::tryRecoverSmartTrack(const QString &reason) {
 }
 
 void Backend::prefetchNextSmartItem(const SmartChannel &sc) {
-    if (sc.items.size() < 2)
+    const int n = static_cast<int>(sc.items.size());
+    if (n < 2)
         return;
-    const int nextIdx = (sc.cursor + 1) % static_cast<int>(sc.items.size());
-    m_connectors.resolvePlayableUrlAsync(sc.items.at(nextIdx), [](bool, const QUrl &, const QString &) {});
+    const int cur = qBound(0, sc.cursor, n - 1);
+    const int nextIdx = (cur + 1) % n;
+    const MediaItem &nextItem = sc.items.at(nextIdx);
+    if (!m_connectors.hasWarmUrl(nextItem.sourceUri)) {
+        m_connectors.resolvePlayableUrlAsync(
+            nextItem, [](bool, const QUrl &, const QString &) {}, ConnectorManager::ResolvePriority::Background);
+    }
+    if (n >= 3) {
+        const int prevIdx = (cur - 1 + n) % n;
+        const MediaItem &prevItem = sc.items.at(prevIdx);
+        if (prevIdx != nextIdx && !m_connectors.hasWarmUrl(prevItem.sourceUri)) {
+            m_connectors.resolvePlayableUrlAsync(
+                prevItem, [](bool, const QUrl &, const QString &) {}, ConnectorManager::ResolvePriority::Background);
+        }
+    }
+}
+
+void Backend::warmChannel(const QString &channelId) {
+    const SmartChannel *sc = findSmartChannel(channelId.trimmed());
+    if (!sc || sc->items.isEmpty())
+        return;
+    const int cur = qBound(0, sc->cursor, static_cast<int>(sc->items.size()) - 1);
+    const MediaItem &curItem = sc->items.at(cur);
+    if (!m_connectors.hasWarmUrl(curItem.sourceUri)) {
+        m_connectors.resolvePlayableUrlAsync(
+            curItem, [](bool, const QUrl &, const QString &) {}, ConnectorManager::ResolvePriority::Background);
+    }
+}
+
+void Backend::warmFeaturedPlaylists() {
+    QList<const SmartChannel *> candidates;
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.items.isEmpty())
+            continue;
+        if (sc.featured)
+            candidates.append(&sc);
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const SmartChannel *a, const SmartChannel *b) {
+        const int ra = a->featuredRank > 0 ? a->featuredRank : 9999;
+        const int rb = b->featuredRank > 0 ? b->featuredRank : 9999;
+        return ra < rb;
+    });
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (candidates.size() >= 4)
+            break;
+        if (sc.items.isEmpty() || sc.featured)
+            continue;
+        if (sc.connectors.size() == 1 && sc.connectors.constFirst() == QStringLiteral("local"))
+            continue;
+        candidates.append(&sc);
+    }
+
+    int staggerIdx = 0;
+    for (const SmartChannel *sc : candidates) {
+        if (staggerIdx >= 4)
+            break;
+        const QString id = sc->id;
+        const int cur = qBound(0, sc->cursor, static_cast<int>(sc->items.size()) - 1);
+        if (m_connectors.hasWarmUrl(sc->items.at(cur).sourceUri))
+            continue;
+        const int delayMs = staggerIdx * 350;
+        ++staggerIdx;
+        if (delayMs == 0) {
+            warmChannel(id);
+        } else {
+            QTimer::singleShot(delayMs, this, [this, id] { warmChannel(id); });
+        }
+    }
 }
 
 void Backend::skipSmartTrack() {
@@ -2699,10 +2877,8 @@ void Backend::skipSmartTrack() {
     if (!updated)
         return;
     saveSmartChannels();
-    if (!m_activeStreamUrl.isEmpty()) {
-        m_activeStreamUrl = QUrl();
-        emit streamChanged();
-    }
+    if (!m_activeStreamUrl.isEmpty() || !m_localPlaybackUrl.isEmpty())
+        setActiveStreamUrl(QUrl());
     tuneSmartChannelIndex(m_currentIndex);
     showToast(tr("Up next: %1").arg(nextTitle));
 }
@@ -2724,10 +2900,8 @@ void Backend::previousSmartTrack() {
     if (!updated)
         return;
     saveSmartChannels();
-    if (!m_activeStreamUrl.isEmpty()) {
-        m_activeStreamUrl = QUrl();
-        emit streamChanged();
-    }
+    if (!m_activeStreamUrl.isEmpty() || !m_localPlaybackUrl.isEmpty())
+        setActiveStreamUrl(QUrl());
     tuneSmartChannelIndex(m_currentIndex);
 }
 
@@ -2736,10 +2910,8 @@ void Backend::handleMediaEnded() {
         return;
     const SmartChannel *sc = findSmartChannel(currentChannelId());
     if (sc && sc->playMode == QStringLiteral("loop") && !sc->items.isEmpty()) {
-        if (!m_activeStreamUrl.isEmpty()) {
-            m_activeStreamUrl = QUrl();
-            emit streamChanged();
-        }
+        if (!m_activeStreamUrl.isEmpty() || !m_localPlaybackUrl.isEmpty())
+            setActiveStreamUrl(QUrl());
         tuneSmartChannelIndex(m_currentIndex);
         return;
     }
@@ -2818,19 +2990,21 @@ void Backend::stopPlayback() {
     m_playbackRequested = false;
     m_loading = false;
     m_playing = false;
+    m_buffering = false;
+    m_mainVideoReady = false;
     m_mediaPositionMs = 0;
     m_mediaDurationMs = 0;
     m_mediaSeekable = false;
-    m_activeStreamUrl = QUrl();
+    setActiveStreamUrl(QUrl());
     m_statusText.clear();
     m_errorText.clear();
+    m_mvcRetryCount = 0;
     m_smartRetryCount = 0;
     m_smartConsecutiveSkips = 0;
     setHomeMode(true);
     emit playbackStateChanged();
     emit timelineChanged();
     emit statusChanged();
-    emit streamChanged();
 }
 
 void Backend::returnHome() {
@@ -2864,14 +3038,29 @@ void Backend::reportPlaybackError(const QString &detail) {
     nextPreroll(QStringLiteral("retry"));
     if (m_currentIndex >= 0 && m_currentIndex < m_channels.size()
         && m_channels.at(m_currentIndex).kind == QStringLiteral("mvc")
-        && (!m_hasBootstrapped || m_lastBootstrapTimer.elapsed() >= kRebootstrapCooldownMs)) {
-        bootstrapMvcSession(m_currentIndex, true);
+        && m_mvcRetryCount < kMaxMvcRetries) {
+        ++m_mvcRetryCount;
+        const int targetIdx = m_currentIndex;
+        const int gen = m_requestGen;
+        const qint64 waitMs = m_hasBootstrapped ? qMax<qint64>(0, kRebootstrapDebounceMs - m_lastBootstrapTimer.elapsed()) : 0;
+        if (waitMs > 0) {
+            m_loading = true;
+            m_statusText = tr("Reconnecting...");
+            emit statusChanged();
+            QTimer::singleShot(static_cast<int>(waitMs), this, [this, targetIdx, gen] {
+                if (gen == m_requestGen && targetIdx == m_currentIndex && m_playbackRequested)
+                    bootstrapMvcSession(targetIdx, true, false);
+            });
+        } else {
+            bootstrapMvcSession(targetIdx, true, false);
+        }
         return;
     }
     if (tryRecoverSmartTrack(detail))
         return;
     m_loading = false;
     m_playing = false;
+    m_buffering = false;
     m_errorText = detail.isEmpty() ? tr("Playback error") : detail;
     emit playbackStateChanged();
     emit statusChanged();
@@ -2901,15 +3090,17 @@ void Backend::updateMediaTelemetry(const QString &resolution, const QString &vid
         emit telemetryChanged();
 }
 
-void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
-    const int gen = ++m_requestGen;
-    m_loading = true;
-    m_errorText.clear();
-    m_statusText = isRetry ? tr("Refreshing session...") : tr("Connecting to channel...");
+void Backend::bootstrapMvcSession(int targetIndex, bool isRetry, bool silentRefresh) {
+    const int gen = silentRefresh ? m_requestGen : ++m_requestGen;
     m_hasBootstrapped = true;
     m_lastBootstrapTimer.restart();
-    emit statusChanged();
-    emit streamChanged();
+    if (!silentRefresh) {
+        m_loading = true;
+        m_errorText.clear();
+        m_statusText = isRetry ? tr("Refreshing session...") : tr("Connecting to channel...");
+        emit statusChanged();
+        emit streamChanged();
+    }
 
     const QString origin = resolveOrigin(m_mvcOrigin);
     m_sessionOriginActive = origin;
@@ -2942,7 +3133,7 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
     }
 
     QNetworkReply *reply = m_network.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, targetIndex] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, targetIndex, silentRefresh] {
         reply->deleteLater();
         if (gen != m_requestGen || targetIndex != m_currentIndex)
             return;
@@ -2973,20 +3164,27 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
                 m_loading = false;
                 m_playbackRequested = false;
                 m_errorText.clear();
+                setActiveStreamUrl(QUrl());
                 setHomeMode(true);
                 emit statusChanged();
-                emit streamChanged();
                 emit enrollmentRequired();
                 return;
             }
         }
         if (httpStatus == 503) {
-            m_loading = false;
-            m_errorText = tr("AI Music Video Channel is temporarily paused for maintenance.");
-            emit statusChanged();
+            if (!silentRefresh) {
+                m_loading = false;
+                m_errorText = tr("AI Music Video Channel is temporarily paused for maintenance.");
+                emit statusChanged();
+            }
             return;
         }
         if (reply->error() != QNetworkReply::NoError || httpStatus < 200 || httpStatus >= 300) {
+            if (silentRefresh) {
+                // Retry background session rotation in 60s without disrupting active playback.
+                m_sessionRefreshTimer.start(60000);
+                return;
+            }
             m_loading = false;
             m_errorText = httpStatus > 0 ? tr("Session refused (HTTP %1)").arg(httpStatus)
                                          : tr("Unable to reach channel server");
@@ -2996,6 +3194,10 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
 
         const SessionResult parsed = parseSessionResponse(body);
         if (!parsed.ok || parsed.streamUrl.isEmpty()) {
+            if (silentRefresh) {
+                m_sessionRefreshTimer.start(60000);
+                return;
+            }
             m_loading = false;
             m_errorText = parsed.error.isEmpty() ? tr("Invalid stream session") : parsed.error;
             emit statusChanged();
@@ -3005,13 +3207,13 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry) {
         m_loading = false;
         m_errorText.clear();
         m_statusText = parsed.channelName;
-        m_activeStreamUrl = QUrl(parsed.streamUrl);
+        setActiveStreamUrl(QUrl(parsed.streamUrl), /*useLiveEdgeProxy=*/true, silentRefresh);
         if (parsed.refreshAfterSec >= 60) {
             const int delaySec = qBound(60, parsed.refreshAfterSec, 43200);
             m_sessionRefreshTimer.start(delaySec * 1000);
         }
-        emit statusChanged();
-        emit streamChanged();
+        if (!silentRefresh)
+            emit statusChanged();
     });
 }
 
@@ -3599,9 +3801,11 @@ void Backend::loadSmartChannels() {
         return;
     }
     const QJsonArray arr = doc.array();
+    QSet<QString> seenIds;
     for (const QJsonValue &v : arr) {
         SmartChannel sc = SmartChannel::fromJson(v.toObject());
-        if (!sc.id.isEmpty() && !sc.title.isEmpty()) {
+        if (!sc.id.isEmpty() && !sc.title.isEmpty() && !seenIds.contains(sc.id)) {
+            seenIds.insert(sc.id);
             if (sc.subtitle.isEmpty())
                 refreshSmartChannelSubtitle(sc);
             m_smartChannels.append(sc);
