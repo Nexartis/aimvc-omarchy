@@ -787,7 +787,7 @@ void OcmeDirectoryClient::startFetchHop(const QUrl &url, const QString &ifNoneMa
         QNetworkRequest req(url);
         req.setTransferTimeout(kRequestTimeoutMs);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AIMVC/0.5.1"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AIMVC/2.0.0"));
         req.setRawHeader("Accept", "application/json");
         const QString cleanEtag = sanitizeEtag(ifNoneMatch);
         if (!cleanEtag.isEmpty())
