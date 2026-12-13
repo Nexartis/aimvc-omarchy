@@ -41,26 +41,26 @@
     "backdrop": "backdrop.jpg",
     "backdropWidth": 1376,
     "backdropHeight": 768,
-    "backdropOpacity": 0.90,
-    "backdropBiasXLandscape": 0.60,
-    "backdropBiasXPortrait": 0.78,
+    "backdropOpacity": 0.96,
+    "backdropBiasXLandscape": 0.50,
+    "backdropBiasXPortrait": 0.50,
     "backdropBiasY": 0.50,
     "brandMark": "brand-mark.svg",
     "emblem": "emblem.svg",
     "tvPlacement": {
-      "leftLandmark": 0.155,
-      "rightLandmark": 0.685,
-      "topLandmark": 0.365,
-      "perspectiveAngle": 7.5,
-      "bezelRadius": 12,
+      "leftLandmark": 0.265,
+      "rightLandmark": 0.735,
+      "topLandmark": 0.230,
+      "perspectiveAngle": 0.0,
+      "bezelRadius": 10,
       "ambientSpill": true
     },
     "fractal": {
-      "enabled": true,
+      "enabled": false,
       "centerX": -0.7436438870371587,
       "centerY": 0.1318259042053120,
       "zoom": 1.05,
-      "intensity": 0.72
+      "intensity": 0.40
     },
     "flag": {
       "enabled": false

@@ -73,6 +73,7 @@ Basic.AbstractButton {
         text: control.tooltip
         padding: 8
         contentItem: Text {
+            textFormat: Text.PlainText
             text: control.tooltip
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBodySmall

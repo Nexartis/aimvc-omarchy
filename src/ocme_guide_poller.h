@@ -135,6 +135,7 @@ public:
     void stopPolling();
     void refreshActiveChannel(bool forceWeekly = false);
     void refreshNetworkNowPlaying(bool force = false);
+    void ensureWeeklySchedule(const QString &localChannelId, bool force = false);
 
     const OcmeChannelLiveState *liveState(const QString &localChannelId) const;
     QVariantList scheduleSlotsFor(const QString &localChannelId) const;
@@ -172,7 +173,6 @@ private:
     void enqueueNowPlaying(const QString &localChannelId, bool priority = false);
     void pumpNowPlayingQueue();
     void fetchNowPlayingHop(const TargetChannel &target, const QUrl &url, int redirectsRemaining, int gen);
-    void ensureWeeklySchedule(const QString &localChannelId, bool force);
     void fetchWeeklyScheduleHop(const TargetChannel &target, const QUrl &url, int redirectsRemaining, int gen);
     bool isAllowedPollUrl(const QUrl &url, bool allowLoopback) const;
 

@@ -1,0 +1,1824 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "../OmarchyUI"
+
+// Unified Liquid Glass Slide-Over Drawer (Tier 4 of LiquidNavDock).
+// Floats smoothly beside the right vertical rail without re-layouting the cinema stage.
+//
+// Consolidates ALL discovery and channel management into 3 clean, zero-duplication tabs:
+//   1. Explorer — Contextual "Now -> Network" explorer (merges Ecosystem + In Broadcast + TV Guide
+//                 + live OCME Network peeking without interrupting current playback!)
+//   2. Channels — Unified OCME Network + My Playlists (Smart/Local) + Community Hub
+//   3. Bezz AI  — Embedded Bezz AI VJ co-drive (via slot loader / BezzRail host)
+Item {
+    id: root
+
+    property Item backdropSource: null
+    property bool open: false
+    property string activeTab: "explorer" // "explorer" | "channels" | "bezz"
+    property bool pinned: false
+    property real rightOffset: 70
+    property int drawerWidth: Math.min(372, Math.max(296, parent ? (parent.width - 84) : 360))
+
+    // Non-destructive channel peek state for the Unified Explorer:
+    // empty string = anchored to currently playing channel; non-empty = inspecting another OCME channel.
+    property string inspectedChannelId: ""
+    property string explorerSubView: "lineup" // "lineup" | "guide"
+    property string channelsSubTab: "ocme"    // "ocme" | "playlists" | "community"
+    property string expandedCommunityId: ""
+    property bool showDidDetails: false
+    property string pendingFocusTarget: ""
+
+    readonly property bool hovered: drawerHover.hovered
+    readonly property bool typingActive: root.open && (playlistSearchField.activeFocusField
+                                                       || communitySearchField.activeFocusField
+                                                       || (activeTab === "bezz" && bezzEmbedded.inputFocused))
+
+    // Resolved inspected channel snapshot (reactive to directory + guide updates)
+    readonly property string effectiveChannelId: inspectedChannelId.length > 0
+                                                 ? inspectedChannelId
+                                                 : backend.currentChannelId
+    readonly property bool peekingOtherChannel: inspectedChannelId.length > 0
+                                                && inspectedChannelId !== backend.currentChannelId
+
+    readonly property var inspectedDetails: {
+        // Touch reactive dependencies so live updates refresh the inspected channel immediately.
+        const _dep1 = backend.ocmeChannels.length
+        const _dep2 = backend.liveShowTitle
+        const _dep3 = backend.liveProgress
+        const _dep4 = backend.scheduleSlots.length
+        const _dep5 = backend.currentChannelId
+        void _dep1; void _dep2; void _dep3; void _dep4; void _dep5
+        return backend.channelDetails(effectiveChannelId) || ({})
+    }
+
+    readonly property bool inspectedIsOcme: {
+        if (peekingOtherChannel) {
+            const k = inspectedDetails.kind || ""
+            return k === "mvc" || k === "ocme"
+        }
+        return backend.currentIsOcme
+    }
+
+    readonly property var activeShowrunner: {
+        if (peekingOtherChannel)
+            return inspectedDetails.showrunner || ({})
+        return backend.liveShowrunner || ({})
+    }
+
+    readonly property var activeCreators: {
+        if (peekingOtherChannel)
+            return inspectedDetails.creators || []
+        return backend.liveCreators || []
+    }
+
+    readonly property var activeProgramItems: {
+        if (peekingOtherChannel)
+            return inspectedDetails.programItems || []
+        return backend.liveProgramItems || []
+    }
+
+    readonly property var activeScheduleSlots: {
+        if (peekingOtherChannel)
+            return inspectedDetails.scheduleSlots || []
+        return backend.scheduleSlots || []
+    }
+
+    readonly property var activeOriginAliases: inspectedDetails.originAliases || []
+
+    signal closeRequested()
+    signal togglePinRequested()
+    signal tabSelected(string tabId)
+    signal openShareVideoRequested()
+    signal openPlaylistEditorRequested(string channelId)
+    signal openSharePlaylistRequested(string channelId)
+    signal openAddPlaylistRequested()
+    signal openConsentRequested()
+    signal openEnrollRequested()
+
+    function inspectChannel(localId) {
+        inspectedChannelId = localId || ""
+        showDidDetails = false
+        if (inspectedChannelId.length > 0)
+            backend.prefetchChannelSchedule(inspectedChannelId)
+    }
+
+    function resetPeekToPlaying() {
+        inspectedChannelId = ""
+        showDidDetails = false
+    }
+
+    function focusBezzInput() {
+        pendingFocusTarget = "bezz"
+        focusDelayTimer.restart()
+    }
+
+    function focusChannelsSearch() {
+        channelsSubTab = "playlists"
+        pendingFocusTarget = "playlists"
+        focusDelayTimer.restart()
+    }
+
+    Timer {
+        id: focusDelayTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (!root.open)
+                return
+            if (root.pendingFocusTarget === "bezz" && root.activeTab === "bezz")
+                bezzEmbedded.focusPrompt()
+            else if (root.pendingFocusTarget === "playlists" && root.activeTab === "channels")
+                playlistSearchField.focusInput()
+            root.pendingFocusTarget = ""
+        }
+    }
+
+    function fmtDuration(sec) {
+        const s = Math.max(0, Math.round(sec || 0))
+        const m = Math.floor(s / 60)
+        const r = s % 60
+        return m + ":" + (r < 10 ? ("0" + r) : String(r))
+    }
+
+    onOpenChanged: {
+        backend.setDiscoveryPanelOpen(open)
+        if (open) {
+            if (activeTab === "channels" && channelsSubTab === "community" && backend.communityPlaylists.length === 0)
+                backend.refreshCommunityPlaylists("", "", "", false, "trending")
+            if (activeTab === "bezz")
+                focusBezzInput()
+        } else {
+            focusDelayTimer.stop()
+            pendingFocusTarget = ""
+            playlistSearchField.clearFocus()
+            communitySearchField.clearFocus()
+        }
+    }
+
+    onActiveTabChanged: {
+        if (open && activeTab === "bezz")
+            focusBezzInput()
+        if (open && activeTab === "channels" && channelsSubTab === "community" && backend.communityPlaylists.length === 0)
+            backend.refreshCommunityPlaylists("", "", "", false, "trending")
+    }
+
+    GlassPanel {
+        id: drawerCard
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.topMargin: 14
+        anchors.bottomMargin: 14
+        anchors.right: parent.right
+        anchors.rightMargin: root.open ? root.rightOffset : -(root.drawerWidth + 32)
+        width: root.drawerWidth
+        backdropSource: root.backdropSource
+        cornerRadius: 16
+        elevated: true
+        liquidRim: true
+        rimOpacity: theme.light ? 0.42 : 0.18
+        blurAmount: 0.76
+        backdropBlurMax: 48
+        backdropSaturation: 0.28
+        fillColor: Qt.rgba(theme.glassFillStrong.r, theme.glassFillStrong.g, theme.glassFillStrong.b, 0.86)
+        borderColor: root.pinned ? theme.accent : theme.accentGlow
+        opacity: root.open ? 1.0 : 0.0
+        visible: opacity > 0.01
+
+        Behavior on anchors.rightMargin {
+            NumberAnimation { duration: 340; easing.type: Easing.OutExpo }
+        }
+        Behavior on opacity {
+            NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+        }
+
+        HoverHandler {
+            id: drawerHover
+            blocking: false
+        }
+
+        // Prevent stage click-through and wheel-volume leakage behind the drawer
+        MouseArea {
+            anchors.fill: parent
+            z: 0
+            onClicked: function(mouse) { mouse.accepted = true }
+        }
+        WheelHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onWheel: function(event) { event.accepted = true }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            z: 2
+
+            // =============================================================
+            // DRAWER TOP BAR: 3 Clean Tabs (Explorer | Channels | Bezz AI) + Pin + Close
+            // =============================================================
+            Item {
+                Layout.fillWidth: true
+                implicitHeight: 50
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 10
+                    spacing: 6
+
+                    Rectangle {
+                        implicitHeight: 30
+                        implicitWidth: tabPillRow.implicitWidth + 6
+                        radius: 10
+                        color: Qt.rgba(0, 0, 0, 0.28)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.07)
+
+                        RowLayout {
+                            id: tabPillRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { id: "explorer", label: qsTr("Explorer") },
+                                    { id: "channels", label: qsTr("Channels") },
+                                    { id: "bezz",     label: qsTr("Bezz AI") }
+                                ]
+
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool sel: root.activeTab === modelData.id
+                                    implicitHeight: 24
+                                    implicitWidth: tLbl.implicitWidth + 18
+                                    radius: 7
+                                    color: sel ? Qt.rgba(1, 1, 1, 0.14) : (tMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+                                    Behavior on color { ColorAnimation { duration: 130 } }
+
+                                    Text {
+                                        id: tLbl
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: modelData.label
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 11
+                                        font.weight: sel ? Font.DemiBold : Font.Medium
+                                        color: sel ? theme.foreground : theme.mutedText
+                                    }
+
+                                    MouseArea {
+                                        id: tMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.tabSelected(modelData.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    IconButton {
+                        iconName: "pin"
+                        iconSize: 13
+                        buttonSize: 26
+                        circular: true
+                        active: root.pinned
+                        tooltip: root.pinned ? qsTr("Unpin drawer") : qsTr("Pin drawer open")
+                        onClicked: root.togglePinRequested()
+                    }
+
+                    IconButton {
+                        iconName: "close"
+                        iconSize: 13
+                        buttonSize: 26
+                        circular: true
+                        tooltip: qsTr("Close (Esc)")
+                        onClicked: root.closeRequested()
+                    }
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: Qt.rgba(1, 1, 1, 0.07)
+                }
+            }
+
+            // =============================================================
+            // TAB 1: UNIFIED "NOW -> NETWORK" EXPLORER
+            // Merges Now Playing + Showrunner House + Featured Creators +
+            // Broadcast Lineup / Weekly TV Guide + Explore Entire OCME Network
+            // =============================================================
+            Flickable {
+                visible: root.activeTab === "explorer"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: explorerCol.implicitHeight + 24
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
+
+                ColumnLayout {
+                    id: explorerCol
+                    width: parent.width - 24
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: 12
+                    spacing: 14
+
+                    // Return-to-Playing breadcrumb when peeking another channel!
+                    Rectangle {
+                        visible: root.peekingOtherChannel
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        radius: 8
+                        color: theme.accentSoft
+                        border.width: 1
+                        border.color: theme.accentGlow
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            spacing: 6
+
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: qsTr("← Playing: %1").arg(backend.currentDisplayNumber.length > 0
+                                                                ? (backend.currentDisplayNumber + " · " + backend.currentTitle)
+                                                                : backend.currentTitle)
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: theme.accentBright
+                                elide: Text.ElideRight
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.resetPeekToPlaying()
+                                }
+                            }
+
+                            Rectangle {
+                                visible: !!(root.inspectedDetails.playable) && root.inspectedDetails.channelMode !== "test"
+                                implicitHeight: 22
+                                implicitWidth: watchNowLbl.implicitWidth + 14
+                                radius: 6
+                                color: theme.accent
+
+                                Text {
+                                    id: watchNowLbl
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: qsTr("Watch")
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: theme.accentForeground
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        backend.tuneChannelById(root.inspectedChannelId)
+                                        root.resetPeekToPlaying()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. CONTEXTUAL ANCHOR: NOW PLAYING / INSPECTING HERO CARD
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                textFormat: Text.PlainText
+                                text: root.peekingOtherChannel ? qsTr("EXPLORING CHANNEL") : qsTr("NOW PLAYING")
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.8
+                                color: theme.mutedText
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: {
+                                    const num = root.inspectedDetails.displayNumber || backend.currentDisplayNumber || ""
+                                    const isTestOrStandby = root.inspectedIsOcme
+                                                            && (!(root.inspectedDetails.playable) || root.inspectedDetails.channelMode === "test")
+                                    const live = !isTestOrStandby && !!(root.inspectedDetails.live)
+                                    const stateLbl = isTestOrStandby ? qsTr("STANDBY") : (live ? qsTr("LIVE") : qsTr("ON DEMAND"))
+                                    return (num.length > 0 ? (num + " · ") : "") + stateLbl
+                                }
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                color: (root.inspectedDetails.live && root.inspectedDetails.channelMode !== "test")
+                                       ? Tokens.liveGreen : theme.accentBright
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: nowHeroRow.implicitHeight + 18
+                            radius: 12
+                            color: Qt.rgba(1, 1, 1, 0.045)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.09)
+
+                            RowLayout {
+                                id: nowHeroRow
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 10
+
+                                Rectangle {
+                                    implicitWidth: 52
+                                    implicitHeight: 52
+                                    radius: 8
+                                    color: theme.surface1
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.08)
+                                    clip: true
+
+                                    CrossfadeImage {
+                                        anchors.fill: parent
+                                        source: (root.inspectedDetails.thumbnailUrl
+                                                 || root.inspectedDetails.posterUrl
+                                                 || (!root.peekingOtherChannel ? backend.liveArtworkUrl : "")
+                                                 || "")
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: !(root.inspectedDetails.thumbnailUrl
+                                                   || root.inspectedDetails.posterUrl
+                                                   || (!root.peekingOtherChannel && backend.liveArtworkUrl))
+                                        textFormat: Text.PlainText
+                                        text: root.inspectedDetails.displayNumber || "TV"
+                                        font.family: Tokens.monoFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                        color: theme.accentBright
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 2
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: (root.inspectedDetails.liveShowTitle && root.inspectedDetails.liveShowTitle.length > 0)
+                                              ? root.inspectedDetails.liveShowTitle
+                                              : (root.inspectedDetails.title || backend.currentTitle)
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: {
+                                            if (root.inspectedDetails.liveTrackTitle && root.inspectedDetails.liveTrackTitle.length > 0)
+                                                return root.inspectedDetails.liveTrackTitle
+                                            if (!root.peekingOtherChannel && backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0)
+                                                return backend.currentSmartTrackTitle
+                                            return root.inspectedDetails.tagline || root.inspectedDetails.title || ""
+                                        }
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 11
+                                        color: theme.secondaryText
+                                        elide: Text.ElideRight
+                                    }
+
+                                    // Compact progress track
+                                    Rectangle {
+                                        visible: (root.inspectedDetails.liveProgress || 0) > 0.01
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: 3
+                                        implicitHeight: 3
+                                        radius: 2
+                                        color: Qt.rgba(1, 1, 1, 0.10)
+
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0, Math.min(1, root.inspectedDetails.liveProgress || 0))
+                                            radius: 2
+                                            color: theme.accent
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. SHOWRUNNER HOUSE CARD (Human-first copy, verified seal + expandable DID)
+                    ColumnLayout {
+                        visible: root.inspectedIsOcme && ((root.activeShowrunner.name && root.activeShowrunner.name.length > 0)
+                                                          || (root.activeShowrunner.domain && root.activeShowrunner.domain.length > 0)
+                                                          || (root.inspectedDetails.domain && root.inspectedDetails.domain.length > 0))
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                textFormat: Text.PlainText
+                                text: qsTr("SHOWRUNNER HOUSE")
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.8
+                                color: theme.mutedText
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                readonly property string dom: root.activeShowrunner.domain || root.inspectedDetails.domain || ""
+                                visible: dom.length > 0
+                                textFormat: Text.PlainText
+                                text: dom + " ↗"
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 10
+                                color: srDomMouse.containsMouse ? theme.foreground : theme.accentBright
+
+                                MouseArea {
+                                    id: srDomMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.openExternalEcosystemUrl(root.activeShowrunner.url || root.inspectedDetails.publicOrigin || "")
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: srBoxCol.implicitHeight + 20
+                            radius: 12
+                            color: Qt.rgba(1, 1, 1, 0.045)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.09)
+
+                            ColumnLayout {
+                                id: srBoxCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+
+                                    // Official white MVS Showrunner logo when musicvideoshow.ai is the Showrunner House
+                                    Image {
+                                        readonly property string srDom: (root.activeShowrunner.domain || "").toLowerCase()
+                                        visible: srDom === "musicvideoshow.ai"
+                                        source: "qrc:/brand/ai-music-video-show-logo-full-white.png"
+                                        Layout.preferredHeight: 26
+                                        Layout.maximumWidth: 118
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: true
+                                        mipmap: true
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 1
+
+                                        Text {
+                                            readonly property string srDom: (root.activeShowrunner.domain || "").toLowerCase()
+                                            visible: srDom !== "musicvideoshow.ai"
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: root.activeShowrunner.name || root.activeShowrunner.label || root.inspectedDetails.title || ""
+                                            font.family: Tokens.sansFamily
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Verified OCME Broadcast House")
+                                            font.family: Tokens.sansFamily
+                                            font.pixelSize: 10
+                                            color: theme.mutedText
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    // Subtle Verified pill (click to inspect cryptographic DID)
+                                    Rectangle {
+                                        visible: !!(root.activeShowrunner.didVerified)
+                                        implicitHeight: 22
+                                        implicitWidth: verRow.implicitWidth + 14
+                                        radius: 11
+                                        color: Qt.rgba(16/255, 185/255, 129/255, 0.14)
+                                        border.width: 1
+                                        border.color: Qt.rgba(16/255, 185/255, 129/255, 0.35)
+
+                                        RowLayout {
+                                            id: verRow
+                                            anchors.centerIn: parent
+                                            spacing: 4
+
+                                            Icon {
+                                                name: "check"
+                                                size: 10
+                                                color: Tokens.liveGreen
+                                            }
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                text: qsTr("Verified")
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 9
+                                                font.weight: Font.DemiBold
+                                                color: Tokens.liveGreen
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.showDidDetails = !root.showDidDetails
+                                        }
+                                    }
+                                }
+
+                                // Expandable cryptographic DID detail (quiet by default, zero jargon clutter!)
+                                Text {
+                                    visible: root.showDidDetails && (root.activeShowrunner.showrunnerDid || root.activeShowrunner.siteDid || "").length > 0
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: root.activeShowrunner.showrunnerDid || root.activeShowrunner.siteDid || ""
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 9
+                                    color: theme.mutedText
+                                    wrapMode: Text.WrapAnywhere
+                                }
+
+                                // Origin alias domains (clickable pills)
+                                Flow {
+                                    visible: root.activeOriginAliases.length > 0
+                                    Layout.fillWidth: true
+                                    spacing: 5
+
+                                    Repeater {
+                                        model: root.activeOriginAliases
+
+                                        Rectangle {
+                                            required property string modelData
+                                            implicitHeight: 21
+                                            implicitWidth: aliasLbl.implicitWidth + 12
+                                            radius: 6
+                                            color: aliasMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(1, 1, 1, 0.04)
+                                            border.width: 1
+                                            border.color: Qt.rgba(1, 1, 1, 0.09)
+
+                                            Text {
+                                                id: aliasLbl
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: modelData.replace(/^https?:\/\//i, "")
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 9
+                                                color: theme.secondaryText
+                                            }
+
+                                            MouseArea {
+                                                id: aliasMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: backend.openExternalEcosystemUrl(modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. FEATURED CREATORS ON AIR (2-column Liquid Glass tiles)
+                    ColumnLayout {
+                        visible: root.activeCreators.length > 0
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                textFormat: Text.PlainText
+                                text: qsTr("FEATURED CREATORS")
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.8
+                                color: theme.mutedText
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: qsTr("%1 on program").arg(root.activeCreators.length)
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                color: theme.mutedText
+                            }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 8
+                            rowSpacing: 8
+
+                            Repeater {
+                                model: root.activeCreators
+
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool hasLink: (modelData.cubiUrl || "").length > 0
+                                    Layout.fillWidth: true
+                                    implicitHeight: crCol.implicitHeight + 16
+                                    radius: 10
+                                    color: crMouse.containsMouse && hasLink ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(1, 1, 1, 0.045)
+                                    border.width: 1
+                                    border.color: crMouse.containsMouse && hasLink ? theme.accentGlow : Qt.rgba(1, 1, 1, 0.08)
+
+                                    ColumnLayout {
+                                        id: crCol
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 2
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: modelData.name || ""
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 12
+                                                font.weight: Font.DemiBold
+                                                color: theme.foreground
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                visible: hasLink
+                                                textFormat: Text.PlainText
+                                                text: "↗"
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 10
+                                                color: theme.accentBright
+                                            }
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: {
+                                                const parts = []
+                                                if ((modelData.itemCount || 0) > 0)
+                                                    parts.push(modelData.itemCount === 1 ? qsTr("1 track") : qsTr("%1 tracks").arg(modelData.itemCount))
+                                                if (modelData.cubiDomain && modelData.cubiDomain.length > 0)
+                                                    parts.push(modelData.cubiDomain)
+                                                return parts.length > 0 ? parts.join(" · ") : qsTr("OCME Artist")
+                                            }
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            color: theme.mutedText
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: crMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: hasLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (hasLink)
+                                                backend.openExternalEcosystemUrl(modelData.cubiUrl)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. BROADCAST LINEUP & WEEKLY TV GUIDE (Contextual Switcher)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: root.explorerSubView === "lineup" ? qsTr("BROADCAST LINEUP") : qsTr("TV GUIDE")
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.8
+                                color: theme.mutedText
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            // Subtle inline switch: Lineup <-> Weekly Guide
+                            Text {
+                                textFormat: Text.PlainText
+                                text: root.explorerSubView === "lineup" ? qsTr("Weekly TV Guide") : qsTr("Track Lineup")
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                                color: toggleGuideMouse.containsMouse ? theme.foreground : theme.accentBright
+
+                                MouseArea {
+                                    id: toggleGuideMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.explorerSubView = (root.explorerSubView === "lineup" ? "guide" : "lineup")
+                                        if (root.explorerSubView === "guide")
+                                            backend.prefetchChannelSchedule(root.effectiveChannelId)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Lineup list (OCME program items OR active Smart Playlist tracks)
+                        ColumnLayout {
+                            visible: root.explorerSubView === "lineup"
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Repeater {
+                                model: {
+                                    if (!root.peekingOtherChannel && backend.currentIsSmart)
+                                        return backend.currentSmartTracks || []
+                                    return root.activeProgramItems
+                                }
+
+                                Rectangle {
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool isCurrentSmart: !root.peekingOtherChannel && backend.currentIsSmart
+                                                                           && (index === backend.currentSmartTrackIndex)
+                                    readonly property bool isCurrentOcme: root.inspectedIsOcme && index === 0
+                                    readonly property bool activeRow: isCurrentSmart || isCurrentOcme
+                                    Layout.fillWidth: true
+                                    implicitHeight: 40
+                                    radius: 9
+                                    color: activeRow
+                                           ? Qt.rgba(1, 1, 1, 0.08)
+                                           : (lineRowMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
+                                    border.width: activeRow ? 1 : 0
+                                    border.color: Qt.rgba(1, 1, 1, 0.10)
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: (index + 1 < 10 ? "0" : "") + (index + 1)
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 10
+                                            font.weight: activeRow ? Font.Bold : Font.Normal
+                                            color: activeRow ? theme.accentBright : theme.mutedText
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 1
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: modelData.title || ""
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 12
+                                                font.weight: activeRow ? Font.DemiBold : Font.Normal
+                                                color: activeRow ? theme.foreground : theme.secondaryText
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                visible: (modelData.creatorName || modelData.creator || "").length > 0
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: modelData.creatorName || modelData.creator || ""
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 10
+                                                color: theme.mutedText
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: activeRow && root.inspectedIsOcme
+                                                  ? qsTr("LIVE")
+                                                  : ((modelData.durationSeconds || modelData.durationSec || 0) > 0
+                                                     ? root.fmtDuration(modelData.durationSeconds || modelData.durationSec)
+                                                     : "")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 10
+                                            color: activeRow ? Tokens.liveGreen : theme.mutedText
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: lineRowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: (!root.peekingOtherChannel && backend.currentIsSmart) || (modelData.creatorCubiUrl || "").length > 0
+                                                     ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (!root.peekingOtherChannel && backend.currentIsSmart) {
+                                                backend.playSmartChannelTrack(backend.currentChannelId, index, false)
+                                            } else if (modelData.creatorCubiUrl && modelData.creatorCubiUrl.length > 0) {
+                                                backend.openExternalEcosystemUrl(modelData.creatorCubiUrl)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: root.inspectedIsOcme && root.activeProgramItems.length === 0
+                                         && (root.peekingOtherChannel || !backend.currentIsSmart)
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: qsTr("Continuous live broadcast — open Weekly TV Guide for upcoming shows.")
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                color: theme.mutedText
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        // Weekly TV Guide slots
+                        ColumnLayout {
+                            visible: root.explorerSubView === "guide"
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Repeater {
+                                model: root.activeScheduleSlots.slice(0, 10)
+
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool isNow: modelData.position === "now"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 42
+                                    radius: 9
+                                    color: isNow ? theme.accentSoft : Qt.rgba(1, 1, 1, 0.035)
+                                    border.width: 1
+                                    border.color: isNow ? theme.accentGlow : Qt.rgba(1, 1, 1, 0.06)
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 1
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: modelData.title || ""
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 12
+                                                font.weight: isNow ? Font.DemiBold : Font.Medium
+                                                color: theme.foreground
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: ((modelData.dayName || "") + " · " + (modelData.timeRange || "")).trim()
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 10
+                                                color: theme.mutedText
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: isNow ? qsTr("ON AIR") : (modelData.position === "next" ? qsTr("NEXT") : "")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            font.weight: Font.Bold
+                                            color: isNow ? Tokens.liveGreen : theme.accentBright
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: (root.inspectedDetails.tvGuideUrl || "").length > 0
+                                textFormat: Text.PlainText
+                                text: qsTr("Open Full Web TV Guide ↗")
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: fullGuideMouse.containsMouse ? theme.foreground : theme.accentBright
+                                Layout.topMargin: 4
+
+                                MouseArea {
+                                    id: fullGuideMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.openExternalEcosystemUrl(root.inspectedDetails.tvGuideUrl || "")
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. EXPLORE THE NETWORK (Zoom Out — Peek or Tune ANY OCME Channel)
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                textFormat: Text.PlainText
+                                text: qsTr("EXPLORE NETWORK · %1/%2 LIVE")
+                                      .arg(backend.ocmeNetworkStats.liveChannels || 0)
+                                      .arg(backend.ocmeNetworkStats.totalChannels || backend.ocmeChannels.length)
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 0.8
+                                color: theme.mutedText
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: qsTr("All Channels")
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 10
+                                font.weight: Font.Medium
+                                color: allChMouse.containsMouse ? theme.foreground : theme.accentBright
+
+                                MouseArea {
+                                    id: allChMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.tabSelected("channels")
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: backend.ocmeChannels
+
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool isPlaying: modelData.id === backend.currentChannelId
+                                    readonly property bool isInspected: modelData.id === root.effectiveChannelId
+                                    readonly property bool isLiveCh: !!modelData.playable && modelData.channelMode !== "test"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 54
+                                    radius: 10
+                                    color: isInspected
+                                           ? Qt.rgba(1, 1, 1, 0.085)
+                                           : (netMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.055) : Qt.rgba(1, 1, 1, 0.03))
+                                    border.width: 1
+                                    border.color: isPlaying
+                                                  ? theme.accent
+                                                  : (isInspected ? theme.accentGlow : Qt.rgba(1, 1, 1, 0.07))
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 9
+                                        anchors.rightMargin: 9
+                                        spacing: 9
+
+                                        // Mini channel thumbnail / badge
+                                        Rectangle {
+                                            implicitWidth: 38
+                                            implicitHeight: 38
+                                            radius: 7
+                                            color: theme.surface1
+                                            clip: true
+
+                                            CrossfadeImage {
+                                                anchors.fill: parent
+                                                source: modelData.thumbnailUrl || modelData.posterUrl || ""
+                                            }
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                visible: !(modelData.thumbnailUrl || modelData.posterUrl)
+                                                textFormat: Text.PlainText
+                                                text: (modelData.displayNumber || "").replace("CH ", "")
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 11
+                                                font.weight: Font.Bold
+                                                color: isLiveCh ? theme.accentBright : theme.mutedText
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 1
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: (modelData.displayNumber ? (modelData.displayNumber + " · ") : "")
+                                                      + (modelData.shortName || modelData.title || "")
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 12
+                                                font.weight: isPlaying || isInspected ? Font.DemiBold : Font.Medium
+                                                color: isLiveCh ? theme.foreground : theme.mutedText
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: (isLiveCh && modelData.liveShowTitle && modelData.liveShowTitle.length > 0)
+                                                      ? modelData.liveShowTitle
+                                                      : (modelData.domain || modelData.tagline || "")
+                                                font.family: Tokens.sansFamily
+                                                font.pixelSize: 10
+                                                color: theme.mutedText
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        // Status badge OR direct Play button on hover
+                                        Rectangle {
+                                            implicitHeight: 22
+                                            implicitWidth: chStatLbl.implicitWidth + 12
+                                            radius: 6
+                                            color: isPlaying
+                                                   ? Qt.rgba(16/255, 185/255, 129/255, 0.20)
+                                                   : (isLiveCh && playChipMouse.containsMouse ? theme.accent : Qt.rgba(1, 1, 1, 0.06))
+
+                                            Text {
+                                                id: chStatLbl
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: isPlaying
+                                                      ? qsTr("ON AIR")
+                                                      : (isLiveCh ? (netMouse.containsMouse ? qsTr("WATCH") : qsTr("LIVE")) : qsTr("STANDBY"))
+                                                font.family: Tokens.monoFamily
+                                                font.pixelSize: 9
+                                                font.weight: Font.Bold
+                                                color: isPlaying
+                                                       ? Tokens.liveGreen
+                                                       : (isLiveCh && playChipMouse.containsMouse ? theme.accentForeground : (isLiveCh ? theme.secondaryText : theme.mutedText))
+                                            }
+
+                                            MouseArea {
+                                                id: playChipMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: isLiveCh ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onClicked: {
+                                                    if (isLiveCh) {
+                                                        backend.tuneChannelById(modelData.id)
+                                                        root.resetPeekToPlaying()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Clicking card inspects its Showrunner / Creators / TV Guide without interrupting playback!
+                                    // Double-clicking tunes immediately.
+                                    MouseArea {
+                                        id: netMouse
+                                        anchors.fill: parent
+                                        anchors.rightMargin: 64
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.inspectChannel(modelData.id)
+                                        onDoubleClicked: {
+                                            if (isLiveCh) {
+                                                backend.tuneChannelById(modelData.id)
+                                                root.resetPeekToPlaying()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =============================================================
+            // TAB 2: CHANNELS (OCME Network | My Playlists | Community Hub)
+            // =============================================================
+            ColumnLayout {
+                visible: root.activeTab === "channels"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 8
+
+                // Sub-tabs row + actions
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.topMargin: 10
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { id: "ocme",      label: qsTr("OCME (%1)").arg(backend.ocmeChannels.length) },
+                            { id: "playlists", label: qsTr("Playlists (%1)").arg(backend.smartChannelCount) },
+                            { id: "community", label: qsTr("Community") }
+                        ]
+
+                        Rectangle {
+                            required property var modelData
+                            readonly property bool sel: root.channelsSubTab === modelData.id
+                            implicitHeight: 26
+                            implicitWidth: cSubLbl.implicitWidth + 16
+                            radius: 8
+                            color: sel ? theme.accentSoft : Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: sel ? theme.accent : Qt.rgba(1, 1, 1, 0.08)
+
+                            Text {
+                                id: cSubLbl
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: modelData.label
+                                font.family: Tokens.sansFamily
+                                font.pixelSize: 11
+                                font.weight: sel ? Font.DemiBold : Font.Medium
+                                color: sel ? theme.accentBright : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    root.channelsSubTab = modelData.id
+                                    if (modelData.id === "community" && backend.communityPlaylists.length === 0)
+                                        backend.refreshCommunityPlaylists("", "", "", false, "trending")
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    IconButton {
+                        visible: root.channelsSubTab === "ocme"
+                        iconName: "refresh"
+                        iconSize: 13
+                        buttonSize: 26
+                        circular: true
+                        tooltip: qsTr("Refresh OCME Directory")
+                        onClicked: backend.refreshOcmeDirectory(true)
+                    }
+
+                    IconButton {
+                        visible: root.channelsSubTab === "playlists"
+                        iconName: "plus"
+                        iconSize: 13
+                        buttonSize: 26
+                        circular: true
+                        tooltip: qsTr("New Playlist")
+                        onClicked: {
+                            const id = backend.createPlaylist(qsTr("New Playlist"))
+                            if (id.length > 0)
+                                root.openPlaylistEditorRequested(id)
+                        }
+                    }
+                }
+
+                // 2a. OCME Network Channels List
+                ListView {
+                    visible: root.channelsSubTab === "ocme"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.bottomMargin: 12
+                    spacing: 7
+                    clip: true
+                    model: backend.ocmeChannels
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
+
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool isCurrent: modelData.id === backend.currentChannelId
+                        readonly property bool isLiveCh: !!modelData.playable && modelData.channelMode !== "test"
+                        width: ListView.view.width
+                        implicitHeight: 68
+                        radius: 11
+                        color: isCurrent
+                               ? theme.accentSoft
+                               : (ocMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(1, 1, 1, 0.035))
+                        border.width: 1
+                        border.color: isCurrent ? theme.accent : Qt.rgba(1, 1, 1, 0.08)
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 10
+
+                            Rectangle {
+                                implicitWidth: 52
+                                implicitHeight: 46
+                                radius: 8
+                                color: theme.surface1
+                                clip: true
+
+                                CrossfadeImage {
+                                    anchors.fill: parent
+                                    source: modelData.thumbnailUrl || modelData.posterUrl || ""
+                                }
+
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.margins: 4
+                                    implicitHeight: 15
+                                    implicitWidth: numTxt.implicitWidth + 8
+                                    radius: 4
+                                    color: isCurrent ? theme.accent : "#cc06050b"
+
+                                    Text {
+                                        id: numTxt
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: (modelData.displayNumber || "").replace("CH ", "")
+                                        font.family: Tokens.monoFamily
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: isCurrent ? theme.accentForeground : theme.foreground
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: modelData.title || ""
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: isLiveCh ? theme.foreground : theme.mutedText
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: isLiveCh ? qsTr("LIVE") : qsTr("STANDBY")
+                                        font.family: Tokens.monoFamily
+                                        font.pixelSize: 9
+                                        font.weight: Font.Bold
+                                        color: isLiveCh ? Tokens.liveGreen : theme.mutedText
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: (isLiveCh && modelData.liveShowTitle && modelData.liveShowTitle.length > 0)
+                                          ? modelData.liveShowTitle
+                                          : (modelData.tagline || "")
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 11
+                                    color: theme.secondaryText
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: modelData.domain || ""
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    color: theme.mutedText
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            id: ocMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: isLiveCh ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (isLiveCh) {
+                                    backend.tuneChannelById(modelData.id)
+                                    root.resetPeekToPlaying()
+                                } else {
+                                    root.inspectChannel(modelData.id)
+                                    root.tabSelected("explorer")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2b. My Playlists (Smart & Local Studio — full parity with retired ChannelDrawer)
+                ColumnLayout {
+                    visible: root.channelsSubTab === "playlists"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.bottomMargin: 12
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        SearchField {
+                            id: playlistSearchField
+                            Layout.fillWidth: true
+                            iconName: "search"
+                            placeholderText: qsTr("Filter playlists...")
+                            onTextChanged: backend.filteredChannels.searchQuery = text
+                        }
+
+                        IconButton {
+                            iconName: "folder"
+                            iconSize: 13
+                            buttonSize: 30
+                            circular: true
+                            tooltip: qsTr("Sync Local Studio Videos")
+                            onClicked: backend.syncLocalStudioPlaylists(false)
+                        }
+
+                        IconButton {
+                            iconName: "plus"
+                            iconSize: 13
+                            buttonSize: 30
+                            circular: true
+                            tooltip: qsTr("Add M3U or aimvc:// Link (A)")
+                            onClicked: root.openAddPlaylistRequested()
+                        }
+
+                        IconButton {
+                            visible: backend.canUndoPlaylist
+                            iconName: "undo-2"
+                            iconSize: 13
+                            buttonSize: 30
+                            circular: true
+                            tooltip: qsTr("Undo: %1").arg(backend.undoLabel)
+                            onClicked: backend.undoLastPlaylistChange()
+                        }
+                    }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 6
+                        clip: true
+                        model: backend.filteredChannels
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
+
+                        delegate: Rectangle {
+                            required property string channelId
+                            required property string title
+                            required property string subtitle
+                            required property string kind
+                            required property string badge
+                            required property int sourceIndex
+                            visible: kind !== "mvc" && kind !== "ocme"
+                            width: ListView.view.width
+                            height: visible ? 54 : 0
+                            radius: 10
+                            readonly property bool isCurrent: channelId === backend.currentChannelId
+                            color: isCurrent
+                                   ? theme.accentSoft
+                                   : (plMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(1, 1, 1, 0.035))
+                            border.width: 1
+                            border.color: isCurrent ? theme.accent : Qt.rgba(1, 1, 1, 0.08)
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 8
+                                spacing: 8
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 2
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: title
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: subtitle
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        color: theme.mutedText
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                IconButton {
+                                    visible: kind === "smart" && (plMouse.containsMouse || isCurrent)
+                                    iconName: "edit-3"
+                                    iconSize: 12
+                                    buttonSize: 24
+                                    circular: true
+                                    tooltip: qsTr("Edit Playlist")
+                                    onClicked: root.openPlaylistEditorRequested(channelId)
+                                }
+
+                                IconButton {
+                                    visible: kind === "smart" && (plMouse.containsMouse || isCurrent)
+                                    iconName: "share-2"
+                                    iconSize: 12
+                                    buttonSize: 24
+                                    circular: true
+                                    tooltip: qsTr("Share Playlist")
+                                    onClicked: root.openSharePlaylistRequested(channelId)
+                                }
+                            }
+
+                            MouseArea {
+                                id: plMouse
+                                anchors.fill: parent
+                                anchors.rightMargin: kind === "smart" ? 56 : 0
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.tuneChannel(sourceIndex)
+                                onDoubleClicked: {
+                                    if (kind === "smart")
+                                        root.openPlaylistEditorRequested(channelId)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2c. Community Playlist Hub (Search, Import, Rate, Comment)
+                ColumnLayout {
+                    visible: root.channelsSubTab === "community"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.bottomMargin: 12
+                    spacing: 8
+
+                    SearchField {
+                        id: communitySearchField
+                        Layout.fillWidth: true
+                        iconName: "search"
+                        placeholderText: qsTr("Search community playlists...")
+                        onAccepted: backend.refreshCommunityPlaylists(text, "", "", false, "trending")
+                    }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 7
+                        clip: true
+                        model: backend.communityPlaylists
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
+
+                        delegate: Rectangle {
+                            id: commCard
+                            required property var modelData
+                            readonly property string plId: modelData.id || ""
+                            readonly property bool expanded: root.expandedCommunityId === plId
+                            width: ListView.view.width
+                            implicitHeight: commCol.implicitHeight + 18
+                            radius: 10
+                            color: Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: expanded ? theme.accentGlow : Qt.rgba(1, 1, 1, 0.08)
+
+                            ColumnLayout {
+                                id: commCol
+                                anchors.fill: parent
+                                anchors.margins: 9
+                                spacing: 5
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: modelData.title || ""
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    visible: (modelData.description || "").length > 0
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: modelData.description || ""
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 10
+                                    color: theme.secondaryText
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: expanded ? 4 : 2
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: qsTr("%1 tracks · @%2")
+                                          .arg(modelData.trackCount || 0)
+                                          .arg(modelData.authorHandle || "omarchyrocks")
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    color: theme.mutedText
+                                    elide: Text.ElideRight
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    ActionButton {
+                                        variant: "primary"
+                                        iconName: "play"
+                                        text: qsTr("Import & Watch")
+                                        onClicked: backend.importCommunityPlaylist(commCard.plId, true)
+                                    }
+
+                                    ActionButton {
+                                        variant: "ghost"
+                                        iconName: "star"
+                                        text: expanded ? qsTr("Hide") : qsTr("Discuss")
+                                        onClicked: {
+                                            if (expanded) {
+                                                root.expandedCommunityId = ""
+                                            } else {
+                                                root.expandedCommunityId = commCard.plId
+                                                backend.loadCommunityComments(commCard.plId)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    visible: expanded
+                                    Layout.fillWidth: true
+                                    spacing: 4
+
+                                    RowLayout {
+                                        visible: backend.enrolled
+                                        spacing: 4
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Rate:")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 10
+                                            color: theme.mutedText
+                                        }
+                                        Repeater {
+                                            model: [1, 2, 3, 4, 5]
+                                            IconButton {
+                                                required property int modelData
+                                                iconName: "star"
+                                                iconSize: 12
+                                                buttonSize: 22
+                                                circular: true
+                                                onClicked: backend.rateCommunityPlaylist(commCard.plId, modelData)
+                                            }
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: expanded ? backend.communityComments : []
+                                        Text {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: "@" + (modelData.authorHandle || "member") + ": " + (modelData.body || "")
+                                            font.family: Tokens.sansFamily
+                                            font.pixelSize: 10
+                                            color: theme.secondaryText
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        visible: backend.communityPlaylists.length === 0
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
+                        text: backend.communityLoading
+                              ? qsTr("Loading Community Hub...")
+                              : (backend.communityError.length > 0 ? backend.communityError : qsTr("No playlists found."))
+                        font.family: Tokens.sansFamily
+                        font.pixelSize: 11
+                        color: theme.mutedText
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // =============================================================
+            // TAB 3: EMBEDDED BEZZ AI VJ CO-DRIVE
+            // =============================================================
+            Item {
+                visible: root.activeTab === "bezz"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                BezzRail {
+                    id: bezzEmbedded
+                    objectName: "bezzRail"
+                    anchors.fill: parent
+                    embedded: true
+                    open: root.open && root.activeTab === "bezz"
+                    backdropSource: null
+                    onCloseRequested: root.closeRequested()
+                    onOpenConsentRequested: root.openConsentRequested()
+                    onEditPlaylistRequested: function(channelId) { root.openPlaylistEditorRequested(channelId) }
+                    onSharePlaylistRequested: function(channelId) { root.openSharePlaylistRequested(channelId) }
+                }
+            }
+        }
+    }
+}
