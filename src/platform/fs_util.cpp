@@ -6,12 +6,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLocalSocket>
 #include <QRandomGenerator>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -341,6 +343,77 @@ bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool owner
 
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {
     return OmarchyKit::Core::FsUtil::constantTimeEquals(a, b);
+}
+
+bool connectVerifiedLocalSocket(QLocalSocket &sock,
+                                const QString &sockPath,
+                                int timeoutMs,
+                                bool *existsOut,
+                                QString *errorOut) {
+    if (errorOut)
+        errorOut->clear();
+    if (existsOut)
+        *existsOut = false;
+
+    const QString cleanPath = QDir::cleanPath(sockPath.trimmed());
+    if (cleanPath.isEmpty()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("socket path is empty");
+        return false;
+    }
+
+    const QByteArray raw = QFile::encodeName(cleanPath);
+    struct stat st {};
+    if (::lstat(raw.constData(), &st) != 0) {
+        if (errno == ENOENT) {
+            if (errorOut)
+                *errorOut = QStringLiteral("socket does not exist: %1").arg(cleanPath);
+            return false;
+        }
+        if (existsOut)
+            *existsOut = true;
+        if (errorOut)
+            *errorOut = QStringLiteral("lstat failed on socket %1: %2")
+                            .arg(cleanPath, QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
+    }
+
+    if (existsOut)
+        *existsOut = true;
+    if (S_ISLNK(st.st_mode) || !S_ISSOCK(st.st_mode)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("refusing symlink or non-socket path: %1").arg(cleanPath);
+        return false;
+    }
+    if (st.st_uid != ::geteuid()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("socket owner mismatch: %1").arg(cleanPath);
+        return false;
+    }
+    if ((st.st_mode & 0777) != 0600) {
+        if (errorOut)
+            *errorOut = QStringLiteral("socket permissions must be 0600: %1").arg(cleanPath);
+        return false;
+    }
+
+    sock.connectToServer(cleanPath);
+    if (!sock.waitForConnected(timeoutMs > 0 ? timeoutMs : 1500)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("connect failed (%1): %2").arg(cleanPath, sock.errorString());
+        return false;
+    }
+
+    struct ucred cred {};
+    socklen_t credLen = sizeof(cred);
+    const int fd = static_cast<int>(sock.socketDescriptor());
+    if (fd < 0 || ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) != 0
+        || credLen != sizeof(cred) || cred.uid != ::geteuid()) {
+        sock.abort();
+        if (errorOut)
+            *errorOut = QStringLiteral("SO_PEERCRED uid mismatch on socket: %1").arg(cleanPath);
+        return false;
+    }
+    return true;
 }
 
 LegacyMigrationReport migrateLegacyFiles(const QString &oldDir,

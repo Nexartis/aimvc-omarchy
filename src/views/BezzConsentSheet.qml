@@ -86,6 +86,7 @@ ModalSheet {
                         spacing: 6
 
                         Text {
+                            textFormat: Text.PlainText
                             text: modelData.label
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontBodySmall
@@ -159,6 +160,7 @@ ModalSheet {
             spacing: 6
 
             Text {
+                textFormat: Text.PlainText
                 text: qsTr("Agent harness")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall
@@ -175,6 +177,7 @@ ModalSheet {
 
                 Row {
                     id: harnessRow
+                    objectName: "harnessRow"
                     spacing: 6
 
                     Repeater {
@@ -194,6 +197,7 @@ ModalSheet {
                             Text {
                                 id: hLbl
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: modelData.label
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontCaption
@@ -221,6 +225,7 @@ ModalSheet {
             spacing: 6
 
             Text {
+                textFormat: Text.PlainText
                 text: qsTr("Preferred model")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall
@@ -237,6 +242,7 @@ ModalSheet {
 
                 Row {
                     id: modelRow
+                    objectName: "modelRow"
                     spacing: 6
 
                     Repeater {
@@ -256,6 +262,7 @@ ModalSheet {
                             Text {
                                 id: mLbl
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: modelData.name || modelData.modelId
                                 font.family: Tokens.monoFamily
                                 font.pixelSize: 11
@@ -317,6 +324,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: qsTr("Startup authority")
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall
@@ -354,6 +362,7 @@ ModalSheet {
 
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: modelData.label
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontCaption

@@ -7,6 +7,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QVector>
 
 #include <functional>
@@ -28,6 +30,8 @@
 #include "omarchy_kit/crypto/receipt_signer.hpp"
 #include "platform/app_identity.h"
 
+class AimvcTests;
+
 namespace omarchy::daemon {
 
 struct HerdrContext {
@@ -48,6 +52,11 @@ struct PendingGateRecord {
     qint64 createdAtMs = 0;
 };
 
+struct PendingElicitationRecord {
+    OmarchyKit::AgentMesh::McpElicitationSpec spec;
+    QString callerId;
+};
+
 struct RocksDaemonOptions {
     QString runtimeDir;
     QString stateDir;
@@ -57,6 +66,7 @@ struct RocksDaemonOptions {
     QString identityDir;
     QString meshSocketPath;
     QString lockDir;
+    QString herdrSocketPath;
     QString activeContextId = QStringLiteral("personal");
     QString encryptionKeyHex;
     QStringList extraTrustedUiBinaries{
@@ -66,6 +76,7 @@ struct RocksDaemonOptions {
     };
     bool enableMldsa65 = true;
     bool allowFallbackInTests = false;
+    bool startLoopbackHttp = true;
 };
 
 // Single-owner headless Omarchy Rocks daemon (`omarchy-rocks --daemon`).
@@ -82,12 +93,26 @@ class RocksDaemon : public QObject {
 
 public:
     using DeferredToolExecutor = std::function<QJsonObject(const QString &toolName, const QJsonObject &args)>;
+    using HerdrPeerVerifier = std::function<bool(
+        const QString &herdrSockPath,
+        qint64 pid,
+        quint64 startTimeTicks,
+        const QString &paneId,
+        QString *errorOut
+    )>;
 
     explicit RocksDaemon(QObject *parent = nullptr);
     ~RocksDaemon() override;
 
     bool start(const RocksDaemonOptions &options, QString *errorOut = nullptr);
     void stop();
+
+    bool startLoopbackHttpIfOptedIn();
+    void stopLoopbackHttp();
+    bool isLoopbackHttpListening() const { return m_loopbackHttpServer && m_loopbackHttpServer->isListening(); }
+    quint16 loopbackHttpPort() const { return m_loopbackHttpServer ? m_loopbackHttpServer->serverPort() : 0; }
+    QString loopbackHttpOrigin() const;
+    QString loopbackBearerToken() const { return m_loopbackToken; }
 
     bool isRunning() const { return m_running; }
     QString runtimeDir() const { return m_options.runtimeDir; }
@@ -107,6 +132,7 @@ public:
 
     void setAcpPromptHandler(OmarchyKit::AgentMesh::AcpServer::PromptHandler handler);
     void setDeferredToolExecutor(DeferredToolExecutor executor);
+    void setHerdrPeerVerifier(HerdrPeerVerifier verifier);
 
     bool writeBezzAgentManifest(QString *errorOut = nullptr);
     QJsonObject signedAgentCard() const;
@@ -125,6 +151,7 @@ public:
         const OmarchyKit::Core::PeerProvenance &peer
     );
 
+    static bool isAllowedAcpPeer(const OmarchyKit::Core::PeerProvenance &peer);
     static bool isCapabilityPermittedByGrant(const QStringList &grantCaps, const QString &toolName,
                                              const HerdrContext &herdr = {});
 
@@ -134,6 +161,7 @@ signals:
     void shutdownRequested();
 
 private:
+    friend class ::AimvcTests;
     struct AcpPeerConn {
         QLocalSocket *socket = nullptr;
         OmarchyKit::Core::PeerProvenance provenance;
@@ -149,7 +177,13 @@ private:
     void onAcpDisconnected(QLocalSocket *socket);
     void attachDefaultAcpHandler(OmarchyKit::AgentMesh::AcpServer *server, const OmarchyKit::Core::PeerProvenance &peer);
 
-    void recordMcpSideEffects(const QString &toolName, const QJsonObject &args, const QJsonObject &rpcResponse);
+    void recordMcpSideEffects(const QString &toolName, const QJsonObject &args,
+                              const QJsonObject &rpcResponse, const QString &callerId);
+    void handleLoopbackHttpConnection(QTcpSocket *socket);
+    void processLoopbackHttpRequest(QTcpSocket *socket, const QByteArray &rawRequest);
+    static void sendLoopbackHttpJson(QTcpSocket *socket, int statusCode, const QByteArray &statusText,
+                                     const QByteArray &body, const QByteArray &sessionHeader = {},
+                                     const QByteArray &protocolVersionHeader = {});
     QJsonObject handleGrantsMint(const QJsonValue &id, const QJsonObject &params, const OmarchyKit::Core::PeerProvenance &peer);
     QJsonObject handleGrantsVerify(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleGrantsRevoke(const QJsonValue &id, const QJsonObject &params);
@@ -162,9 +196,11 @@ private:
     QJsonObject handleThreadsList(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleThreadsUpsert(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleMeshStatus(const QJsonValue &id) const;
-    QJsonObject handleElicitationList(const QJsonValue &id) const;
+    QJsonObject handleElicitationList(const QJsonValue &id, const OmarchyKit::Core::PeerProvenance &peer) const;
 
     static QString deriveCallerId(const OmarchyKit::Core::PeerProvenance &peer, const QString &grantId = {});
+    static bool verifyPeerViaHerdrSocket(const QString &herdrSockPath, qint64 pid, quint64 startTimeTicks,
+                                         const QString &paneId, QString *errorOut);
 
     AppIdentity m_identity;
     RocksDaemonOptions m_options;
@@ -187,13 +223,16 @@ private:
     std::unique_ptr<OmarchyKit::AgentMesh::McpServer> m_mcpServer;
     std::unique_ptr<OmarchyKit::Core::UnixJsonRpcServer> m_mcpRpcServer;
     std::unique_ptr<OmarchyKit::Core::UnixJsonRpcServer> m_controlRpcServer;
+    QTcpServer *m_loopbackHttpServer = nullptr;
+    QString m_loopbackToken;
     QLocalServer *m_acpLocalServer = nullptr;
     std::unordered_map<QLocalSocket *, std::unique_ptr<AcpPeerConn>> m_acpClients;
 
     OmarchyKit::AgentMesh::AcpServer::PromptHandler m_acpPromptHandler;
     DeferredToolExecutor m_deferredToolExecutor;
+    HerdrPeerVerifier m_herdrPeerVerifier;
     QHash<QString, PendingGateRecord> m_pendingGates;
-    QHash<QString, OmarchyKit::AgentMesh::McpElicitationSpec> m_pendingElicitations;
+    QHash<QString, PendingElicitationRecord> m_pendingElicitations;
 };
 
 } // namespace omarchy::daemon

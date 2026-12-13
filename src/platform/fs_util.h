@@ -4,6 +4,8 @@
 #include <QList>
 #include <QString>
 
+class QLocalSocket;
+
 // Shared XDG path resolution and atomic file persistence helpers for
 // Omarchy desktop apps. Ensures owner-only 0600 files (tokens, consent,
 // device IDs) never briefly exist world-readable during writes.
@@ -17,6 +19,15 @@ QString xdgCacheDir(const QString &appId);
 // Atomically writes `data` to `filePath`, creating parent directories.
 // When `ownerOnly` is true, sets mode 0600 on the temporary file before commit.
 bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool ownerOnly = false);
+
+// Verifies an AF_UNIX socket via lstat (S_ISSOCK, !S_ISLNK, current UID, 0600),
+// connects `sock`, and validates kernel SO_PEERCRED UID == geteuid().
+// `*existsOut` is false only when lstat() returns ENOENT.
+bool connectVerifiedLocalSocket(QLocalSocket &sock,
+                                const QString &sockPath,
+                                int timeoutMs = 1500,
+                                bool *existsOut = nullptr,
+                                QString *errorOut = nullptr);
 
 // Constant-time byte comparison for bearer tokens and secrets.
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b);

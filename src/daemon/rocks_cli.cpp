@@ -7,6 +7,7 @@
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
 #include "platform/app_identity.h"
+#include "platform/fs_util.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -86,32 +87,28 @@ QString resolveRuntimeSock(const QString &overrideArg, const QString &envSuffix,
     return QDir::cleanPath(rt + QLatin1Char('/') + sockFileName);
 }
 
-QJsonObject enrichMcpLineWithHerdrAndGrant(const QJsonObject &reqObj) {
-    const QString herdrPane = qEnvironmentVariable("HERDR_PANE_ID").trimmed();
-    const QString herdrSock = qEnvironmentVariable("HERDR_SOCKET_PATH").trimmed();
+QJsonObject enrichMcpLineWithGrant(const QJsonObject &reqObj) {
     const QString grantToken = qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed();
-    if (herdrPane.isEmpty() && herdrSock.isEmpty() && grantToken.isEmpty())
+    if (grantToken.isEmpty())
         return reqObj;
 
     QJsonObject out = reqObj;
     QJsonObject params = out.value(QStringLiteral("params")).toObject();
     QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-    if (!herdrPane.isEmpty() || !herdrSock.isEmpty()) {
-        meta.insert(QStringLiteral("omarchy.dev/herdr"), QJsonObject{
-            {QStringLiteral("pane_id"), herdrPane},
-            {QStringLiteral("socket_path"), herdrSock},
-        });
-    }
-    if (!grantToken.isEmpty()) {
-        const QJsonDocument gDoc = QJsonDocument::fromJson(grantToken.toUtf8());
-        if (gDoc.isObject())
-            meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), gDoc.object());
-        else
-            meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), grantToken);
-    }
+    const QJsonDocument gDoc = QJsonDocument::fromJson(grantToken.toUtf8());
+    if (gDoc.isObject())
+        meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), gDoc.object());
+    else
+        meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), grantToken);
     params.insert(QStringLiteral("_meta"), meta);
     out.insert(QStringLiteral("params"), params);
     return out;
+}
+
+bool hasRestrictedAttenuationEnv() {
+    return !qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed().isEmpty()
+           || !qEnvironmentVariable("HERDR_PANE_ID").trimmed().isEmpty()
+           || !qEnvironmentVariable("HERDR_SOCKET_PATH").trimmed().isEmpty();
 }
 
 class StdinLineReader : public QThread {
@@ -225,49 +222,52 @@ int runAcpBridgeCli(int argc, char *argv[]) {
     }
     const QString acpSock = resolveRuntimeSock(sockOverride, QStringLiteral("ACP_SOCK"), QStringLiteral("acp.sock"));
 
-    if (QFileInfo::exists(acpSock)) {
-        auto sock = std::make_unique<QLocalSocket>();
-        sock->connectToServer(acpSock);
-        if (sock->waitForConnected(1500)) {
-            QByteArray readBuf;
-            bool eof = false;
-            QTimer drainTimer;
-            drainTimer.setSingleShot(true);
-            QObject::connect(&drainTimer, &QTimer::timeout, &app, &QCoreApplication::quit);
+    auto sock = std::make_unique<QLocalSocket>();
+    bool sockExists = false;
+    QString sockErr;
+    if (omarchy::fs::connectVerifiedLocalSocket(*sock, acpSock, 1500, &sockExists, &sockErr)) {
+        QByteArray readBuf;
+        bool eof = false;
+        QTimer drainTimer;
+        drainTimer.setSingleShot(true);
+        QObject::connect(&drainTimer, &QTimer::timeout, &app, &QCoreApplication::quit);
 
-            QObject::connect(sock.get(), &QLocalSocket::readyRead, &app, [&sock, &readBuf, &drainTimer, &eof] {
-                readBuf.append(sock->readAll());
-                while (true) {
-                    const qsizetype nl = readBuf.indexOf('\n');
-                    if (nl < 0)
-                        break;
-                    const QByteArray line = readBuf.left(nl).trimmed();
-                    readBuf.remove(0, nl + 1);
-                    if (!line.isEmpty())
-                        std::cout << line.toStdString() << '\n' << std::flush;
-                }
-                if (eof)
-                    drainTimer.start(150);
-            });
-            QObject::connect(sock.get(), &QLocalSocket::disconnected, &app, &QCoreApplication::quit);
+        QObject::connect(sock.get(), &QLocalSocket::readyRead, &app, [&sock, &readBuf, &drainTimer, &eof] {
+            readBuf.append(sock->readAll());
+            while (true) {
+                const qsizetype nl = readBuf.indexOf('\n');
+                if (nl < 0)
+                    break;
+                const QByteArray line = readBuf.left(nl).trimmed();
+                readBuf.remove(0, nl + 1);
+                if (!line.isEmpty())
+                    std::cout << line.toStdString() << '\n' << std::flush;
+            }
+            if (eof)
+                drainTimer.start(150);
+        });
+        QObject::connect(sock.get(), &QLocalSocket::disconnected, &app, &QCoreApplication::quit);
 
-            auto *reader = new StdinLineReader(&app);
-            QObject::connect(reader, &StdinLineReader::lineRead, &app, [&sock](const QByteArray &line) {
-                if (sock->state() == QLocalSocket::ConnectedState) {
-                    sock->write(line + '\n');
-                    sock->flush();
-                }
-            }, Qt::QueuedConnection);
-            QObject::connect(reader, &StdinLineReader::eofReached, &app, [&eof, &drainTimer] {
-                eof = true;
-                drainTimer.start(200);
-            }, Qt::QueuedConnection);
-            reader->start();
-            const int rc = app.exec();
-            reader->requestInterruption();
-            reader->wait(1000);
-            return rc;
-        }
+        auto *reader = new StdinLineReader(&app);
+        QObject::connect(reader, &StdinLineReader::lineRead, &app, [&sock](const QByteArray &line) {
+            if (sock->state() == QLocalSocket::ConnectedState) {
+                sock->write(line + '\n');
+                sock->flush();
+            }
+        }, Qt::QueuedConnection);
+        QObject::connect(reader, &StdinLineReader::eofReached, &app, [&eof, &drainTimer] {
+            eof = true;
+            drainTimer.start(200);
+        }, Qt::QueuedConnection);
+        reader->start();
+        const int rc = app.exec();
+        reader->requestInterruption();
+        reader->wait(1000);
+        return rc;
+    }
+    if (sockExists || !sockOverride.trimmed().isEmpty()) {
+        std::cerr << "omarchy-rocks acp: failed to verify/connect ACP socket: " << sockErr.toStdString() << '\n';
+        return 1;
     }
 
     // Graceful in-process AcpServer fallback when --daemon is not running (zero Wayland required).
@@ -308,58 +308,67 @@ int runMcpBridgeCli(int argc, char *argv[]) {
     app.setApplicationVersion(identity.version);
 
     const QString mcpSock = resolveRuntimeSock({}, QStringLiteral("MCP_SOCK"), QStringLiteral("mcp.sock"));
-    if (QFileInfo::exists(mcpSock)) {
-        QLocalSocket sock;
-        sock.connectToServer(mcpSock);
-        if (sock.waitForConnected(1500)) {
-            std::string line;
-            QByteArray readBuf;
-            QString currentSessionId;
-            while (std::getline(std::cin, line)) {
-                const QByteArray raw = QByteArray::fromStdString(line).trimmed();
-                if (raw.isEmpty())
-                    continue;
-                QJsonParseError err {};
-                const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
-                if (err.error != QJsonParseError::NoError || !doc.isObject())
-                    continue;
+    QLocalSocket sock;
+    bool sockExists = false;
+    QString sockErr;
+    if (omarchy::fs::connectVerifiedLocalSocket(sock, mcpSock, 1500, &sockExists, &sockErr)) {
+        std::string line;
+        QByteArray readBuf;
+        QString currentSessionId;
+        while (std::getline(std::cin, line)) {
+            const QByteArray raw = QByteArray::fromStdString(line).trimmed();
+            if (raw.isEmpty())
+                continue;
+            QJsonParseError err {};
+            const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+            if (err.error != QJsonParseError::NoError || !doc.isObject())
+                continue;
 
-                QJsonObject reqObj = enrichMcpLineWithHerdrAndGrant(doc.object());
-                if (!currentSessionId.isEmpty()) {
-                    QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
-                    QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-                    if (!meta.contains(QStringLiteral("sessionId")))
-                        meta.insert(QStringLiteral("sessionId"), currentSessionId);
-                    params.insert(QStringLiteral("_meta"), meta);
-                    reqObj.insert(QStringLiteral("params"), params);
-                }
-                const bool isNotification = !reqObj.contains(QStringLiteral("id"));
-                sock.write(QJsonDocument(reqObj).toJson(QJsonDocument::Compact) + '\n');
-                sock.flush();
-                if (isNotification)
-                    continue;
+            QJsonObject reqObj = enrichMcpLineWithGrant(doc.object());
+            if (!currentSessionId.isEmpty()) {
+                QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
+                QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
+                if (!meta.contains(QStringLiteral("sessionId")))
+                    meta.insert(QStringLiteral("sessionId"), currentSessionId);
+                params.insert(QStringLiteral("_meta"), meta);
+                reqObj.insert(QStringLiteral("params"), params);
+            }
+            const bool isNotification = !reqObj.contains(QStringLiteral("id"));
+            sock.write(QJsonDocument(reqObj).toJson(QJsonDocument::Compact) + '\n');
+            sock.flush();
+            if (isNotification)
+                continue;
 
-                while (!readBuf.contains('\n')) {
-                    if (!sock.waitForReadyRead(20000))
-                        break;
-                    readBuf.append(sock.readAll());
-                }
-                const qsizetype nl = readBuf.indexOf('\n');
-                if (nl >= 0) {
-                    const QByteArray resp = readBuf.left(nl).trimmed();
-                    readBuf.remove(0, nl + 1);
-                    if (!resp.isEmpty()) {
-                        const QJsonObject respObj = QJsonDocument::fromJson(resp).object();
-                        const QString newSid = respObj.value(QStringLiteral("result")).toObject()
-                                                   .value(QStringLiteral("sessionId")).toString();
-                        if (!newSid.isEmpty())
-                            currentSessionId = newSid;
-                        std::cout << resp.toStdString() << '\n' << std::flush;
-                    }
+            while (!readBuf.contains('\n')) {
+                if (!sock.waitForReadyRead(20000))
+                    break;
+                readBuf.append(sock.readAll());
+            }
+            const qsizetype nl = readBuf.indexOf('\n');
+            if (nl >= 0) {
+                const QByteArray resp = readBuf.left(nl).trimmed();
+                readBuf.remove(0, nl + 1);
+                if (!resp.isEmpty()) {
+                    const QJsonObject respObj = QJsonDocument::fromJson(resp).object();
+                    const QString newSid = respObj.value(QStringLiteral("result")).toObject()
+                                               .value(QStringLiteral("sessionId")).toString();
+                    if (!newSid.isEmpty())
+                        currentSessionId = newSid;
+                    std::cout << resp.toStdString() << '\n' << std::flush;
                 }
             }
-            return 0;
         }
+        return 0;
+    }
+    if (sockExists) {
+        std::cerr << "omarchy-rocks --mcp-bridge: failed to verify/connect mcp socket: " << sockErr.toStdString() << '\n';
+        return 1;
+    }
+
+    // Fail closed if caller requires RuntimeGrant attenuation or herdr pane scoping when daemon mcp.sock is absent!
+    if (hasRestrictedAttenuationEnv()) {
+        std::cerr << "omarchy-rocks --mcp-bridge: refusing unattenuated fallback while OMARCHY_RUNTIME_GRANT or HERDR_* is set\n";
+        return 1;
     }
 
     // Check explicit live loopback HTTP bridge if opted-in/running, else headless in-process McpServer fallback.
@@ -384,7 +393,7 @@ int runMcpBridgeCli(int argc, char *argv[]) {
         const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
         if (err.error != QJsonParseError::NoError || !doc.isObject())
             continue;
-        const QJsonObject reqObj = enrichMcpLineWithHerdrAndGrant(doc.object());
+        const QJsonObject reqObj = enrichMcpLineWithGrant(doc.object());
         const bool isNotification = !reqObj.contains(QStringLiteral("id"));
 
         OmarchyKit::AgentMesh::McpRequestContext ctx;

@@ -155,12 +155,13 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
         m_pendingElicitation = elicObj.toVariantMap();
         emit pendingElicitationChanged();
     });
-    if (m_startServer && (m_mockHost || m_consent.isGranted()))
+    if (m_startServer && (m_mockHost || m_consent.isGranted()) && !m_daemonRunning && !m_daemonExternal)
         m_mcp.start();
 
     m_meshPollTimer.setInterval(3000);
     connect(&m_meshPollTimer, &QTimer::timeout, this, [this] {
-        if ((!m_meshSocketPath.isEmpty() && QFileInfo::exists(m_meshSocketPath))
+        if (m_daemonExternal
+            || (!m_meshSocketPath.isEmpty() && QFileInfo::exists(m_meshSocketPath))
             || (!m_lockDir.isEmpty() && QFileInfo::exists(m_lockDir))) {
             refreshTrustState();
         }
@@ -727,8 +728,12 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
     m_drivingMode = m_consent.defaultMode;
     m_hostInfo.mcpRegistered = mcpReg;
 
-    if (m_startServer && !m_mcp.isListening())
-        m_mcp.start();
+    if (m_startServer) {
+        if (m_daemon && m_daemon->isRunning())
+            (void)m_daemon->startLoopbackHttpIfOptedIn();
+        else if (!m_daemonRunning && !m_daemonExternal && !m_mcp.isListening())
+            (void)m_mcp.start();
+    }
 
     if (scopeAcp)
         connectSelectedTransport();
@@ -740,6 +745,7 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
     emit modeChanged();
     emit statusChanged();
     emit agentSelectionChanged();
+    emit trustStateChanged();
     if (m_backend)
         m_backend->showToast(tr("Bezz connected to %1").arg(OmarchyHostProbe::harnessDisplayName(effectiveHarness())),
                              QStringLiteral("success"));
@@ -749,12 +755,15 @@ void BezzController::setLocalOnly() {
     m_acp.disconnectClient();
     m_cli.cancel();
     m_mcp.stop();
+    if (m_daemon)
+        m_daemon->stopLoopbackHttp();
     m_consent = m_consentStore.setLocalOnly();
     m_drivingMode = QStringLiteral("observe");
     emit consentChanged();
     emit modeChanged();
     emit statusChanged();
     emit agentSelectionChanged();
+    emit trustStateChanged();
     if (m_backend)
         m_backend->showToast(tr("Bezz set to local curator mode"));
 }
@@ -763,6 +772,8 @@ void BezzController::revokeOsAgent() {
     m_acp.disconnectClient();
     m_cli.cancel();
     m_mcp.stop();
+    if (m_daemon)
+        m_daemon->stopLoopbackHttp();
     if (m_hostInfo.mcpRegistered)
         OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
     m_hostInfo.mcpRegistered = false;
@@ -773,6 +784,7 @@ void BezzController::revokeOsAgent() {
     emit modeChanged();
     emit statusChanged();
     emit agentSelectionChanged();
+    emit trustStateChanged();
     if (m_backend)
         m_backend->showToast(tr("OS agent permissions revoked"));
 }
@@ -2221,8 +2233,34 @@ void BezzController::appendChat(const QString &sender, const QString &text, cons
     emit chatChanged();
 }
 
+bool BezzController::mcpRunning() const {
+    if (m_daemon && m_daemon->isRunning())
+        return m_daemon->isLoopbackHttpListening();
+    if (m_daemonExternal)
+        return m_externalLoopbackRunning;
+    return m_mcp.isListening();
+}
+
+QString BezzController::mcpOrigin() const {
+    if (m_daemon && m_daemon->isRunning())
+        return m_daemon->loopbackHttpOrigin();
+    if (m_daemonExternal)
+        return m_externalLoopbackOrigin;
+    return m_mcp.origin();
+}
+
 bool BezzController::loopbackTcpEnabled() const {
     return m_identity.readEnv(QStringLiteral("ENABLE_LOOPBACK_TCP")) == QLatin1String("1");
+}
+
+OmarchyKit::Core::PeerProvenance BezzController::selfTrustedUiProvenance() const {
+    const bool hasWindowScope = m_forceTrustedUiInTests
+                                || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
+    OmarchyKit::Core::PeerProvenance prov = OmarchyKit::Core::PeerProvenance::inspectPid(
+        ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
+    prov.verified = hasWindowScope;
+    prov.isTrustedUiScope = hasWindowScope;
+    return prov;
 }
 
 void BezzController::setTrustedUiWindow(QQuickWindow *window, bool forceTrustedInTests) {
@@ -2378,8 +2416,10 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
                     };
                     McpToolOutcome el = McpServer::makeFormElicitation(
                         QStringLiteral("Provide a title for this Smart Channel"), schema);
-                    self->m_pendingElicitation = el.elicitation.toJson().toVariantMap();
-                    emit self->pendingElicitationChanged();
+                    if (!self->m_daemon || !self->m_daemon->isRunning()) {
+                        self->m_pendingElicitation = el.elicitation.toJson().toVariantMap();
+                        emit self->pendingElicitationChanged();
+                    }
                     return el;
                 }
                 QJsonObject updatedArgs = args;
@@ -2520,6 +2560,7 @@ void BezzController::initTrustAndDaemonSubsystem() {
         opts.identityDir = m_dataDir + QStringLiteral("/identity");
         opts.meshSocketPath = m_meshSocketPath;
         opts.lockDir = m_lockDir;
+        opts.startLoopbackHttp = (m_mockHost || m_consent.isGranted());
 
         auto daemon = std::make_unique<omarchy::daemon::RocksDaemon>();
         QString startErr;
@@ -2541,10 +2582,8 @@ void BezzController::initTrustAndDaemonSubsystem() {
             m_daemonStatusText = tr("Embedded daemon active · AF_UNIX");
 
             connect(m_daemon.get(), &omarchy::daemon::RocksDaemon::pendingExceptionGatesChanged, this, [this] {
-                OmarchyKit::Core::PeerProvenance selfPeer = OmarchyKit::Core::PeerProvenance::inspectPid(
-                    ::getpid(), ::geteuid(), -1, ::getgid(), true);
+                OmarchyKit::Core::PeerProvenance selfPeer = selfTrustedUiProvenance();
                 selfPeer.verified = true;
-                selfPeer.isTrustedUiScope = true;
                 const auto pub = m_daemon->dispatchControlRpc(
                     QStringLiteral("gate.list"),
                     QJsonObject{},
@@ -2553,18 +2592,20 @@ void BezzController::initTrustAndDaemonSubsystem() {
                 const QJsonArray arr = pub.value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
                 if (!arr.isEmpty()) {
                     const QJsonObject first = arr.first().toObject();
-                    queueExceptionGateFromActionGate(
-                        first.value(QStringLiteral("challenge_id")).toString(),
-                        first.value(QStringLiteral("tool_name")).toString(),
-                        {});
-                } else {
+                    const QString cid = first.value(QStringLiteral("challenge_id")).toString();
+                    if (m_pendingExceptionGate.value(QStringLiteral("challengeId")).toString() != cid) {
+                        queueExceptionGateFromActionGate(
+                            cid,
+                            first.value(QStringLiteral("tool_name")).toString(),
+                            {});
+                    }
+                } else if (!m_pendingExceptionGate.isEmpty()) {
                     m_pendingExceptionGate.clear();
                     emit pendingExceptionGateChanged();
                 }
             });
             connect(m_daemon.get(), &omarchy::daemon::RocksDaemon::pendingElicitationsChanged, this, [this] {
-                OmarchyKit::Core::PeerProvenance selfPeer = OmarchyKit::Core::PeerProvenance::inspectPid(
-                    ::getpid(), ::geteuid(), -1, ::getgid(), true);
+                OmarchyKit::Core::PeerProvenance selfPeer = selfTrustedUiProvenance();
                 selfPeer.verified = true;
                 const auto res = m_daemon->dispatchControlRpc(
                     QStringLiteral("elicitation.list"),
@@ -2585,9 +2626,12 @@ void BezzController::initTrustAndDaemonSubsystem() {
             m_controlSocketPath = m_runtimeDir + QStringLiteral("/control.sock");
             const QJsonObject health = OmarchyKit::Core::UnixJsonRpcClient::call(
                 m_controlSocketPath, QStringLiteral("health.v2"), QJsonObject{}, 500);
-            if (!health.value(QStringLiteral("result")).toObject().isEmpty()) {
+            const QJsonObject hRes = health.value(QStringLiteral("result")).toObject();
+            if (!hRes.isEmpty()) {
                 m_daemonRunning = true;
                 m_daemonExternal = true;
+                m_externalLoopbackRunning = hRes.value(QStringLiteral("loopback_tcp_enabled")).toBool(false);
+                m_externalLoopbackOrigin = hRes.value(QStringLiteral("loopback_origin")).toString();
                 m_daemonStatusText = tr("Single-owner daemon · AF_UNIX");
             }
         }
@@ -2662,6 +2706,10 @@ void BezzController::syncManifestAndCardSummary() {
     if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
         const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(m_controlSocketPath, QStringLiteral("agents.card"), QJsonObject{}, 400);
         card = resp.value(QStringLiteral("result")).toObject();
+        if (m_localSigner && m_localSigner->isValid())
+            pinnedEd = m_localSigner->ed25519PubkeyB64();
+        if (m_localIdentity)
+            pinnedMlDsa = m_localIdentity->mlDsa65PublicKeyPem();
     } else if (m_daemon && m_daemon->isRunning()) {
         card = m_daemon->signedAgentCard();
         pinnedEd = m_daemon->receiptSigner().ed25519PubkeyB64();
@@ -2686,7 +2734,7 @@ void BezzController::syncManifestAndCardSummary() {
     m_agentCardSummary = QVariantMap{
         {QStringLiteral("manifestExists"), bezzLoaded && QFileInfo::exists(m_agentsManifestPath)},
         {QStringLiteral("manifestPath"), m_agentsManifestPath},
-        {QStringLiteral("signatureVerified"), sigOk || (m_daemonExternal && !card.value(QStringLiteral("signatures")).toArray().isEmpty())},
+        {QStringLiteral("signatureVerified"), sigOk},
         {QStringLiteral("signerDid"), signer ? signer->signerDid() : QString()},
         {QStringLiteral("pqcSigned"), (signer && signer->hasPqcCosigner()) || !pinnedMlDsa.isEmpty()},
         {QStringLiteral("fingerprint"), m_daemon && m_daemon->isRunning()
@@ -2701,9 +2749,53 @@ void BezzController::refreshTrustState() {
 
     if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
         const QJsonObject health = OmarchyKit::Core::UnixJsonRpcClient::call(m_controlSocketPath, QStringLiteral("health.v2"), QJsonObject{}, 300);
-        const bool alive = !health.value(QStringLiteral("result")).toObject().isEmpty();
+        const QJsonObject hRes = health.value(QStringLiteral("result")).toObject();
+        const bool alive = !hRes.isEmpty();
         m_daemonRunning = alive;
+        m_externalLoopbackRunning = alive && hRes.value(QStringLiteral("loopback_tcp_enabled")).toBool(false);
+        m_externalLoopbackOrigin = alive ? hRes.value(QStringLiteral("loopback_origin")).toString() : QString();
         m_daemonStatusText = alive ? tr("Single-owner daemon · AF_UNIX") : tr("Daemon disconnected");
+
+        if (alive) {
+            const QJsonObject gList = OmarchyKit::Core::UnixJsonRpcClient::call(
+                m_controlSocketPath, QStringLiteral("gate.list"), QJsonObject{}, 300);
+            const QJsonArray chArr = gList.value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
+            if (chArr.isEmpty()) {
+                if (!m_pendingExceptionGate.isEmpty()) {
+                    m_pendingExceptionGate.clear();
+                    emit pendingExceptionGateChanged();
+                }
+            } else {
+                const QJsonObject first = chArr.first().toObject();
+                const QString nextCid = first.value(QStringLiteral("challenge_id")).toString();
+                if (m_pendingExceptionGate.value(QStringLiteral("challengeId")).toString() != nextCid) {
+                    const QString tName = first.value(QStringLiteral("tool_name")).toString();
+                    m_pendingExceptionGate = QVariantMap{
+                        {QStringLiteral("challengeId"), nextCid},
+                        {QStringLiteral("nonce"), first.value(QStringLiteral("nonce")).toString()},
+                        {QStringLiteral("title"), tr("Approve Destructive Action?")},
+                        {QStringLiteral("reason"), tr("Explicit operator approval is required for destructive action \"%1\".")
+                                                     .arg(tName.isEmpty() ? first.value(QStringLiteral("action_kind")).toString() : tName)},
+                        {QStringLiteral("toolName"), tName},
+                        {QStringLiteral("riskClass"), first.value(QStringLiteral("risk_class")).toString()},
+                        {QStringLiteral("contextId"), first.value(QStringLiteral("context_id")).toString()},
+                        {QStringLiteral("scope"), first.value(QStringLiteral("scope")).toString()},
+                        {QStringLiteral("digestShort"), first.value(QStringLiteral("proposal_digest")).toString().left(12)},
+                        {QStringLiteral("error"), QString()},
+                    };
+                    emit pendingExceptionGateChanged();
+                }
+            }
+
+            const QJsonObject eList = OmarchyKit::Core::UnixJsonRpcClient::call(
+                m_controlSocketPath, QStringLiteral("elicitation.list"), QJsonObject{}, 300);
+            const QJsonArray eArr = eList.value(QStringLiteral("result")).toObject().value(QStringLiteral("elicitations")).toArray();
+            const QVariantMap nextElic = eArr.isEmpty() ? QVariantMap{} : eArr.first().toObject().toVariantMap();
+            if (nextElic.value(QStringLiteral("elicitationId")) != m_pendingElicitation.value(QStringLiteral("elicitationId"))) {
+                m_pendingElicitation = nextElic;
+                emit pendingElicitationChanged();
+            }
+        }
     }
 
     // Check PrivacyShieldLock dir and optional $OMARCHY_MESH_SOCK
@@ -2792,10 +2884,11 @@ bool BezzController::mintLocalRuntimeGrant(const QString &subjectId, const QStri
 
     const auto herdr = omarchy::daemon::HerdrContext::detect();
     const QString cleanSubject = subjectId.trimmed().isEmpty()
-                                     ? (herdr.active ? QStringLiteral("herdr") : QStringLiteral("mcp.sock"))
+                                     ? ((herdr.socketVerified && !herdr.paneId.isEmpty()) ? QStringLiteral("herdr")
+                                                                                           : QStringLiteral("mcp.sock"))
                                      : subjectId.trimmed();
     const QString cleanMission = missionId.trimmed().isEmpty() ? QStringLiteral("bezz-session") : missionId.trimmed();
-    const QString audience = (cleanSubject == QLatin1String("herdr") && !herdr.paneId.isEmpty())
+    const QString audience = (cleanSubject == QLatin1String("herdr") && herdr.socketVerified && !herdr.paneId.isEmpty())
                                  ? (QStringLiteral("herdr:") + herdr.paneId)
                                  : QString();
 
@@ -2934,17 +3027,40 @@ void BezzController::queueExceptionGateFromActionGate(const QString &challengeId
 }
 
 bool BezzController::triggerExceptionGateForTool(const QString &toolName, const QVariantMap &args, const QString &summary) {
+    const QJsonObject argsObj = QJsonObject::fromVariantMap(args);
+    const QString cleanTool = toolName.trimmed();
+    const QString effSummary = summary.isEmpty() ? QStringLiteral("Trusted UI approval required") : summary;
+
+    if (m_daemon && m_daemon->isRunning()) {
+        const auto selfProv = selfTrustedUiProvenance();
+        if (!selfProv.verified || !selfProv.isTrustedUiScope)
+            return false;
+        const QJsonObject resp = m_daemon->dispatchControlRpc(
+            QStringLiteral("gate.challenge"),
+            QJsonObject{
+                {QStringLiteral("tier"), QStringLiteral("exception_gate")},
+                {QStringLiteral("action_kind"), cleanTool},
+                {QStringLiteral("risk_class"), QStringLiteral("destructive")},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("scope"), QStringLiteral("mcp.tool:") + cleanTool},
+                {QStringLiteral("summary"), effSummary},
+                {QStringLiteral("payload"), argsObj},
+            },
+            1,
+            selfProv);
+        return !resp.contains(QStringLiteral("error"));
+    }
+
     auto *gate = activeActionGate();
     if (!gate)
         return false;
-    const QJsonObject argsObj = QJsonObject::fromVariantMap(args);
     OmarchyKit::AgentMesh::GateChallengeRequest req;
     req.tier = OmarchyKit::AgentMesh::GateTier::ExceptionGate;
-    req.actionKind = toolName.trimmed();
+    req.actionKind = cleanTool;
     req.riskClass = QStringLiteral("destructive");
     req.contextId = QStringLiteral("personal");
     req.scope = QStringLiteral("mcp.tool:") + req.actionKind;
-    req.summary = summary.isEmpty() ? QStringLiteral("Trusted UI approval required") : summary;
+    req.summary = effSummary;
     req.payload = argsObj;
     const auto ch = gate->createChallenge(req);
     queueExceptionGateFromActionGate(ch.challengeId, req.actionKind, argsObj);
@@ -2978,16 +3094,39 @@ bool BezzController::approveExceptionGate(const QString &proposalId, const QStri
         return true;
     }
 
+    const auto uiProv = selfTrustedUiProvenance();
+    if (m_daemon && m_daemon->isRunning()) {
+        const QJsonObject resp = m_daemon->dispatchControlRpc(
+            QStringLiteral("gate.resolve"),
+            QJsonObject{
+                {QStringLiteral("challenge_id"), cid},
+                {QStringLiteral("nonce"), nonce},
+                {QStringLiteral("decision"), QStringLiteral("approve")},
+                {QStringLiteral("auth_method"), authMethod},
+            },
+            1,
+            uiProv);
+        if (resp.contains(QStringLiteral("error"))) {
+            const QJsonObject errObj = resp.value(QStringLiteral("error")).toObject();
+            const QString errMsg = errObj.value(QStringLiteral("data")).toObject().value(QStringLiteral("reason")).toString(
+                errObj.value(QStringLiteral("message")).toString());
+            m_pendingExceptionGate.insert(QStringLiteral("error"), errMsg);
+            emit pendingExceptionGateChanged();
+            return false;
+        }
+        const bool allowed = resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("allowed")).toBool(false);
+        if (!allowed)
+            return false;
+        if (!m_pendingExceptionGate.isEmpty()) {
+            m_pendingExceptionGate.clear();
+            emit pendingExceptionGateChanged();
+        }
+        return true;
+    }
+
     auto *gate = activeActionGate();
     if (!gate)
         return false;
-
-    const bool hasWindowScope = m_forceTrustedUiInTests
-                                || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
-    OmarchyKit::Core::PeerProvenance uiProv = OmarchyKit::Core::PeerProvenance::inspectPid(
-        ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
-    uiProv.verified = hasWindowScope;
-    uiProv.isTrustedUiScope = hasWindowScope;
 
     const auto verdict = gate->resolveExceptionGate(
         cid, nonce, OmarchyKit::AgentMesh::GateResolutionAction::Approve, uiProv, authMethod);
@@ -3012,7 +3151,7 @@ bool BezzController::denyExceptionGate(const QString &proposalId, const QString 
         return false;
 
     if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
-        (void)OmarchyKit::Core::UnixJsonRpcClient::call(
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(
             m_controlSocketPath,
             QStringLiteral("gate.resolve"),
             QJsonObject{
@@ -3021,21 +3160,34 @@ bool BezzController::denyExceptionGate(const QString &proposalId, const QString 
                 {QStringLiteral("decision"), QStringLiteral("deny")},
             },
             500);
+        if (resp.contains(QStringLiteral("error")))
+            return false;
+        m_pendingExceptionGate.clear();
+        emit pendingExceptionGateChanged();
+        return true;
+    }
+
+    const auto uiProv = selfTrustedUiProvenance();
+    if (m_daemon && m_daemon->isRunning()) {
+        const QJsonObject resp = m_daemon->dispatchControlRpc(
+            QStringLiteral("gate.resolve"),
+            QJsonObject{
+                {QStringLiteral("challenge_id"), cid},
+                {QStringLiteral("nonce"), nonce},
+                {QStringLiteral("decision"), QStringLiteral("deny")},
+            },
+            1,
+            uiProv);
+        if (resp.contains(QStringLiteral("error")))
+            return false;
         m_pendingExceptionGate.clear();
         emit pendingExceptionGateChanged();
         return true;
     }
 
     auto *gate = activeActionGate();
-    if (gate) {
-        const bool hasWindowScope = m_forceTrustedUiInTests
-                                    || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
-        OmarchyKit::Core::PeerProvenance uiProv = OmarchyKit::Core::PeerProvenance::inspectPid(
-            ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
-        uiProv.verified = hasWindowScope;
-        uiProv.isTrustedUiScope = hasWindowScope;
+    if (gate)
         (void)gate->resolveExceptionGate(cid, nonce, OmarchyKit::AgentMesh::GateResolutionAction::Deny, uiProv);
-    }
     m_localDeferredGates.remove(cid);
     m_pendingExceptionGate.clear();
     emit pendingExceptionGateChanged();
@@ -3046,13 +3198,28 @@ void BezzController::cancelExceptionGate(const QString &proposalId) {
     const QString cid = proposalId.trimmed();
     if (!cid.isEmpty() && m_pendingExceptionGate.value(QStringLiteral("challengeId")).toString() == cid) {
         const QString nonce = m_pendingExceptionGate.value(QStringLiteral("nonce")).toString();
-        if (auto *gate = activeActionGate()) {
-            const bool hasWindowScope = m_forceTrustedUiInTests
-                                        || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
-            OmarchyKit::Core::PeerProvenance uiProv = OmarchyKit::Core::PeerProvenance::inspectPid(
-                ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
-            uiProv.verified = hasWindowScope;
-            uiProv.isTrustedUiScope = hasWindowScope;
+        const auto uiProv = selfTrustedUiProvenance();
+        if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+            (void)OmarchyKit::Core::UnixJsonRpcClient::call(
+                m_controlSocketPath,
+                QStringLiteral("gate.resolve"),
+                QJsonObject{
+                    {QStringLiteral("challenge_id"), cid},
+                    {QStringLiteral("nonce"), nonce},
+                    {QStringLiteral("decision"), QStringLiteral("cancel")},
+                },
+                500);
+        } else if (m_daemon && m_daemon->isRunning()) {
+            (void)m_daemon->dispatchControlRpc(
+                QStringLiteral("gate.resolve"),
+                QJsonObject{
+                    {QStringLiteral("challenge_id"), cid},
+                    {QStringLiteral("nonce"), nonce},
+                    {QStringLiteral("decision"), QStringLiteral("cancel")},
+                },
+                1,
+                uiProv);
+        } else if (auto *gate = activeActionGate()) {
             (void)gate->resolveExceptionGate(cid, nonce, OmarchyKit::AgentMesh::GateResolutionAction::Cancel, uiProv);
         }
         m_localDeferredGates.remove(cid);
@@ -3071,6 +3238,7 @@ void BezzController::triggerInlineElicitation(const QString &mode, const QString
         {QStringLiteral("message"), message},
         {QStringLiteral("requestedSchema"), payload.value(QStringLiteral("requestedSchema")).toMap()},
         {QStringLiteral("url"), payload.value(QStringLiteral("url")).toString()},
+        {QStringLiteral("uiLocalOnly"), true},
     };
     m_pendingElicitation = out;
     emit pendingElicitationChanged();
@@ -3080,6 +3248,13 @@ bool BezzController::respondElicitation(const QString &elicitationId, const QStr
     const QString eid = elicitationId.trimmed();
     if (eid.isEmpty())
         return false;
+
+    if (m_pendingElicitation.value(QStringLiteral("elicitationId")).toString() == eid
+        && m_pendingElicitation.value(QStringLiteral("uiLocalOnly")).toBool()) {
+        m_pendingElicitation.clear();
+        emit pendingElicitationChanged();
+        return true;
+    }
 
     const QJsonObject rpcReq{
         {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
@@ -3093,17 +3268,20 @@ bool BezzController::respondElicitation(const QString &elicitationId, const QStr
          }},
     };
 
+    QJsonObject resp;
     if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
-        (void)OmarchyKit::Core::UnixJsonRpcClient::call(
+        resp = OmarchyKit::Core::UnixJsonRpcClient::call(
             m_controlSocketPath, QStringLiteral("elicitation.respond"), rpcReq.value(QStringLiteral("params")).toObject(), 500);
     } else if (m_daemon && m_daemon->isRunning()) {
-        OmarchyKit::Core::PeerProvenance peer;
-        peer.verified = true;
-        peer.uid = ::geteuid();
-        peer.pid = ::getpid();
-        (void)m_daemon->dispatchControlRpc(QStringLiteral("elicitation.respond"), rpcReq.value(QStringLiteral("params")), 1, peer);
+        const auto uiProv = selfTrustedUiProvenance();
+        resp = m_daemon->dispatchControlRpc(QStringLiteral("elicitation.respond"), rpcReq.value(QStringLiteral("params")), 1, uiProv);
     } else {
-        (void)m_mcp.rawServer().handleJsonRpc(rpcReq);
+        resp = m_mcp.rawServer().handleJsonRpc(rpcReq);
+    }
+
+    if (resp.contains(QStringLiteral("error"))
+        || !resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(false)) {
+        return false;
     }
 
     m_pendingElicitation.clear();

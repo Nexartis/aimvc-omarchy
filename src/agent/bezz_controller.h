@@ -114,8 +114,8 @@ public:
     bool consentGranted() const { return m_consent.isGranted(); }
     bool acpConnected() const { return m_acp.isConnected(); }
     bool osAgentActive() const;
-    bool mcpRunning() const { return m_mcp.isListening(); }
-    QString mcpOrigin() const { return m_mcp.origin(); }
+    bool mcpRunning() const;
+    QString mcpOrigin() const;
     bool loopbackTcpEnabled() const;
     QString preferredHarness() const;
     QString effectiveHarness() const;
@@ -241,6 +241,7 @@ signals:
     void pendingElicitationChanged();
 
 private:
+    OmarchyKit::Core::PeerProvenance selfTrustedUiProvenance() const;
     void initTrustAndDaemonSubsystem();
     void syncManifestAndCardSummary();
     void queueExceptionGateFromActionGate(const QString &challengeId, const QString &toolName, const QJsonObject &args);
@@ -296,6 +297,8 @@ private:
 
     bool m_daemonRunning = false;
     bool m_daemonExternal = false;
+    bool m_externalLoopbackRunning = false;
+    QString m_externalLoopbackOrigin;
     QString m_daemonStatusText;
     QString m_acpSocketPath;
     QString m_mcpSocketPath;

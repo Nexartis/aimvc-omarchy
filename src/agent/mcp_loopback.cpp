@@ -225,71 +225,71 @@ void McpLoopbackServer::stop() {
 }
 
 int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
-    const QString runtimeDir = OmarchyKit::Core::FsUtil::xdgRuntimeDir(identity.appId);
+    const QString envRt = identity.readEnv(QStringLiteral("RUNTIME_DIR"));
+    const QString runtimeDir = envRt.isEmpty() ? OmarchyKit::Core::FsUtil::xdgRuntimeDir(identity.appId) : envRt;
     const QString envSock = identity.readEnv(QStringLiteral("MCP_SOCK"));
     const QString sockPath = envSock.isEmpty() ? (runtimeDir + QStringLiteral("/mcp.sock")) : envSock;
 
-    if (QFileInfo::exists(sockPath)) {
-        QLocalSocket sock;
-        sock.connectToServer(sockPath);
-        if (sock.waitForConnected(1500)) {
-            const QString herdrPane = qEnvironmentVariable("HERDR_PANE_ID").trimmed();
-            const QString herdrSock = qEnvironmentVariable("HERDR_SOCKET_PATH").trimmed();
-            const QString grantToken = qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed();
+    QLocalSocket sock;
+    bool sockExists = false;
+    QString sockErr;
+    if (omarchy::fs::connectVerifiedLocalSocket(sock, sockPath, 1500, &sockExists, &sockErr)) {
+        const QString grantToken = qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed();
 
-            std::string line;
-            QByteArray readBuf;
-            while (std::getline(std::cin, line)) {
-                const QByteArray raw = QByteArray::fromStdString(line).trimmed();
-                if (raw.isEmpty())
-                    continue;
-                QJsonParseError err {};
-                QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
-                if (err.error != QJsonParseError::NoError || !doc.isObject())
-                    continue;
+        std::string line;
+        QByteArray readBuf;
+        while (std::getline(std::cin, line)) {
+            const QByteArray raw = QByteArray::fromStdString(line).trimmed();
+            if (raw.isEmpty())
+                continue;
+            QJsonParseError err {};
+            QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+            if (err.error != QJsonParseError::NoError || !doc.isObject())
+                continue;
 
-                QJsonObject reqObj = doc.object();
-                if (!herdrPane.isEmpty() || !herdrSock.isEmpty() || !grantToken.isEmpty()) {
-                    QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
-                    QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-                    if (!herdrPane.isEmpty() || !herdrSock.isEmpty()) {
-                        meta.insert(QStringLiteral("omarchy.dev/herdr"), QJsonObject{
-                            {QStringLiteral("pane_id"), herdrPane},
-                            {QStringLiteral("socket_path"), herdrSock},
-                        });
-                    }
-                    if (!grantToken.isEmpty()) {
-                        const QJsonDocument gDoc = QJsonDocument::fromJson(grantToken.toUtf8());
-                        if (gDoc.isObject())
-                            meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), gDoc.object());
-                        else
-                            meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), grantToken);
-                    }
-                    params.insert(QStringLiteral("_meta"), meta);
-                    reqObj.insert(QStringLiteral("params"), params);
-                }
-
-                const bool isNotification = !reqObj.contains(QStringLiteral("id"));
-                sock.write(QJsonDocument(reqObj).toJson(QJsonDocument::Compact) + '\n');
-                sock.flush();
-                if (isNotification)
-                    continue;
-
-                while (!readBuf.contains('\n')) {
-                    if (!sock.waitForReadyRead(20000))
-                        break;
-                    readBuf.append(sock.readAll());
-                }
-                const qsizetype nl = readBuf.indexOf('\n');
-                if (nl >= 0) {
-                    const QByteArray resp = readBuf.left(nl).trimmed();
-                    readBuf.remove(0, nl + 1);
-                    if (!resp.isEmpty())
-                        std::cout << resp.toStdString() << '\n' << std::flush;
-                }
+            QJsonObject reqObj = doc.object();
+            if (!grantToken.isEmpty()) {
+                QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
+                QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
+                const QJsonDocument gDoc = QJsonDocument::fromJson(grantToken.toUtf8());
+                if (gDoc.isObject())
+                    meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), gDoc.object());
+                else
+                    meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), grantToken);
+                params.insert(QStringLiteral("_meta"), meta);
+                reqObj.insert(QStringLiteral("params"), params);
             }
-            return 0;
+
+            const bool isNotification = !reqObj.contains(QStringLiteral("id"));
+            sock.write(QJsonDocument(reqObj).toJson(QJsonDocument::Compact) + '\n');
+            sock.flush();
+            if (isNotification)
+                continue;
+
+            while (!readBuf.contains('\n')) {
+                if (!sock.waitForReadyRead(20000))
+                    break;
+                readBuf.append(sock.readAll());
+            }
+            const qsizetype nl = readBuf.indexOf('\n');
+            if (nl >= 0) {
+                const QByteArray resp = readBuf.left(nl).trimmed();
+                readBuf.remove(0, nl + 1);
+                if (!resp.isEmpty())
+                    std::cout << resp.toStdString() << '\n' << std::flush;
+            }
         }
+        return 0;
+    }
+    if (sockExists) {
+        std::cerr << "omarchy-rocks --mcp-bridge: failed to verify/connect mcp socket: " << sockErr.toStdString() << '\n';
+        return 1;
+    }
+    if (!qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed().isEmpty()
+        || !qEnvironmentVariable("HERDR_PANE_ID").trimmed().isEmpty()
+        || !qEnvironmentVariable("HERDR_SOCKET_PATH").trimmed().isEmpty()) {
+        std::cerr << "omarchy-rocks --mcp-bridge: refusing HTTP fallback while OMARCHY_RUNTIME_GRANT or HERDR_* is set without mcp.sock\n";
+        return 1;
     }
 
     return McpServer::runStdioBridge(identity.toKitIdentity());

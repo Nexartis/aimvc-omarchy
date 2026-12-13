@@ -63,6 +63,11 @@ bool isSafeStaticSocketPath(const QString &path) {
     return !path.isEmpty() && QDir::isAbsolutePath(path) && !path.contains(QStringLiteral(".."));
 }
 
+static constexpr int kMaxLoopbackSockets = 32;
+static constexpr qsizetype kMaxHttpHeaderBytes = 16 * 1024;
+static constexpr qsizetype kMaxHttpBodyBytes = 1024 * 1024;
+static constexpr int kHttpIdleTimeoutMs = 10000;
+
 } // namespace
 
 QJsonObject HerdrContext::toJson() const {
@@ -149,9 +154,9 @@ void RocksDaemon::releaseSingleOwnerLock() {
         (void)::flock(m_lockFd, LOCK_UN);
         ::close(m_lockFd);
         m_lockFd = -1;
-        if (!m_lockPath.isEmpty())
-            (void)::unlink(QFile::encodeName(m_lockPath).constData());
     }
+    // Intentionally never unlink daemon.lock inside 0700 runtimeDir to prevent
+    // concurrent two-inode flock() races between overlapping daemon startups.
     m_lockPath.clear();
 }
 
@@ -289,9 +294,9 @@ bool RocksDaemon::start(const RocksDaemonOptions &options, QString *errorOut) {
         return false;
     }
 
-    // Bind HTTP loopback ONLY if explicitly opted in via environment variable.
-    if (m_identity.readEnv(QStringLiteral("ENABLE_LOOPBACK_TCP")) == QLatin1String("1"))
-        m_mcpServer->startLoopbackHttp(m_options.stateDir, m_options.dataDir);
+    // Bind single-owner HTTP loopback ONLY if explicitly opted in via environment variable.
+    if (m_options.startLoopbackHttp && m_identity.readEnv(QStringLiteral("ENABLE_LOOPBACK_TCP")) == QLatin1String("1"))
+        (void)startLoopbackHttpIfOptedIn();
 
     (void)writeBezzAgentManifest();
 
@@ -301,6 +306,7 @@ bool RocksDaemon::start(const RocksDaemonOptions &options, QString *errorOut) {
 
 void RocksDaemon::stop() {
     m_running = false;
+    stopLoopbackHttp();
 
     for (auto &kv : m_acpClients) {
         if (kv.second && kv.second->socket) {
@@ -396,7 +402,7 @@ void RocksDaemon::onNewAcpConnection() {
         const PeerProvenance prov = PeerProvenance::inspectUnixPeer(
             static_cast<int>(sock->socketDescriptor()),
             m_options.extraTrustedUiBinaries);
-        if (!prov.verified || prov.uid != ::geteuid()) {
+        if (!isAllowedAcpPeer(prov)) {
             sock->abort();
             sock->deleteLater();
             continue;
@@ -428,11 +434,29 @@ void RocksDaemon::onNewAcpConnection() {
     }
 }
 
+bool RocksDaemon::isAllowedAcpPeer(const PeerProvenance &peer) {
+    return peer.verified
+           && peer.uid == ::geteuid()
+           && !peer.isSandboxProcess
+           && !peer.isBrowserOrigin;
+}
+
 void RocksDaemon::attachDefaultAcpHandler(AcpServer *server, const PeerProvenance &peer) {
     if (!server)
         return;
     if (m_acpPromptHandler) {
-        server->setPromptHandler(m_acpPromptHandler);
+        server->setPromptHandler([this, peer](
+                                     const AcpSessionState &session,
+                                     const QJsonArray &promptBlocks,
+                                     const AcpServer::ChunkEmitter &emitChunk,
+                                     const AcpServer::PermissionRequester &requestPermission,
+                                     std::function<void(bool ok, const QString &stopReasonOrError)> finish) {
+            if (!isAllowedAcpPeer(peer)) {
+                finish(false, QStringLiteral("sandboxed or browser peer denied ACP execution"));
+                return;
+            }
+            m_acpPromptHandler(session, promptBlocks, emitChunk, requestPermission, std::move(finish));
+        });
         return;
     }
     server->setPromptHandler([this, peer](
@@ -442,7 +466,7 @@ void RocksDaemon::attachDefaultAcpHandler(AcpServer *server, const PeerProvenanc
                                  const AcpServer::PermissionRequester &requestPermission,
                                  std::function<void(bool ok, const QString &stopReasonOrError)> finish) {
         (void)requestPermission;
-        if (peer.isSandboxProcess || peer.isBrowserOrigin) {
+        if (!isAllowedAcpPeer(peer)) {
             finish(false, QStringLiteral("sandboxed or browser peer denied ACP execution"));
             return;
         }
@@ -512,6 +536,57 @@ void RocksDaemon::setDeferredToolExecutor(DeferredToolExecutor executor) {
     m_deferredToolExecutor = std::move(executor);
 }
 
+void RocksDaemon::setHerdrPeerVerifier(HerdrPeerVerifier verifier) {
+    m_herdrPeerVerifier = std::move(verifier);
+}
+
+bool RocksDaemon::verifyPeerViaHerdrSocket(
+    const QString &herdrSockPath,
+    qint64 pid,
+    quint64 startTimeTicks,
+    const QString &paneId,
+    QString *errorOut
+) {
+    if (!isVerifiedOwnerSocket(herdrSockPath) || pid <= 0 || startTimeTicks == 0 || !isValidHerdrPaneId(paneId)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("herdr_verification_required");
+        return false;
+    }
+
+    QString rpcErr;
+    const QJsonObject resp = UnixJsonRpcClient::call(
+        herdrSockPath,
+        QStringLiteral("pane.verify_peer"),
+        QJsonObject{
+            {QStringLiteral("pid"), static_cast<qint64>(pid)},
+            {QStringLiteral("start_time_ticks"), static_cast<qint64>(startTimeTicks)},
+            {QStringLiteral("pane_id"), paneId},
+        },
+        300,
+        kDefaultMaxJsonRpcFrameBytes,
+        &rpcErr);
+    if (!rpcErr.isEmpty() || resp.isEmpty() || resp.contains(QStringLiteral("error"))) {
+        if (errorOut)
+            *errorOut = QStringLiteral("herdr_pane_mismatch_or_unverified");
+        return false;
+    }
+
+    const QJsonObject res = resp.contains(QStringLiteral("result")) && resp.value(QStringLiteral("result")).isObject()
+                                ? resp.value(QStringLiteral("result")).toObject()
+                                : resp;
+    const bool verified = res.value(QStringLiteral("verified")).toBool(false);
+    const QString reportedPane = res.value(QStringLiteral("pane_id")).toString().trimmed();
+    const qint64 reportedPid = res.value(QStringLiteral("pid")).toInteger(-1);
+    const qint64 reportedStart = res.value(QStringLiteral("start_time_ticks")).toInteger(-1);
+    if (!verified || reportedPane != paneId || (reportedPid > 0 && reportedPid != pid)
+        || (reportedStart >= 0 && static_cast<quint64>(reportedStart) != startTimeTicks)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("herdr_pane_mismatch_or_unverified");
+        return false;
+    }
+    return true;
+}
+
 QString RocksDaemon::deriveCallerId(const PeerProvenance &peer, const QString &grantId) {
     if (!grantId.trimmed().isEmpty())
         return QStringLiteral("grant:") + grantId.trimmed();
@@ -547,12 +622,13 @@ bool RocksDaemon::isCapabilityPermittedByGrant(const QStringList &grantCaps, con
         && (grantCaps.contains(QStringLiteral("mcp:write")) || grantCaps.contains(QStringLiteral("mcp.tools.write")))) {
         return true;
     }
-    if (herdr.active && !herdr.paneId.isEmpty() && grantCaps.contains(QStringLiteral("herdr.pane:") + herdr.paneId))
+    if (herdr.socketVerified && !herdr.paneId.isEmpty() && grantCaps.contains(QStringLiteral("herdr.pane:") + herdr.paneId))
         return grantCaps.contains(cleanTool) || grantCaps.contains(QStringLiteral("mcp:read"));
     return false;
 }
 
-void RocksDaemon::recordMcpSideEffects(const QString &toolName, const QJsonObject &args, const QJsonObject &rpcResponse) {
+void RocksDaemon::recordMcpSideEffects(const QString &toolName, const QJsonObject &args,
+                                        const QJsonObject &rpcResponse, const QString &callerId) {
     const QJsonObject resObj = rpcResponse.value(QStringLiteral("result")).toObject();
     const QJsonArray content = resObj.value(QStringLiteral("content")).toArray();
     if (!content.isEmpty()) {
@@ -584,14 +660,15 @@ void RocksDaemon::recordMcpSideEffects(const QString &toolName, const QJsonObjec
         const QString eid = eo.value(QStringLiteral("elicitationId")).toString();
         if (eid.isEmpty())
             continue;
-        McpElicitationSpec spec;
-        spec.elicitationId = eid;
-        spec.mode = eo.value(QStringLiteral("mode")).toString();
-        spec.message = eo.value(QStringLiteral("message")).toString();
-        spec.requestedSchema = eo.value(QStringLiteral("requestedSchema")).toObject();
-        spec.url = eo.value(QStringLiteral("url")).toString();
-        spec.taskId = eo.value(QStringLiteral("taskId")).toString();
-        m_pendingElicitations.insert(eid, spec);
+        PendingElicitationRecord rec;
+        rec.spec.elicitationId = eid;
+        rec.spec.mode = eo.value(QStringLiteral("mode")).toString();
+        rec.spec.message = eo.value(QStringLiteral("message")).toString();
+        rec.spec.requestedSchema = eo.value(QStringLiteral("requestedSchema")).toObject();
+        rec.spec.url = eo.value(QStringLiteral("url")).toString();
+        rec.spec.taskId = eo.value(QStringLiteral("taskId")).toString();
+        rec.callerId = callerId;
+        m_pendingElicitations.insert(eid, rec);
         emit pendingElicitationsChanged();
     }
 }
@@ -614,39 +691,33 @@ QJsonObject RocksDaemon::dispatchMcpRpc(
         return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("sandboxed or browser peer denied MCP execution"));
     }
 
-    // Optional attenuated RuntimeGrant check (`rg_...`) and herdr 0.9.5 pane scoping.
+    // Attenuated RuntimeGrant verification (`rg_...`) and daemon-verified `herdr` 0.9.5 pane scoping.
+    // SECURITY: NEVER read `herdr` pane_id/active from untrusted caller JSON `_meta` or resolve a
+    // bare `grant_id` string alone from SQLite — callers MUST present the signed RuntimeGrant!
     QString boundGrantId;
+    HerdrContext verifiedHerdr;
     const QJsonValue grantMeta = meta.value(QStringLiteral("omarchy.dev/runtimeGrant"));
-    const QJsonObject herdrMeta = meta.value(QStringLiteral("omarchy.dev/herdr")).toObject();
-    HerdrContext herdr = HerdrContext::detect();
-    if (!herdrMeta.isEmpty()) {
-        const QString metaPane = herdrMeta.value(QStringLiteral("pane_id")).toString().trimmed();
-        if (!metaPane.isEmpty() && isValidHerdrPaneId(metaPane)) {
-            herdr.paneId = metaPane;
-            herdr.active = true;
-        }
-    }
+    const QString rawGrantIdHint = !meta.value(QStringLiteral("grant_id")).toString().trimmed().isEmpty()
+                                       ? meta.value(QStringLiteral("grant_id")).toString().trimmed()
+                                       : params.value(QStringLiteral("grant_id")).toString().trimmed();
 
-    QString presentedGrantId = meta.value(QStringLiteral("grant_id")).toString().trimmed();
     QJsonObject presentedGrantObj;
+    bool sawNonObjectGrant = false;
     if (grantMeta.isObject()) {
         presentedGrantObj = grantMeta.toObject();
-        presentedGrantId = presentedGrantObj.value(QStringLiteral("grant_id")).toString(presentedGrantId).trimmed();
     } else if (grantMeta.isString()) {
-        presentedGrantId = grantMeta.toString().trimmed();
+        const QString s = grantMeta.toString().trimmed();
+        const QJsonDocument doc = QJsonDocument::fromJson(s.toUtf8());
+        if (doc.isObject())
+            presentedGrantObj = doc.object();
+        else if (!s.isEmpty())
+            sawNonObjectGrant = true;
     }
-    if (presentedGrantId.isEmpty() && params.contains(QStringLiteral("grant_id")))
-        presentedGrantId = params.value(QStringLiteral("grant_id")).toString().trimmed();
+    if (!presentedGrantObj.isEmpty() || sawNonObjectGrant || !rawGrantIdHint.isEmpty()) {
+        if (presentedGrantObj.isEmpty())
+            return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("signed_runtime_grant_required"));
 
-    if (!presentedGrantId.isEmpty() || !presentedGrantObj.isEmpty()) {
-        std::optional<RuntimeGrant> parsedGrant;
-        if (!presentedGrantObj.isEmpty()) {
-            parsedGrant = RuntimeGrant::fromJson(presentedGrantObj);
-        } else {
-            const auto stored = m_grantStore->getGrant(presentedGrantId);
-            if (stored.has_value())
-                parsedGrant = RuntimeGrant::fromJson(stored->grantJson);
-        }
+        const std::optional<RuntimeGrant> parsedGrant = RuntimeGrant::fromJson(presentedGrantObj);
         if (!parsedGrant.has_value())
             return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("runtime_grant_invalid_or_missing"));
 
@@ -654,12 +725,40 @@ QJsonObject RocksDaemon::dispatchMcpRpc(
         verifyOpts.trustedPublicKeysB64 = {m_signer->ed25519PubkeyB64()};
         if (parsedGrant->subject.id == QLatin1String("herdr")
             || parsedGrant->scope.audience.startsWith(QLatin1String("herdr:"))) {
-            verifyOpts.requiredSubjectId = QStringLiteral("herdr");
-            if (!parsedGrant->scope.audience.isEmpty()) {
-                if (!herdr.active || herdr.paneId.isEmpty())
-                    return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("herdr_pane_context_required"));
-                verifyOpts.requiredAudience = QStringLiteral("herdr:") + herdr.paneId;
+            if (peer.callerLabel == QLatin1String("http-loopback"))
+                return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("herdr_http_loopback_forbidden"));
+            if (!parsedGrant->scope.audience.startsWith(QLatin1String("herdr:")))
+                return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("herdr_audience_required"));
+            const QString targetPaneId = parsedGrant->scope.audience.mid(6).trimmed();
+            if (!isValidHerdrPaneId(targetPaneId))
+                return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("herdr_audience_invalid"));
+
+            const QString daemonHerdrSock = !m_options.herdrSocketPath.trimmed().isEmpty()
+                                                ? QDir::cleanPath(m_options.herdrSocketPath.trimmed())
+                                                : HerdrContext::detect().socketPath;
+            if (!isVerifiedOwnerSocket(daemonHerdrSock))
+                return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("herdr_verification_required"));
+            if (peer.pid <= 0 || peer.startTimeTicks == 0)
+                return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("herdr_peer_identity_required"));
+
+            QString herdrErr;
+            const bool peerOk = m_herdrPeerVerifier
+                                    ? m_herdrPeerVerifier(daemonHerdrSock, peer.pid, peer.startTimeTicks, targetPaneId, &herdrErr)
+                                    : verifyPeerViaHerdrSocket(daemonHerdrSock, peer.pid, peer.startTimeTicks, targetPaneId, &herdrErr);
+            if (!peerOk) {
+                return makeJsonRpcError(
+                    id,
+                    kJsonRpcAccessDenied,
+                    herdrErr.isEmpty() ? QStringLiteral("herdr_pane_mismatch_or_unverified") : herdrErr);
             }
+
+            verifiedHerdr.active = true;
+            verifiedHerdr.paneId = targetPaneId;
+            verifiedHerdr.socketPath = daemonHerdrSock;
+            verifiedHerdr.socketVerified = true;
+
+            verifyOpts.requiredSubjectId = QStringLiteral("herdr");
+            verifyOpts.requiredAudience = QStringLiteral("herdr:") + targetPaneId;
         } else {
             verifyOpts.requiredSubjectId = QStringLiteral("mcp.sock");
         }
@@ -669,9 +768,8 @@ QJsonObject RocksDaemon::dispatchMcpRpc(
 
         if (method == QLatin1String("tools/call")) {
             const QString toolName = params.value(QStringLiteral("name")).toString().trimmed();
-            if (!isCapabilityPermittedByGrant(vr.capabilities, toolName, herdr)) {
+            if (!isCapabilityPermittedByGrant(vr.capabilities, toolName, verifiedHerdr))
                 return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("runtime_grant_capability_denied"));
-            }
         }
         boundGrantId = parsedGrant->grantId;
     }
@@ -696,7 +794,7 @@ QJsonObject RocksDaemon::dispatchMcpRpc(
 
     const QJsonObject resp = m_mcpServer->handleJsonRpc(request, ctx);
     if (method == QLatin1String("tools/call"))
-        recordMcpSideEffects(params.value(QStringLiteral("name")).toString().trimmed(), params.value(QStringLiteral("arguments")).toObject(), resp);
+        recordMcpSideEffects(params.value(QStringLiteral("name")).toString().trimmed(), params.value(QStringLiteral("arguments")).toObject(), resp, ctx.callerId);
     return resp;
 }
 
@@ -708,10 +806,13 @@ QJsonObject RocksDaemon::dispatchControlRpc(
 ) {
     if (!peer.verified || peer.uid != ::geteuid())
         return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("peer provenance verification failed"));
+    if (peer.isSandboxProcess || peer.isBrowserOrigin)
+        return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("sandboxed or browser peer denied access to control socket"));
 
     const bool isPrivilegedControl =
         method == QLatin1String("grants.mint")
         || method == QLatin1String("grants.revoke")
+        || method == QLatin1String("grants.list")
         || method == QLatin1String("gate.challenge")
         || method == QLatin1String("gate.resolve")
         || method == QLatin1String("elicitation.respond")
@@ -719,10 +820,7 @@ QJsonObject RocksDaemon::dispatchControlRpc(
         || method == QLatin1String("threads.upsert")
         || method == QLatin1String("daemon.shutdown");
 
-    if (isPrivilegedControl && (peer.isSandboxProcess || peer.isBrowserOrigin)) {
-        return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("sandboxed or browser peer denied access to privileged method"));
-    }
-    if (method == QLatin1String("gate.resolve") && !peer.isTrustedUiScope)
+    if (isPrivilegedControl && !peer.isTrustedUiScope)
         return makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("trusted UI scope required"));
 
     const QJsonObject p = params.toObject();
@@ -733,7 +831,8 @@ QJsonObject RocksDaemon::dispatchControlRpc(
                                                   {QStringLiteral("mcp"), m_mcpSocketPath},
                                                   {QStringLiteral("control"), m_controlSocketPath},
                                               });
-        obj.insert(QStringLiteral("loopback_tcp_enabled"), m_mcpServer ? m_mcpServer->isLoopbackListening() : false);
+        obj.insert(QStringLiteral("loopback_tcp_enabled"), isLoopbackHttpListening());
+        obj.insert(QStringLiteral("loopback_origin"), loopbackHttpOrigin());
         obj.insert(QStringLiteral("herdr"), HerdrContext::detect().toJson());
         obj.insert(QStringLiteral("agents_manifest"), m_bezzManifestPath);
         return makeJsonRpcResult(id, obj);
@@ -753,22 +852,30 @@ QJsonObject RocksDaemon::dispatchControlRpc(
     if (method == QLatin1String("gate.resolve"))
         return handleGateResolve(id, p, peer);
     if (method == QLatin1String("elicitation.list"))
-        return handleElicitationList(id);
+        return handleElicitationList(id, peer);
     if (method == QLatin1String("elicitation.respond")) {
+        const QString eid = p.value(QStringLiteral("elicitationId")).toString().trimmed();
+        if (!m_pendingElicitations.contains(eid))
+            return makeJsonRpcError(id, kJsonRpcInvalidParams, QStringLiteral("elicitation_not_found"));
+
+        const PendingElicitationRecord rec = m_pendingElicitations.value(eid);
         McpRequestContext ctx;
         ctx.provenance = peer;
         ctx.callerPid = peer.pid;
-        ctx.callerId = deriveCallerId(peer);
+        ctx.callerId = rec.callerId;
         const QJsonObject req{
             {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
             {QStringLiteral("id"), id},
             {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
             {QStringLiteral("params"), p},
         };
-        const QString eid = p.value(QStringLiteral("elicitationId")).toString().trimmed();
-        m_pendingElicitations.remove(eid);
-        emit pendingElicitationsChanged();
-        return m_mcpServer->handleJsonRpc(req, ctx);
+        const QJsonObject resp = m_mcpServer->handleJsonRpc(req, ctx);
+        if (!resp.contains(QStringLiteral("error"))
+            && resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(false)) {
+            m_pendingElicitations.remove(eid);
+            emit pendingElicitationsChanged();
+        }
+        return resp;
     }
     if (method == QLatin1String("policy.list"))
         return handlePolicyList(id, p);
@@ -796,11 +903,13 @@ QJsonObject RocksDaemon::handleGrantsMint(const QJsonValue &id, const QJsonObjec
     req.explicitGrantId = params.value(QStringLiteral("grant_id")).toString();
     req.issuerKind = QStringLiteral("omarchy-rocks");
     req.subjectId = params.value(QStringLiteral("subject_id")).toString().trimmed();
-    if (req.subjectId.isEmpty())
-        req.subjectId = herdr.active ? QStringLiteral("herdr") : QStringLiteral("mcp.sock");
-    req.missionId = params.value(QStringLiteral("mission_id")).toString(QStringLiteral("bezz-session")).trimmed();
     req.audience = params.value(QStringLiteral("audience")).toString().trimmed();
-    if (req.audience.isEmpty() && req.subjectId == QLatin1String("herdr") && !herdr.paneId.isEmpty())
+    if (req.subjectId.isEmpty())
+        req.subjectId = (req.audience.startsWith(QLatin1String("herdr:")) || (herdr.socketVerified && !herdr.paneId.isEmpty()))
+                            ? QStringLiteral("herdr")
+                            : QStringLiteral("mcp.sock");
+    req.missionId = params.value(QStringLiteral("mission_id")).toString(QStringLiteral("bezz-session")).trimmed();
+    if (req.audience.isEmpty() && req.subjectId == QLatin1String("herdr") && herdr.socketVerified && !herdr.paneId.isEmpty())
         req.audience = QStringLiteral("herdr:") + herdr.paneId;
     req.trustTier = params.value(QStringLiteral("trust_tier")).toString(QStringLiteral("T1")).trimmed();
     req.txnContextHash = params.value(QStringLiteral("txn_context_hash")).toString().trimmed();
@@ -1000,11 +1109,283 @@ QJsonObject RocksDaemon::handleMeshStatus(const QJsonValue &id) const {
     });
 }
 
-QJsonObject RocksDaemon::handleElicitationList(const QJsonValue &id) const {
+QJsonObject RocksDaemon::handleElicitationList(const QJsonValue &id, const PeerProvenance &peer) const {
     QJsonArray arr;
-    for (const auto &e : m_pendingElicitations)
-        arr.append(e.toJson());
+    const bool fullScope = peer.verified && peer.isTrustedUiScope;
+    for (const auto &rec : m_pendingElicitations) {
+        if (fullScope) {
+            arr.append(rec.spec.toJson());
+        } else {
+            arr.append(QJsonObject{
+                {QStringLiteral("mode"), rec.spec.mode},
+                {QStringLiteral("message"), rec.spec.message},
+                {QStringLiteral("redacted"), true},
+            });
+        }
+    }
     return makeJsonRpcResult(id, QJsonObject{{QStringLiteral("elicitations"), arr}});
+}
+
+QString RocksDaemon::loopbackHttpOrigin() const {
+    return isLoopbackHttpListening()
+               ? QStringLiteral("http://127.0.0.1:%1").arg(m_loopbackHttpServer->serverPort())
+               : QString();
+}
+
+bool RocksDaemon::startLoopbackHttpIfOptedIn() {
+    if (isLoopbackHttpListening())
+        return true;
+    if (m_identity.readEnv(QStringLiteral("ENABLE_LOOPBACK_TCP")) != QLatin1String("1"))
+        return false;
+
+    const QString effDataDir = m_options.dataDir.isEmpty() ? FsUtil::xdgDataDir(m_identity.appId) : m_options.dataDir;
+    const QString effStateDir = m_options.stateDir.isEmpty() ? FsUtil::xdgStateDir(m_identity.appId) : m_options.stateDir;
+
+    QString tok = m_identity.readEnv(QStringLiteral("TOKEN"));
+    if (tok.isEmpty()) {
+        const QString tokPath = effDataDir + QStringLiteral("/agent-os-token");
+        if (const auto existing = FsUtil::readOwnedFileStrict(tokPath, /*requireOwnerOnlyMode=*/true, 4096); existing.has_value()) {
+            const QString trimmed = QString::fromUtf8(*existing).trimmed();
+            if (trimmed.size() >= 32)
+                tok = trimmed;
+        }
+        if (tok.isEmpty()) {
+            tok = QString::fromLatin1(randomBytes(32).toHex());
+            FsUtil::ensurePrivateDir0700(effDataDir);
+            FsUtil::writeAtomicFile(tokPath, tok.toUtf8() + '\n', /*ownerOnly=*/true);
+        }
+    }
+    m_loopbackToken = tok;
+
+    if (!m_loopbackHttpServer) {
+        m_loopbackHttpServer = new QTcpServer(this);
+        connect(m_loopbackHttpServer, &QTcpServer::newConnection, this, [this] {
+            while (m_loopbackHttpServer && m_loopbackHttpServer->hasPendingConnections()) {
+                if (QTcpSocket *sock = m_loopbackHttpServer->nextPendingConnection())
+                    handleLoopbackHttpConnection(sock);
+            }
+        });
+    }
+    if (!m_loopbackHttpServer->listen(QHostAddress::LocalHost, 0))
+        return false;
+
+    FsUtil::ensurePrivateDir0700(effStateDir);
+    const QJsonObject rtObj{
+        {QStringLiteral("port"), static_cast<int>(m_loopbackHttpServer->serverPort())},
+        {QStringLiteral("origin"), loopbackHttpOrigin()},
+        {QStringLiteral("pid"), static_cast<qint64>(::getpid())},
+    };
+    FsUtil::writeAtomicFile(
+        effStateDir + QStringLiteral("/runtime.json"),
+        QJsonDocument(rtObj).toJson(QJsonDocument::Compact),
+        /*ownerOnly=*/true);
+    return true;
+}
+
+void RocksDaemon::stopLoopbackHttp() {
+    if (m_loopbackHttpServer) {
+        if (m_loopbackHttpServer->isListening())
+            m_loopbackHttpServer->close();
+        m_loopbackHttpServer->deleteLater();
+        m_loopbackHttpServer = nullptr;
+    }
+    if (!m_loopbackToken.isEmpty()) {
+        OPENSSL_cleanse(m_loopbackToken.data(), static_cast<size_t>(m_loopbackToken.size()) * sizeof(QChar));
+        m_loopbackToken.clear();
+    }
+    if (!m_options.stateDir.isEmpty())
+        QFile::remove(m_options.stateDir + QStringLiteral("/runtime.json"));
+    if (m_mcpServer)
+        m_mcpServer->stopLoopbackHttp();
+}
+
+void RocksDaemon::handleLoopbackHttpConnection(QTcpSocket *socket) {
+    if (!m_loopbackHttpServer || m_loopbackHttpServer->findChildren<QTcpSocket *>().size() > kMaxLoopbackSockets) {
+        socket->disconnectFromHost();
+        socket->deleteLater();
+        return;
+    }
+    auto buf = std::make_shared<QByteArray>();
+    auto *idleTimer = new QTimer(socket);
+    idleTimer->setSingleShot(true);
+    idleTimer->setInterval(kHttpIdleTimeoutMs);
+    connect(idleTimer, &QTimer::timeout, socket, [socket] { socket->disconnectFromHost(); });
+    idleTimer->start();
+
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket, buf, idleTimer] {
+        idleTimer->start();
+        const qsizetype maxAllowed = kMaxHttpHeaderBytes + kMaxHttpBodyBytes + 16;
+        const qsizetype remaining = maxAllowed - buf->size();
+        if (remaining > 0)
+            buf->append(socket->read(remaining));
+        const qsizetype headerEnd = buf->indexOf("\r\n\r\n");
+        if (headerEnd < 0) {
+            if (buf->size() > kMaxHttpHeaderBytes) {
+                disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                sendLoopbackHttpJson(socket, 431, "Request Header Fields Too Large", R"({"error":"headers_too_large"})");
+                socket->disconnectFromHost();
+            }
+            return;
+        }
+        const QByteArray head = buf->left(headerEnd);
+        int contentLength = 0;
+        bool seenContentLength = false;
+        for (const QByteArray &rawLine : head.split('\n')) {
+            const QByteArray line = rawLine.trimmed();
+            const QByteArray low = line.toLower();
+            if (low.startsWith("transfer-encoding:")) {
+                disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                sendLoopbackHttpJson(socket, 400, "Bad Request", R"({"error":"transfer_encoding_unsupported"})");
+                return;
+            }
+            if (low.startsWith("content-length:")) {
+                if (seenContentLength) {
+                    disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                    sendLoopbackHttpJson(socket, 400, "Bad Request", R"({"error":"duplicate_content_length"})");
+                    return;
+                }
+                seenContentLength = true;
+                bool okLen = false;
+                const qint64 parsed = line.mid(15).trimmed().toLongLong(&okLen);
+                if (!okLen || parsed < 0 || parsed > kMaxHttpBodyBytes) {
+                    disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+                    sendLoopbackHttpJson(socket, 413, "Payload Too Large", R"({"error":"payload_too_large"})");
+                    return;
+                }
+                contentLength = static_cast<int>(parsed);
+            }
+        }
+        if (buf->size() < headerEnd + 4 + contentLength)
+            return;
+        disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+        const QByteArray rawReq = buf->left(headerEnd + 4 + contentLength);
+        buf->clear();
+        processLoopbackHttpRequest(socket, rawReq);
+    });
+    connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+}
+
+void RocksDaemon::processLoopbackHttpRequest(QTcpSocket *socket, const QByteArray &rawRequest) {
+    const qsizetype headerEnd = rawRequest.indexOf("\r\n\r\n");
+    const QList<QByteArray> headerLines = rawRequest.left(headerEnd).split('\n');
+    const QByteArray body = rawRequest.mid(headerEnd + 4);
+
+    const QList<QByteArray> reqLine = headerLines.isEmpty() ? QList<QByteArray>{} : headerLines.first().trimmed().split(' ');
+    const QByteArray method = reqLine.size() > 0 ? reqLine[0] : QByteArray();
+    const QByteArray path = reqLine.size() > 1 ? reqLine[1] : QByteArray();
+
+    QByteArray authHeader;
+    QByteArray hostHeader;
+    QByteArray sessionHeader;
+    QByteArray protoHeader;
+    bool seenHost = false;
+    bool seenOrigin = false;
+
+    for (int i = 1; i < headerLines.size(); ++i) {
+        const QByteArray line = headerLines[i].trimmed();
+        const QByteArray low = line.toLower();
+        if (low.startsWith("authorization:")) {
+            authHeader = line.mid(14).trimmed();
+        } else if (low.startsWith("host:")) {
+            if (seenHost) {
+                sendLoopbackHttpJson(socket, 400, "Bad Request", R"({"error":"duplicate_host"})");
+                return;
+            }
+            seenHost = true;
+            hostHeader = line.mid(5).trimmed();
+        } else if (low.startsWith("origin:")) {
+            seenOrigin = true;
+        } else if (low.startsWith("mcp-session-id:")) {
+            sessionHeader = line.mid(15).trimmed();
+        } else if (low.startsWith("mcp-protocol-version:")) {
+            protoHeader = line.mid(21).trimmed();
+        }
+    }
+
+    const quint16 boundPort = m_loopbackHttpServer ? m_loopbackHttpServer->serverPort() : 0;
+    if (!McpServer::isLoopbackHostHeader(hostHeader, boundPort)) {
+        sendLoopbackHttpJson(socket, 403, "Forbidden", R"({"error":"invalid_host"})");
+        return;
+    }
+    if (seenOrigin) {
+        sendLoopbackHttpJson(socket, 403, "Forbidden", R"({"error":"browser_origin_forbidden"})");
+        return;
+    }
+
+    if (method == "GET" && path == "/health") {
+        const QJsonObject ok{{QStringLiteral("ok"), true}, {QStringLiteral("service"), m_identity.appId}};
+        sendLoopbackHttpJson(socket, 200, "OK", QJsonDocument(ok).toJson(QJsonDocument::Compact));
+        return;
+    }
+
+    const QByteArray expectedAuth = QByteArray("Bearer ") + m_loopbackToken.toUtf8();
+    if (m_loopbackToken.isEmpty() || !FsUtil::constantTimeEquals(authHeader, expectedAuth)) {
+        sendLoopbackHttpJson(socket, 401, "Unauthorized", R"({"error":"unauthorized"})");
+        return;
+    }
+
+    if (method != "POST" || (path != "/mcp" && path != "/api/mcp")) {
+        sendLoopbackHttpJson(socket, 404, "Not Found", R"({"error":"not_found"})");
+        return;
+    }
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(body, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        sendLoopbackHttpJson(socket, 400, "Bad Request", R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse_error"}})");
+        return;
+    }
+
+    const QJsonObject req = doc.object();
+    PeerProvenance httpPeer = PeerProvenance::inspectPid(::getpid(), ::geteuid(), -1, ::getgid(), true, {});
+    httpPeer.verified = true;
+    httpPeer.isTrustedUiScope = false;
+    httpPeer.callerLabel = QStringLiteral("http-loopback");
+
+    const QJsonObject resp = dispatchMcpRpc(
+        req,
+        httpPeer,
+        QString::fromUtf8(protoHeader),
+        QString::fromUtf8(sessionHeader));
+    if (!req.contains(QStringLiteral("id")) || resp.isEmpty()) {
+        sendLoopbackHttpJson(socket, 202, "Accepted", "");
+        return;
+    }
+
+    const QJsonObject resObj = resp.value(QStringLiteral("result")).toObject();
+    const QByteArray outSess = resObj.value(QStringLiteral("sessionId")).toString().toUtf8();
+    const QByteArray outProto = resObj.value(QStringLiteral("protocolVersion")).toString().toUtf8();
+    sendLoopbackHttpJson(
+        socket,
+        200,
+        "OK",
+        QJsonDocument(resp).toJson(QJsonDocument::Compact),
+        outSess.isEmpty() ? sessionHeader : outSess,
+        outProto.isEmpty() ? protoHeader : outProto);
+}
+
+void RocksDaemon::sendLoopbackHttpJson(
+    QTcpSocket *socket,
+    int statusCode,
+    const QByteArray &statusText,
+    const QByteArray &body,
+    const QByteArray &sessionHeader,
+    const QByteArray &protocolVersionHeader
+) {
+    QByteArray resp;
+    resp += "HTTP/1.1 " + QByteArray::number(statusCode) + " " + statusText + "\r\n";
+    resp += "Content-Type: application/json; charset=utf-8\r\n";
+    resp += "Cache-Control: no-store\r\n";
+    if (!sessionHeader.isEmpty())
+        resp += "Mcp-Session-Id: " + sessionHeader + "\r\n";
+    if (!protocolVersionHeader.isEmpty())
+        resp += "Mcp-Protocol-Version: " + protocolVersionHeader + "\r\n";
+    resp += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+    resp += "Connection: close\r\n\r\n";
+    resp += body;
+    socket->write(resp);
+    socket->flush();
+    socket->disconnectFromHost();
 }
 
 bool RocksDaemon::writeBezzAgentManifest(QString *errorOut) {
