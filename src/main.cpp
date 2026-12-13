@@ -26,6 +26,7 @@
 #include "agent/mcp_loopback.h"
 #include "backend.h"
 #include "cast/cast_manager.h"
+#include "daemon/rocks_cli.h"
 #include "platform/app_identity.h"
 #include "platform/desktop_window_controller.h"
 #include "platform/fractal_backdrop.h"
@@ -137,13 +138,17 @@ bool migrateLegacyAimvcData(const AppIdentity &identity) {
 int main(int argc, char *argv[]) {
     const AppIdentity identity;
 
-    // Headless single-binary MCP stdio bridge (`agy mcp add omarchy-rocks omarchy-rocks --mcp-bridge`).
+    // Headless pure-QCoreApplication entrypoints (zero Wayland/GUI required):
+    //   omarchy-rocks --daemon
+    //   omarchy-rocks acp
+    //   omarchy-rocks --mcp-bridge
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--mcp-bridge") == 0) {
-            QCoreApplication bridgeApp(argc, argv);
-            bridgeApp.setApplicationName(identity.appId);
-            return McpLoopbackServer::runStdioBridge(identity);
-        }
+        if (std::strcmp(argv[i], "--daemon") == 0)
+            return omarchy::daemon::runDaemonCli(argc, argv);
+        if ((i == 1 && std::strcmp(argv[i], "acp") == 0) || std::strcmp(argv[i], "--acp") == 0)
+            return omarchy::daemon::runAcpBridgeCli(argc, argv);
+        if (std::strcmp(argv[i], "--mcp-bridge") == 0)
+            return omarchy::daemon::runMcpBridgeCli(argc, argv);
         // Allow `--help` / `--version` in headless SSH/CI shells with no display.
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
             || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
@@ -180,9 +185,12 @@ int main(int argc, char *argv[]) {
                                   QStringLiteral("Tune directly to a channel ID (e.g. mvc-live)."),
                                   QStringLiteral("id"));
     QCommandLineOption bridgeOpt(QStringLiteral("mcp-bridge"),
-                                 QStringLiteral("Run stdio <-> loopback HTTP MCP bridge for Omarchy OS agents."));
+                                 QStringLiteral("Run stdio <-> MCP bridge for Omarchy OS agents."));
+    QCommandLineOption daemonOpt(QStringLiteral("daemon"),
+                                 QStringLiteral("Run single-owner headless daemon (acp.sock, mcp.sock, control.sock)."));
     parser.addOption(channelOpt);
     parser.addOption(bridgeOpt);
+    parser.addOption(daemonOpt);
     parser.addPositionalArgument(
         QStringLiteral("uri"),
         QStringLiteral("Optional omarchy-rocks:// or aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
@@ -261,6 +269,11 @@ int main(int argc, char *argv[]) {
     if (!lookMode)
         mpris.registerOnSessionBus();
 
+    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, [&mpris, &bezz] {
+        mpris.setPrivacyRedacted(bezz.privacyShieldActive());
+    });
+    mpris.setPrivacyRedacted(bezz.privacyShieldActive());
+
     auto syncIdle = [&idleInhibitor, &backend] {
         idleInhibitor.setActive(backend.playing());
     };
@@ -316,6 +329,7 @@ int main(int argc, char *argv[]) {
 
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/"));
+    engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
@@ -330,6 +344,7 @@ int main(int argc, char *argv[]) {
         return 1;
 
     if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        bezz.setTrustedUiWindow(window);
         QObject::connect(&backend, &Backend::raiseWindowRequested, window, [window, &desktopWin] {
             window->show();
             window->raise();

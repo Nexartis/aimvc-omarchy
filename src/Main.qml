@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import QtQuick.Window
 import OmarchyUI
+import Omarchy.UI 1.0 as KitUI
 import "views"
 
 Basic.ApplicationWindow {
@@ -26,6 +27,18 @@ Basic.ApplicationWindow {
 
     Binding {
         target: Tokens
+        property: "uiScale"
+        value: Math.max(0.76, Math.min(1.55, win.responsiveScale * backend.uiZoom))
+    }
+
+    Binding {
+        target: KitUI.Tokens
+        property: "themeSource"
+        value: theme
+    }
+
+    Binding {
+        target: KitUI.Tokens
         property: "uiScale"
         value: Math.max(0.76, Math.min(1.55, win.responsiveScale * backend.uiZoom))
     }
@@ -89,6 +102,7 @@ Basic.ApplicationWindow {
                                       || playlistEditorSheet.opened || sharePlaylistSheet.opened
                                       || importPlaylistSheet.opened || enrollSheet.opened
                                       || castSheet.opened || shareVideoSheet.opened
+                                      || bezz.hasPendingExceptionGate || bezz.hasPendingElicitation
     readonly property bool typing: modalOpen || glassDrawer.typingActive
     readonly property bool shouldShowHud: {
         if (modalOpen || compactShell || zenMode)
@@ -240,7 +254,9 @@ Basic.ApplicationWindow {
             liquidDock.openToDrawer("bezz")
             bezz.surpriseMe()
         } else if (actionId === "bezzGrant") {
-            bezzConsentSheet.open()
+            bezzConsentSheet.openOnTab("permissions")
+        } else if (actionId === "agentsTrust") {
+            bezzConsentSheet.openOnTab("trust")
         } else if (actionId === "enroll") {
             enrollSheet.open()
         } else if (actionId === "resetVolume") {
@@ -986,11 +1002,100 @@ Basic.ApplicationWindow {
         onExecuteAction: function(actionId, payload) { win.runPaletteAction(actionId, payload) }
     }
 
-    // 7b. Bezz OS Agent Permission Grant Sheet.
+    // 7b. Bezz OS Agent Permission Grant & Agents/Trust Sheet.
     BezzConsentSheet {
         id: bezzConsentSheet
         objectName: "bezzConsentSheet"
         rightToLeft: win.rightToLeft
+    }
+
+    // 7b2. Non-spoofable Single-Surface ActionGate ExceptionGateSheet (trusted UI only, 400ms arming).
+    Rectangle {
+        id: exceptionGateOverlay
+        objectName: "exceptionGateOverlay"
+        parent: Basic.Overlay.overlay
+        x: 0
+        y: 0
+        width: win.width
+        height: win.height
+        z: 950
+        visible: bezz.hasPendingExceptionGate
+        color: theme.light ? "#58000000" : "#98000000"
+
+        onVisibleChanged: {
+            if (visible) {
+                Qt.callLater(function() { exceptionGateSheet.forceActiveFocus() })
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+        }
+
+        KitUI.ExceptionGateSheet {
+            id: exceptionGateSheet
+            objectName: "exceptionGateSheet"
+            anchors.centerIn: parent
+            width: Math.min(448, Math.max(300, win.width - 28))
+            visible: exceptionGateOverlay.visible
+            title: bezz.pendingExceptionGate.title || qsTr("Confirm Security Exception")
+            reason: bezz.pendingExceptionGate.reason || qsTr("Explicit operator approval is required to proceed.")
+            proposalId: bezz.pendingExceptionGate.challengeId || ""
+            nonce: bezz.pendingExceptionGate.nonce || ""
+            riskClass: bezz.pendingExceptionGate.riskClass || "destructive"
+            targetContext: bezz.pendingExceptionGate.contextId || "personal"
+            scopeText: bezz.pendingExceptionGate.scope || ""
+            digestShort: bezz.pendingExceptionGate.digestShort || ""
+            errorMessage: bezz.pendingExceptionGate.error || ""
+            busy: bezz.pendingExceptionGateBusy
+            onApproved: function(proposalId, nonce, authMethod) {
+                bezz.approveExceptionGate(proposalId, nonce, authMethod)
+            }
+            onDenied: function(proposalId, nonce) {
+                bezz.denyExceptionGate(proposalId, nonce)
+            }
+            onCancelRequested: bezz.cancelExceptionGate(exceptionGateSheet.proposalId)
+            onMinimizeRequested: bezz.cancelExceptionGate(exceptionGateSheet.proposalId)
+        }
+    }
+
+    // 7b3. Benign Form / URL InlineElicitation Overlay (strictly separated from ExceptionGateSheet).
+    Rectangle {
+        id: inlineElicitationOverlay
+        objectName: "inlineElicitationOverlay"
+        parent: Basic.Overlay.overlay
+        x: 0
+        y: 0
+        width: win.width
+        height: win.height
+        z: 940
+        visible: !bezz.hasPendingExceptionGate && bezz.hasPendingElicitation
+        color: theme.light ? "#48000000" : "#78000000"
+
+        MouseArea {
+            anchors.fill: parent
+        }
+
+        KitUI.InlineElicitation {
+            id: inlineElicitationSheet
+            objectName: "inlineElicitationSheet"
+            anchors.centerIn: parent
+            width: Math.min(416, Math.max(300, win.width - 28))
+            visible: inlineElicitationOverlay.visible
+            elicitationId: bezz.pendingElicitation.elicitationId || ""
+            mode: bezz.pendingElicitation.mode || "form"
+            title: bezz.pendingElicitation.title || qsTr("Agent Input Requested")
+            message: bezz.pendingElicitation.message || ""
+            requestedSchema: bezz.pendingElicitation.requestedSchema || ({})
+            url: bezz.pendingElicitation.url || ""
+            busy: bezz.pendingElicitationBusy
+            onResponded: function(elicitationId, action, content) {
+                bezz.respondElicitation(elicitationId, action, content)
+            }
+            onOpenUrlRequested: function(url) {
+                Qt.openUrlExternally(url)
+            }
+        }
     }
 
     // 7c. Playlist Studio Editor Sheet (double-click any Smart Playlist or press E).

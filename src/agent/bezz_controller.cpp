@@ -3,13 +3,23 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QQuickWindow>
 #include <QRegularExpression>
 #include <QThread>
+#include <unistd.h>
 
 #include "backend.h"
 #include "cast/cast_manager.h"
+#include "daemon/rocks_daemon.h"
+#include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
+#include "omarchy_kit/agent_mesh/mesh_client.hpp"
+#include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
+#include "omarchy_kit/core/fs_util.hpp"
+#include "omarchy_kit/core/unix_json_rpc_transport.hpp"
+#include "omarchy_kit/crypto/pqc_primitives.hpp"
 #include "platform/fs_util.h"
 #include "platform/skin_manager.h"
 #include "playlist_codec.h"
@@ -91,14 +101,36 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
                                bool startServer, const QString &omarchyDefaultsDir, QObject *parent)
     : QObject(parent),
       m_backend(backend),
+      m_stateDir(stateDir.isEmpty() ? omarchy::fs::xdgStateDir(AppIdentity{}.appId) : stateDir),
       m_dataDir(dataDir.isEmpty() ? defaultDataDir() : dataDir),
       m_mockHost(mockHost),
       m_startServer(startServer),
       m_osAgentWatcher(omarchyDefaultsDir),
       m_consentStore(backend ? backend->configDir() : QDir::tempPath()),
-      m_mcp(m_identity, stateDir, m_dataDir),
+      m_mcp(m_identity, m_stateDir, m_dataDir),
       m_acp(m_identity),
       m_cli(m_identity) {
+    const bool effectiveMock = m_mockHost || m_identity.readEnvVar(m_identity.envMockVar) == QLatin1String("1");
+    const QString envRuntime = m_identity.readEnv(QStringLiteral("RUNTIME_DIR"));
+    m_runtimeDir = !envRuntime.isEmpty()
+                       ? envRuntime
+                       : (effectiveMock ? (m_stateDir + QStringLiteral("/runtime"))
+                                        : OmarchyKit::Core::FsUtil::xdgRuntimeDir(m_identity.appId));
+    const QString envAgents = m_identity.readEnv(QStringLiteral("AGENTS_DIR"));
+    m_agentsDir = !envAgents.isEmpty()
+                      ? envAgents
+                      : (effectiveMock ? (m_stateDir + QStringLiteral("/agents.d"))
+                                       : OmarchyKit::AgentMesh::AgentsDirProjection::defaultAgentsDir());
+    const QString envLock = m_identity.readEnv(QStringLiteral("PRIVACY_LOCK_DIR"));
+    m_lockDir = !envLock.isEmpty()
+                    ? envLock
+                    : (effectiveMock ? (m_stateDir + QStringLiteral("/privacy-shield.d"))
+                                     : OmarchyKit::AgentMesh::PrivacyShieldLock::defaultLockDir());
+    const QString envMeshSock = qEnvironmentVariable("OMARCHY_MESH_SOCK").trimmed();
+    m_meshSocketPath = !envMeshSock.isEmpty()
+                           ? envMeshSock
+                           : (effectiveMock ? QString() : OmarchyKit::AgentMesh::MeshClient::resolveSocketPath());
+
     m_consent = m_consentStore.read();
     m_drivingMode = m_consent.defaultMode.isEmpty() ? QStringLiteral("codrive") : m_consent.defaultMode;
     if (m_mockHost) {
@@ -108,13 +140,33 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
         m_hostInfo.defaultLocalModel = m_osAgentWatcher.defaultLocalModel();
     }
 
+    initTrustAndDaemonSubsystem();
+
     m_mcp.setTools(mcpToolSpecs());
     m_mcp.setAsyncToolHandler(
         [this](const QString &name, const QJsonObject &args, McpLoopbackServer::ToolResponder respond) {
             invokeMcpToolAsync(name, args, std::move(respond));
         });
+    connect(&m_mcp, &McpLoopbackServer::exceptionGateTriggered, this,
+            [this](const QString &challengeId, const QString &toolName, const QJsonObject &args) {
+                queueExceptionGateFromActionGate(challengeId, toolName, args);
+            });
+    connect(&m_mcp, &McpLoopbackServer::elicitationTriggered, this, [this](const QJsonObject &elicObj) {
+        m_pendingElicitation = elicObj.toVariantMap();
+        emit pendingElicitationChanged();
+    });
     if (m_startServer && (m_mockHost || m_consent.isGranted()))
         m_mcp.start();
+
+    m_meshPollTimer.setInterval(3000);
+    connect(&m_meshPollTimer, &QTimer::timeout, this, [this] {
+        if ((!m_meshSocketPath.isEmpty() && QFileInfo::exists(m_meshSocketPath))
+            || (!m_lockDir.isEmpty() && QFileInfo::exists(m_lockDir))) {
+            refreshTrustState();
+        }
+    });
+    if (!m_mockHost)
+        m_meshPollTimer.start();
 
     // Live OS default agent watcher (~/.config/omarchy/defaults/agent).
     connect(&m_osAgentWatcher, &OmarchyAgentWatcher::changed, this, [this] {
@@ -287,6 +339,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
 }
 
 BezzController::~BezzController() {
+    m_meshPollTimer.stop();
     if (m_probeLifecycle) {
         std::lock_guard<std::mutex> lock(m_probeLifecycle->mu);
         m_probeLifecycle->destroyed = true;
@@ -297,6 +350,15 @@ BezzController::~BezzController() {
         if (m_probeThread->isRunning())
             m_probeThread->wait(4000);
     }
+    m_mcp.stop();
+    m_mcp.setStore(nullptr);
+    m_mcp.setActionGate(nullptr);
+    m_daemon.reset();
+    m_localActionGate.reset();
+    m_localGrantStore.reset();
+    m_localSigner.reset();
+    m_localIdentity.reset();
+    m_localStore.close();
 }
 
 void BezzController::setCastManager(CastManager *castManager) {
@@ -2157,4 +2219,894 @@ void BezzController::appendChat(const QString &sender, const QString &text, cons
     while (m_chatEntries.size() > 60)
         m_chatEntries.removeFirst();
     emit chatChanged();
+}
+
+bool BezzController::loopbackTcpEnabled() const {
+    return m_identity.readEnv(QStringLiteral("ENABLE_LOOPBACK_TCP")) == QLatin1String("1");
+}
+
+void BezzController::setTrustedUiWindow(QQuickWindow *window, bool forceTrustedInTests) {
+    m_trustedUiWindow = window;
+    m_forceTrustedUiInTests = forceTrustedInTests;
+}
+
+void BezzController::setMeshSocketPath(const QString &socketPath) {
+    m_meshSocketPath = socketPath.trimmed();
+    refreshTrustState();
+}
+
+void BezzController::setPrivacyLockDir(const QString &lockDir) {
+    m_lockDir = lockDir.trimmed();
+    refreshTrustState();
+}
+
+void BezzController::setAgentsDir(const QString &agentsDir) {
+    m_agentsDir = agentsDir.trimmed();
+    if (m_daemon && m_daemon->isRunning())
+        (void)m_daemon->writeBezzAgentManifest();
+    syncManifestAndCardSummary();
+    emit trustStateChanged();
+}
+
+void BezzController::setRuntimeDir(const QString &runtimeDir) {
+    m_runtimeDir = runtimeDir.trimmed();
+}
+
+OmarchyKit::AgentMesh::ActionGate *BezzController::activeActionGate() {
+    if (m_daemon && m_daemon->isRunning())
+        return &m_daemon->actionGate();
+    return m_localActionGate.get();
+}
+
+OmarchyKit::AgentMesh::RuntimeGrantStore *BezzController::activeGrantStore() {
+    if (m_daemon && m_daemon->isRunning())
+        return &m_daemon->grantStore();
+    return m_localGrantStore.get();
+}
+
+const OmarchyKit::Crypto::ReceiptSigner *BezzController::activeSigner() const {
+    if (m_daemon && m_daemon->isRunning())
+        return &m_daemon->receiptSigner();
+    return m_localSigner.get();
+}
+
+void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server, OmarchyKit::AgentMesh::ActionGate *gate) {
+    using namespace OmarchyKit::AgentMesh;
+    static const QSet<QString> kReadOnly{
+        QStringLiteral("bezz_get_state"),
+        QStringLiteral("bezz_list_channels"),
+        QStringLiteral("bezz_search_sources"),
+        QStringLiteral("bezz_get_playlist"),
+        QStringLiteral("bezz_search_community_playlists"),
+        QStringLiteral("bezz_monitor_community_feed"),
+        QStringLiteral("bezz_list_cast_targets"),
+    };
+    static const QSet<QString> kOpenWorld{
+        QStringLiteral("bezz_search_sources"),
+        QStringLiteral("bezz_expand_playlist"),
+        QStringLiteral("bezz_search_community_playlists"),
+        QStringLiteral("bezz_import_community_playlist"),
+        QStringLiteral("bezz_publish_playlist"),
+        QStringLiteral("bezz_rate_community_playlist"),
+        QStringLiteral("bezz_comment_community_playlist"),
+        QStringLiteral("bezz_monitor_community_feed"),
+    };
+
+    QPointer<BezzController> self(this);
+    const QJsonArray specs = mcpToolSpecs();
+    for (const QJsonValue &val : specs) {
+        const QJsonObject obj = val.toObject();
+        const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
+        if (name.isEmpty())
+            continue;
+
+        McpToolSpec spec;
+        spec.name = name;
+        spec.description = obj.value(QStringLiteral("description")).toString();
+        spec.inputSchema = obj.value(QStringLiteral("inputSchema")).toObject();
+        spec.readOnlyHint = kReadOnly.contains(name);
+        spec.openWorldHint = kOpenWorld.contains(name);
+        spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
+                                || name == QLatin1String("bezz_merge_playlists"));
+        spec.gateTier = (name == QLatin1String("bezz_remove_channel"))
+                            ? GateTier::ExceptionGate
+                            : GateTier::AutoAllow;
+
+        server.registerTool(spec, [self, gate](const QString &toolName, const QJsonObject &args, const McpRequestContext &ctx) -> McpToolOutcome {
+            if (!self) {
+                return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}}, true);
+            }
+            if (toolName == QLatin1String("bezz_merge_playlists") && args.value(QStringLiteral("removeSource")).toBool(false)) {
+                if (!gate) {
+                    return McpServer::makeCompleted({
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("exception_gate_unavailable")},
+                        {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
+                    }, true);
+                }
+                const GateVerdict spoof = gate->checkMcpToolCallSpoofGuard(
+                    GateTier::ExceptionGate, toolName, args, ctx.provenance);
+                if (!spoof.allowed) {
+                    const GateChallenge ch = gate->createChallenge(GateChallengeRequest{
+                        GateTier::ExceptionGate,
+                        toolName,
+                        QStringLiteral("destructive"),
+                        QStringLiteral("personal"),
+                        QStringLiteral("mcp.tool:") + toolName,
+                        QStringLiteral("Trusted UI approval required for destructive merge"),
+                        args,
+                    });
+                    self->queueExceptionGateFromActionGate(ch.challengeId, toolName, args);
+                    return McpServer::makeCompleted({
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("error"), QStringLiteral("exception_gate_required")},
+                        {QStringLiteral("challenge_id"), ch.challengeId},
+                        {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
+                    }, true);
+                }
+            }
+
+            if (toolName == QLatin1String("bezz_create_smart_channel")
+                && args.value(QStringLiteral("title")).toString().trimmed().isEmpty()
+                && !args.value(QStringLiteral("items")).toArray().isEmpty()) {
+                QString acceptedTitle;
+                for (const McpInputResponse &resp : ctx.inputResponses) {
+                    if (resp.action == QLatin1String("accept")) {
+                        acceptedTitle = resp.content.value(QStringLiteral("title")).toString().trimmed();
+                        if (!acceptedTitle.isEmpty())
+                            break;
+                    } else if (resp.action == QLatin1String("decline") || resp.action == QLatin1String("cancel")) {
+                        return McpServer::makeCompleted({
+                            {QStringLiteral("ok"), false},
+                            {QStringLiteral("error"), QStringLiteral("operator_declined_elicitation")},
+                        }, true);
+                    }
+                }
+                if (acceptedTitle.isEmpty()) {
+                    const QJsonObject schema{
+                        {QStringLiteral("type"), QStringLiteral("object")},
+                        {QStringLiteral("properties"),
+                         QJsonObject{
+                             {QStringLiteral("title"),
+                              QJsonObject{
+                                  {QStringLiteral("type"), QStringLiteral("string")},
+                                  {QStringLiteral("title"), QStringLiteral("Channel Title")},
+                                  {QStringLiteral("description"), QStringLiteral("Name for the new Smart Channel")},
+                              }},
+                         }},
+                        {QStringLiteral("required"), QJsonArray{QStringLiteral("title")}},
+                    };
+                    McpToolOutcome el = McpServer::makeFormElicitation(
+                        QStringLiteral("Provide a title for this Smart Channel"), schema);
+                    self->m_pendingElicitation = el.elicitation.toJson().toVariantMap();
+                    emit self->pendingElicitationChanged();
+                    return el;
+                }
+                QJsonObject updatedArgs = args;
+                updatedArgs.insert(QStringLiteral("title"), acceptedTitle);
+                std::optional<QJsonObject> resultOut;
+                QEventLoop loop;
+                QTimer timer;
+                timer.setSingleShot(true);
+                QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+                timer.start(15000);
+                self->invokeMcpToolAsync(toolName, updatedArgs, [&resultOut, &loop](const QJsonObject &res) {
+                    resultOut = res;
+                    if (loop.isRunning())
+                        loop.quit();
+                });
+                if (!resultOut.has_value())
+                    loop.exec();
+                if (!resultOut.has_value())
+                    return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("tool_timeout")}}, true);
+                return McpServer::makeCompleted(*resultOut, !resultOut->value(QStringLiteral("ok")).toBool(true));
+            }
+
+            std::optional<QJsonObject> resultOut;
+            QEventLoop loop;
+            QTimer timer;
+            timer.setSingleShot(true);
+            QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+            timer.start(15000);
+            self->invokeMcpToolAsync(toolName, args, [&resultOut, &loop](const QJsonObject &res) {
+                resultOut = res;
+                if (loop.isRunning())
+                    loop.quit();
+            });
+            if (!resultOut.has_value())
+                loop.exec();
+            if (!resultOut.has_value())
+                return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("tool_timeout")}}, true);
+            return McpServer::makeCompleted(*resultOut, !resultOut->value(QStringLiteral("ok")).toBool(true));
+        });
+    }
+}
+
+OmarchyKit::AgentMesh::AcpServer::PromptHandler BezzController::createAcpPromptHandler() {
+    QPointer<BezzController> self(this);
+    return [self](
+               const OmarchyKit::AgentMesh::AcpSessionState &session,
+               const QJsonArray &promptBlocks,
+               const OmarchyKit::AgentMesh::AcpServer::ChunkEmitter &emitChunk,
+               const OmarchyKit::AgentMesh::AcpServer::PermissionRequester &requestPermission,
+               std::function<void(bool ok, const QString &stopReasonOrError)> finish) {
+        if (!self || !self->m_backend) {
+            finish(false, QStringLiteral("controller_unavailable"));
+            return;
+        }
+        QString promptText;
+        for (const QJsonValue &v : promptBlocks) {
+            const QJsonObject obj = v.toObject();
+            if (obj.value(QStringLiteral("type")).toString() == QLatin1String("text"))
+                promptText += obj.value(QStringLiteral("text")).toString();
+        }
+        const QString clean = promptText.trimmed();
+        if (clean.contains(QLatin1String("[request_permission]"))) {
+            const QJsonObject toolCall{
+                {QStringLiteral("toolCallId"), QStringLiteral("acp_tc_perm_1")},
+                {QStringLiteral("name"), QStringLiteral("bezz_create_smart_channel")},
+                {QStringLiteral("title"), QStringLiteral("Curate playlist via ACP")},
+                {QStringLiteral("kind"), QStringLiteral("other")},
+            };
+            const QJsonArray options{
+                QJsonObject{{QStringLiteral("optionId"), QStringLiteral("allow_once")},
+                            {QStringLiteral("kind"), QStringLiteral("allow_once")},
+                            {QStringLiteral("name"), QStringLiteral("Allow once")}},
+                QJsonObject{{QStringLiteral("optionId"), QStringLiteral("reject_once")},
+                            {QStringLiteral("kind"), QStringLiteral("reject_once")},
+                            {QStringLiteral("name"), QStringLiteral("Reject")}},
+            };
+            requestPermission(toolCall, options, [emitChunk, finish, session](bool granted, const QString &optionId) {
+                emitChunk(QStringLiteral("ACP permission %1 (%2) in mode %3.")
+                              .arg(granted ? QStringLiteral("granted") : QStringLiteral("denied"),
+                                   optionId.isEmpty() ? QStringLiteral("none") : optionId,
+                                   session.mode));
+                finish(true, QStringLiteral("end_turn"));
+            });
+            return;
+        }
+
+        const QJsonObject state = self->invokeMcpTool(QStringLiteral("bezz_get_state"), {});
+        const QString activeTitle = state.value(QStringLiteral("currentTitle")).toString();
+        const int total = state.value(QStringLiteral("totalChannels")).toInt();
+        emitChunk(QStringLiteral("Bezz ACP (%1, model %2): %3 channels ready%4. Prompt: %5")
+                      .arg(session.mode,
+                           session.modelId)
+                      .arg(total)
+                      .arg(activeTitle.isEmpty() ? QString() : (QStringLiteral(", tuned to ") + activeTitle),
+                           clean.left(120)));
+        finish(true, QStringLiteral("end_turn"));
+    };
+}
+
+QJsonObject BezzController::executeDeferredGateTool(const QString &toolName, const QJsonObject &args) {
+    if (!m_backend)
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("backend_unavailable")}};
+
+    if (toolName == QLatin1String("bezz_remove_channel")) {
+        const QString id = args.value(QStringLiteral("channelId")).toString().trimmed();
+        const bool removed = m_backend->removeSmartChannel(id);
+        if (removed) {
+            m_agentActedRecently = true;
+            m_backend->showToast(tr("Removed playlist via Security Gate"), QStringLiteral("success"));
+        }
+        return {{QStringLiteral("ok"), removed}, {QStringLiteral("channelId"), id}};
+    }
+    if (toolName == QLatin1String("bezz_merge_playlists")) {
+        const QString srcId = args.value(QStringLiteral("sourceChannelId")).toString().trimmed();
+        const QString dstId = args.value(QStringLiteral("targetChannelId")).toString().trimmed();
+        const bool removeSrc = args.value(QStringLiteral("removeSource")).toBool(true);
+        const bool ok = m_backend->mergePlaylists(srcId, dstId, removeSrc);
+        if (ok) {
+            m_agentActedRecently = true;
+            m_backend->showToast(tr("Merged & removed source via Security Gate"), QStringLiteral("success"));
+        }
+        return {{QStringLiteral("ok"), ok}, {QStringLiteral("sourceChannelId"), srcId}, {QStringLiteral("targetChannelId"), dstId}};
+    }
+    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unsupported_gate_tool")}};
+}
+
+void BezzController::initTrustAndDaemonSubsystem() {
+    m_daemonExternal = false;
+    m_daemonRunning = false;
+
+    if (m_startServer) {
+        omarchy::daemon::RocksDaemonOptions opts;
+        opts.runtimeDir = m_runtimeDir;
+        opts.stateDir = m_stateDir;
+        opts.dataDir = m_dataDir;
+        opts.configDir = m_backend ? m_backend->configDir() : OmarchyKit::Core::FsUtil::xdgConfigDir(m_identity.configFolder);
+        opts.agentsDir = m_agentsDir;
+        opts.identityDir = m_dataDir + QStringLiteral("/identity");
+        opts.meshSocketPath = m_meshSocketPath;
+        opts.lockDir = m_lockDir;
+
+        auto daemon = std::make_unique<omarchy::daemon::RocksDaemon>();
+        QString startErr;
+        if (daemon->start(opts, &startErr)) {
+            m_daemon = std::move(daemon);
+            registerToolsInto(m_daemon->mcpServer(), &m_daemon->actionGate());
+            m_daemon->setAcpPromptHandler(createAcpPromptHandler());
+            m_daemon->setDeferredToolExecutor([this](const QString &t, const QJsonObject &a) {
+                return executeDeferredGateTool(t, a);
+            });
+            m_mcp.setStore(&m_daemon->store());
+            m_mcp.setActionGate(&m_daemon->actionGate());
+
+            m_daemonRunning = true;
+            m_acpSocketPath = m_daemon->acpSocketPath();
+            m_mcpSocketPath = m_daemon->mcpSocketPath();
+            m_controlSocketPath = m_daemon->controlSocketPath();
+            m_agentsManifestPath = m_daemon->agentsManifestPath();
+            m_daemonStatusText = tr("Embedded daemon active · AF_UNIX");
+
+            connect(m_daemon.get(), &omarchy::daemon::RocksDaemon::pendingExceptionGatesChanged, this, [this] {
+                OmarchyKit::Core::PeerProvenance selfPeer = OmarchyKit::Core::PeerProvenance::inspectPid(
+                    ::getpid(), ::geteuid(), -1, ::getgid(), true);
+                selfPeer.verified = true;
+                selfPeer.isTrustedUiScope = true;
+                const auto pub = m_daemon->dispatchControlRpc(
+                    QStringLiteral("gate.list"),
+                    QJsonObject{},
+                    1,
+                    selfPeer);
+                const QJsonArray arr = pub.value(QStringLiteral("result")).toObject().value(QStringLiteral("challenges")).toArray();
+                if (!arr.isEmpty()) {
+                    const QJsonObject first = arr.first().toObject();
+                    queueExceptionGateFromActionGate(
+                        first.value(QStringLiteral("challenge_id")).toString(),
+                        first.value(QStringLiteral("tool_name")).toString(),
+                        {});
+                } else {
+                    m_pendingExceptionGate.clear();
+                    emit pendingExceptionGateChanged();
+                }
+            });
+            connect(m_daemon.get(), &omarchy::daemon::RocksDaemon::pendingElicitationsChanged, this, [this] {
+                OmarchyKit::Core::PeerProvenance selfPeer = OmarchyKit::Core::PeerProvenance::inspectPid(
+                    ::getpid(), ::geteuid(), -1, ::getgid(), true);
+                selfPeer.verified = true;
+                const auto res = m_daemon->dispatchControlRpc(
+                    QStringLiteral("elicitation.list"),
+                    QJsonObject{},
+                    1,
+                    selfPeer);
+                const QJsonArray arr = res.value(QStringLiteral("result")).toObject().value(QStringLiteral("elicitations")).toArray();
+                m_pendingElicitation = arr.isEmpty() ? QVariantMap{} : arr.first().toObject().toVariantMap();
+                emit pendingElicitationChanged();
+            });
+            refreshTrustState();
+            return;
+        }
+
+        if (startErr == QLatin1String("daemon_already_running")) {
+            m_acpSocketPath = m_runtimeDir + QStringLiteral("/acp.sock");
+            m_mcpSocketPath = m_runtimeDir + QStringLiteral("/mcp.sock");
+            m_controlSocketPath = m_runtimeDir + QStringLiteral("/control.sock");
+            const QJsonObject health = OmarchyKit::Core::UnixJsonRpcClient::call(
+                m_controlSocketPath, QStringLiteral("health.v2"), QJsonObject{}, 500);
+            if (!health.value(QStringLiteral("result")).toObject().isEmpty()) {
+                m_daemonRunning = true;
+                m_daemonExternal = true;
+                m_daemonStatusText = tr("Single-owner daemon · AF_UNIX");
+            }
+        }
+    }
+
+    // In-process fallback trust stores (when startServer == false in UI/tests, or external daemon attached).
+    OmarchyKit::AgentMesh::SqliteStoreOpenOptions dbOpts;
+    dbOpts.dbPath = m_stateDir + QStringLiteral("/trust.db");
+    dbOpts.contextId = QStringLiteral("personal");
+    dbOpts.privacyTier = OmarchyKit::Core::PrivacyTier::Standard;
+    dbOpts.hlcNodeId = QStringLiteral("omarchy-rocks-ui");
+    (void)m_localStore.open(dbOpts);
+
+    m_localIdentity = std::make_unique<OmarchyKit::Crypto::DeviceIdentity>(m_dataDir + QStringLiteral("/identity"), true);
+    const QString did = m_localIdentity->isValid()
+                            ? (QStringLiteral("did:omarchy:rocks:") + m_localIdentity->ed25519FingerprintSha256().left(16))
+                            : QStringLiteral("did:omarchy:rocks:ephemeral");
+    m_localSigner = std::make_unique<OmarchyKit::Crypto::ReceiptSigner>(
+        m_localIdentity->isValid()
+            ? m_localIdentity->makeReceiptSigner(did, QStringLiteral("omarchy:rocks"))
+            : OmarchyKit::Crypto::ReceiptSigner::generateEphemeral(did));
+    m_localGrantStore = std::make_unique<OmarchyKit::AgentMesh::RuntimeGrantStore>(&m_localStore);
+    m_localActionGate = std::make_unique<OmarchyKit::AgentMesh::ActionGate>(&m_localStore, m_localSigner.get());
+    m_mcp.setStore(&m_localStore);
+    m_mcp.setActionGate(m_localActionGate.get());
+
+    if (!m_daemonRunning)
+        m_daemonStatusText = tr("Standby · Local trust store");
+
+    syncManifestAndCardSummary();
+    refreshTrustState();
+}
+
+void BezzController::syncManifestAndCardSummary() {
+    using namespace OmarchyKit::AgentMesh;
+    using namespace OmarchyKit::Crypto;
+
+    const auto *signer = activeSigner();
+    const QString acpSock = m_acpSocketPath.isEmpty() ? (m_runtimeDir + QStringLiteral("/acp.sock")) : m_acpSocketPath;
+    if (!m_agentsDir.isEmpty()) {
+        if (!m_daemon || !m_daemon->isRunning()) {
+            AcpAgentManifest m;
+            m.schema = QString::fromLatin1(kAcpAgentManifestSchemaV1);
+            m.agentId = QStringLiteral("bezz");
+            m.name = QStringLiteral("Bezz — Omarchy Rocks Curator");
+            m.description = QStringLiteral("Native Omarchy Rocks AI VJ, media curator & crate manager over AF_UNIX ACP/MCP");
+            m.version = m_identity.version;
+            m.transport = QStringLiteral("unix");
+            m.socketPath = acpSock;
+            m.url = QStringLiteral("unix://") + acpSock;
+            if (signer && signer->isValid())
+                m.did = signer->signerDid();
+            m.capabilities = {QStringLiteral("acp.v2"), QStringLiteral("mcp.2025-11-25"), QStringLiteral("mcp.2026-07-28"),
+                              QStringLiteral("media.curation"), QStringLiteral("playlist.studio"), QStringLiteral("privacy.redaction")};
+            for (const QJsonValue &v : mcpToolSpecs()) {
+                const QJsonObject t = v.toObject();
+                m.skills.append(QJsonObject{
+                    {QStringLiteral("id"), t.value(QStringLiteral("name")).toString()},
+                    {QStringLiteral("name"), t.value(QStringLiteral("name")).toString()},
+                    {QStringLiteral("description"), t.value(QStringLiteral("description")).toString()},
+                });
+            }
+            m_agentsManifestPath = QDir(m_agentsDir).filePath(QStringLiteral("bezz.json"));
+            (void)OmarchyKit::Core::FsUtil::writeAtomicFile(
+                m_agentsManifestPath, QJsonDocument(m.toManifestJson()).toJson(QJsonDocument::Indented), false);
+        }
+    }
+
+    QJsonObject card;
+    QString pinnedEd;
+    QByteArray pinnedMlDsa;
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(m_controlSocketPath, QStringLiteral("agents.card"), QJsonObject{}, 400);
+        card = resp.value(QStringLiteral("result")).toObject();
+    } else if (m_daemon && m_daemon->isRunning()) {
+        card = m_daemon->signedAgentCard();
+        pinnedEd = m_daemon->receiptSigner().ed25519PubkeyB64();
+        pinnedMlDsa = m_daemon->deviceIdentity().mlDsa65PublicKeyPem();
+    } else if (signer && signer->isValid()) {
+        card = AgentsDirProjection::projectCombinedWellKnownCard(
+            m_agentsDir, *signer, QStringLiteral("Omarchy Rocks — Bezz"), QStringLiteral("unix://") + acpSock);
+        pinnedEd = signer->ed25519PubkeyB64();
+        if (m_localIdentity)
+            pinnedMlDsa = m_localIdentity->mlDsa65PublicKeyPem();
+    }
+
+    const bool sigOk = !card.isEmpty() && !pinnedEd.isEmpty()
+                       && verifyAgentCard(card, pinnedEd, pinnedMlDsa);
+    const QVector<AcpAgentManifest> manifests = AgentsDirProjection::loadAgentsDir(m_agentsDir);
+    bool bezzLoaded = false;
+    for (const auto &man : manifests) {
+        if (man.agentId == QLatin1String("bezz"))
+            bezzLoaded = true;
+    }
+
+    m_agentCardSummary = QVariantMap{
+        {QStringLiteral("manifestExists"), bezzLoaded && QFileInfo::exists(m_agentsManifestPath)},
+        {QStringLiteral("manifestPath"), m_agentsManifestPath},
+        {QStringLiteral("signatureVerified"), sigOk || (m_daemonExternal && !card.value(QStringLiteral("signatures")).toArray().isEmpty())},
+        {QStringLiteral("signerDid"), signer ? signer->signerDid() : QString()},
+        {QStringLiteral("pqcSigned"), (signer && signer->hasPqcCosigner()) || !pinnedMlDsa.isEmpty()},
+        {QStringLiteral("fingerprint"), m_daemon && m_daemon->isRunning()
+                                            ? m_daemon->deviceIdentity().ed25519FingerprintSha256().left(16)
+                                            : (m_localIdentity ? m_localIdentity->ed25519FingerprintSha256().left(16) : QString())},
+        {QStringLiteral("skillsCount"), static_cast<int>(card.value(QStringLiteral("skills")).toArray().size())},
+    };
+}
+
+void BezzController::refreshTrustState() {
+    using namespace OmarchyKit::AgentMesh;
+
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        const QJsonObject health = OmarchyKit::Core::UnixJsonRpcClient::call(m_controlSocketPath, QStringLiteral("health.v2"), QJsonObject{}, 300);
+        const bool alive = !health.value(QStringLiteral("result")).toObject().isEmpty();
+        m_daemonRunning = alive;
+        m_daemonStatusText = alive ? tr("Single-owner daemon · AF_UNIX") : tr("Daemon disconnected");
+    }
+
+    // Check PrivacyShieldLock dir and optional $OMARCHY_MESH_SOCK
+    const LockDirInspection lockState = m_lockDir.isEmpty()
+                                            ? LockDirInspection{}
+                                            : PrivacyShieldLock::inspectLockDir(m_lockDir, false);
+    QJsonObject meshPrivacy;
+    bool nextMeshConnected = false;
+    if (!m_meshSocketPath.isEmpty() && QFileInfo::exists(m_meshSocketPath)) {
+        QString err;
+        MeshClient client(m_meshSocketPath);
+        const QJsonObject rpcResp = client.privacyStatus({}, 250, &err);
+        if (err.isEmpty() && !rpcResp.isEmpty() && !rpcResp.contains(QStringLiteral("error"))) {
+            meshPrivacy = rpcResp.contains(QStringLiteral("result")) && rpcResp.value(QStringLiteral("result")).isObject()
+                              ? rpcResp.value(QStringLiteral("result")).toObject()
+                              : rpcResp;
+            nextMeshConnected = true;
+        }
+    }
+
+    const QString meshTier = meshPrivacy.value(QStringLiteral("effective_tier")).toString();
+    const bool meshShield = meshPrivacy.value(QStringLiteral("shield_active")).toBool(false)
+                            || meshPrivacy.value(QStringLiteral("existence_hidden")).toBool(false)
+                            || meshTier == QLatin1String("local_only");
+    const QString lockTier = (lockState.shieldActive && !lockState.activeLocks.isEmpty())
+                                 ? lockState.activeLocks.first().tier
+                                 : QString();
+    const bool nextShieldActive = lockState.shieldActive || meshShield;
+    auto tierRank = [](const QString &t) -> int {
+        if (t == QLatin1String("existence_hidden"))
+            return 3;
+        if (t == QLatin1String("local_only") || t == QLatin1String("shielded"))
+            return 2;
+        if (t == QLatin1String("private") || t == QLatin1String("team_only"))
+            return 1;
+        return 0;
+    };
+    QString nextTier = QStringLiteral("standard");
+    if (tierRank(lockTier) >= tierRank(meshTier) && !lockTier.isEmpty())
+        nextTier = lockTier;
+    else if (!meshTier.isEmpty())
+        nextTier = meshTier;
+    else if (!lockTier.isEmpty())
+        nextTier = lockTier;
+    const QString nextReason = nextShieldActive
+                                   ? (lockState.shieldActive ? lockState.reason : QStringLiteral("mesh_shield_active"))
+                                   : QStringLiteral("clear");
+
+    const bool shieldChanged = (nextShieldActive != m_privacyShieldActive)
+                               || (nextTier != m_privacyEffectiveTier)
+                               || (nextReason != m_privacyShieldReason);
+    m_meshConnected = nextMeshConnected;
+    m_privacyShieldActive = nextShieldActive;
+    m_privacyEffectiveTier = nextTier;
+    m_privacyShieldReason = nextReason;
+
+    // Reload active rg_ grants
+    QVariantList grantList;
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(
+            m_controlSocketPath, QStringLiteral("grants.list"), QJsonObject{{QStringLiteral("include_revoked"), false}}, 350);
+        for (const QJsonValue &v : resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("grants")).toArray())
+            grantList.append(v.toObject().toVariantMap());
+    } else if (auto *gs = activeGrantStore()) {
+        for (const StoredGrantRecord &rec : gs->listGrants(/*includeRevoked=*/false, 50))
+            grantList.append(rec.toJson().toVariantMap());
+    }
+    m_activeGrants = grantList;
+
+    syncManifestAndCardSummary();
+    if (shieldChanged)
+        emit privacyShieldActiveChanged();
+    emit trustStateChanged();
+}
+
+bool BezzController::mintLocalRuntimeGrant(const QString &subjectId, const QString &capabilitiesCsv,
+                                           const QString &trustTier, const QString &missionId) {
+    QStringList caps;
+    for (const QString &part : capabilitiesCsv.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const QString c = part.trimmed();
+        if (!c.isEmpty())
+            caps.append(c);
+    }
+    if (caps.isEmpty())
+        caps << QStringLiteral("mcp:read");
+
+    const auto herdr = omarchy::daemon::HerdrContext::detect();
+    const QString cleanSubject = subjectId.trimmed().isEmpty()
+                                     ? (herdr.active ? QStringLiteral("herdr") : QStringLiteral("mcp.sock"))
+                                     : subjectId.trimmed();
+    const QString cleanMission = missionId.trimmed().isEmpty() ? QStringLiteral("bezz-session") : missionId.trimmed();
+    const QString audience = (cleanSubject == QLatin1String("herdr") && !herdr.paneId.isEmpty())
+                                 ? (QStringLiteral("herdr:") + herdr.paneId)
+                                 : QString();
+
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        QJsonObject params{
+            {QStringLiteral("subject_id"), cleanSubject},
+            {QStringLiteral("mission_id"), cleanMission},
+            {QStringLiteral("trust_tier"), trustTier.trimmed().isEmpty() ? QStringLiteral("T1") : trustTier.trimmed()},
+            {QStringLiteral("capabilities"), QJsonArray::fromStringList(caps)},
+        };
+        if (!audience.isEmpty())
+            params.insert(QStringLiteral("audience"), audience);
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(m_controlSocketPath, QStringLiteral("grants.mint"), params, 500);
+        if (resp.contains(QStringLiteral("error")))
+            return false;
+        refreshTrustState();
+        return true;
+    }
+
+    auto *gs = activeGrantStore();
+    const auto *signer = activeSigner();
+    if (!gs || !signer || !signer->isValid())
+        return false;
+
+    OmarchyKit::AgentMesh::MintRuntimeGrantRequest req;
+    req.issuerKind = QStringLiteral("omarchy-rocks");
+    req.subjectId = cleanSubject;
+    req.missionId = cleanMission;
+    req.audience = audience;
+    req.trustTier = trustTier.trimmed().isEmpty() ? QStringLiteral("T1") : trustTier.trimmed();
+    req.capabilities = caps;
+    const auto grant = gs->mintLocalGrant(req, *signer);
+    if (!grant.has_value())
+        return false;
+    refreshTrustState();
+    return true;
+}
+
+bool BezzController::revokeRuntimeGrant(const QString &grantId, const QString &reason) {
+    const QString cleanId = grantId.trimmed();
+    if (cleanId.isEmpty())
+        return false;
+
+    bool ok = false;
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(
+            m_controlSocketPath,
+            QStringLiteral("grants.revoke"),
+            QJsonObject{{QStringLiteral("grant_id"), cleanId}, {QStringLiteral("reason"), reason}},
+            500);
+        ok = resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool(false);
+    } else if (auto *gs = activeGrantStore()) {
+        const auto res = gs->revokeGrant(cleanId, reason, activeSigner());
+        ok = res.ok;
+    }
+    if (ok) {
+        refreshTrustState();
+        if (m_backend)
+            m_backend->showToast(tr("Revoked runtime grant %1").arg(cleanId), QStringLiteral("success"));
+    }
+    return ok;
+}
+
+QVariantMap BezzController::pollMeshInbox() {
+    if (m_meshSocketPath.isEmpty() || !QFileInfo::exists(m_meshSocketPath))
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("mesh_unavailable")}};
+    QString err;
+    OmarchyKit::AgentMesh::MeshClient client(m_meshSocketPath);
+    const QJsonObject rpcResp = client.meshPoll({}, 500, &err);
+    if (!err.isEmpty() || rpcResp.isEmpty())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), err.isEmpty() ? QStringLiteral("mesh_empty_response") : err}};
+    if (rpcResp.contains(QStringLiteral("error")))
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), rpcResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString()}};
+    const QJsonObject payload = rpcResp.contains(QStringLiteral("result")) && rpcResp.value(QStringLiteral("result")).isObject()
+                                    ? rpcResp.value(QStringLiteral("result")).toObject()
+                                    : rpcResp;
+    QVariantMap out = payload.toVariantMap();
+    out.insert(QStringLiteral("ok"), true);
+    return out;
+}
+
+bool BezzController::sendMeshMessage(const QVariantMap &params) {
+    if (m_meshSocketPath.isEmpty() || !QFileInfo::exists(m_meshSocketPath))
+        return false;
+    QString err;
+    OmarchyKit::AgentMesh::MeshClient client(m_meshSocketPath);
+    const QJsonObject rpcResp = client.meshSend(QJsonObject::fromVariantMap(params), 500, &err);
+    return err.isEmpty() && !rpcResp.isEmpty() && !rpcResp.contains(QStringLiteral("error"));
+}
+
+QVariantMap BezzController::fetchSignedAgentCard() {
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(
+            m_controlSocketPath, QStringLiteral("agents.card"), QJsonObject{}, 500);
+        return resp.value(QStringLiteral("result")).toObject().toVariantMap();
+    }
+    if (m_daemon && m_daemon->isRunning())
+        return m_daemon->signedAgentCard().toVariantMap();
+    const auto *signer = activeSigner();
+    if (!signer || !signer->isValid())
+        return {};
+    const QString acpSock = m_acpSocketPath.isEmpty() ? (m_runtimeDir + QStringLiteral("/acp.sock")) : m_acpSocketPath;
+    return OmarchyKit::AgentMesh::AgentsDirProjection::projectCombinedWellKnownCard(
+               m_agentsDir, *signer, QStringLiteral("Omarchy Rocks — Bezz"), QStringLiteral("unix://") + acpSock)
+        .toVariantMap();
+}
+
+void BezzController::queueExceptionGateFromActionGate(const QString &challengeId, const QString &toolName,
+                                                      const QJsonObject &args) {
+    auto *gate = activeActionGate();
+    if (!gate || challengeId.isEmpty())
+        return;
+    const auto ch = gate->getChallenge(challengeId);
+    if (!ch.has_value() || ch->status != QLatin1String("pending"))
+        return;
+
+    if (!toolName.isEmpty() && !args.isEmpty())
+        m_localDeferredGates.insert(challengeId, DeferredGateProposal{toolName, args});
+
+    QString friendlyReason = tr("Explicit operator approval is required for destructive action \"%1\".")
+                                 .arg(toolName.isEmpty() ? ch->actionKind : toolName);
+    m_pendingExceptionGate = QVariantMap{
+        {QStringLiteral("challengeId"), ch->challengeId},
+        {QStringLiteral("nonce"), ch->nonce},
+        {QStringLiteral("title"), tr("Approve Destructive Action?")},
+        {QStringLiteral("reason"), friendlyReason},
+        {QStringLiteral("toolName"), toolName.isEmpty() ? ch->actionKind : toolName},
+        {QStringLiteral("riskClass"), ch->riskClass},
+        {QStringLiteral("contextId"), ch->contextId},
+        {QStringLiteral("scope"), ch->scope},
+        {QStringLiteral("digestShort"), ch->proposalDigest.left(12)},
+        {QStringLiteral("error"), QString()},
+    };
+    m_pendingExceptionGateBusy = false;
+    emit pendingExceptionGateChanged();
+}
+
+bool BezzController::triggerExceptionGateForTool(const QString &toolName, const QVariantMap &args, const QString &summary) {
+    auto *gate = activeActionGate();
+    if (!gate)
+        return false;
+    const QJsonObject argsObj = QJsonObject::fromVariantMap(args);
+    OmarchyKit::AgentMesh::GateChallengeRequest req;
+    req.tier = OmarchyKit::AgentMesh::GateTier::ExceptionGate;
+    req.actionKind = toolName.trimmed();
+    req.riskClass = QStringLiteral("destructive");
+    req.contextId = QStringLiteral("personal");
+    req.scope = QStringLiteral("mcp.tool:") + req.actionKind;
+    req.summary = summary.isEmpty() ? QStringLiteral("Trusted UI approval required") : summary;
+    req.payload = argsObj;
+    const auto ch = gate->createChallenge(req);
+    queueExceptionGateFromActionGate(ch.challengeId, req.actionKind, argsObj);
+    return true;
+}
+
+bool BezzController::approveExceptionGate(const QString &proposalId, const QString &nonce, const QString &authMethod) {
+    const QString cid = proposalId.trimmed();
+    if (cid.isEmpty())
+        return false;
+
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        const QJsonObject resp = OmarchyKit::Core::UnixJsonRpcClient::call(
+            m_controlSocketPath,
+            QStringLiteral("gate.resolve"),
+            QJsonObject{
+                {QStringLiteral("challenge_id"), cid},
+                {QStringLiteral("nonce"), nonce},
+                {QStringLiteral("decision"), QStringLiteral("approve")},
+                {QStringLiteral("auth_method"), authMethod},
+            },
+            1000);
+        if (resp.contains(QStringLiteral("error"))) {
+            const QString errMsg = resp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString();
+            m_pendingExceptionGate.insert(QStringLiteral("error"), errMsg);
+            emit pendingExceptionGateChanged();
+            return false;
+        }
+        m_pendingExceptionGate.clear();
+        emit pendingExceptionGateChanged();
+        return true;
+    }
+
+    auto *gate = activeActionGate();
+    if (!gate)
+        return false;
+
+    const bool hasWindowScope = m_forceTrustedUiInTests
+                                || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
+    OmarchyKit::Core::PeerProvenance uiProv = OmarchyKit::Core::PeerProvenance::inspectPid(
+        ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
+    uiProv.verified = hasWindowScope;
+    uiProv.isTrustedUiScope = hasWindowScope;
+
+    const auto verdict = gate->resolveExceptionGate(
+        cid, nonce, OmarchyKit::AgentMesh::GateResolutionAction::Approve, uiProv, authMethod);
+    if (!verdict.ok || !verdict.allowed) {
+        m_pendingExceptionGate.insert(QStringLiteral("error"), verdict.reason);
+        emit pendingExceptionGateChanged();
+        return false;
+    }
+
+    if (m_localDeferredGates.contains(cid)) {
+        const DeferredGateProposal prop = m_localDeferredGates.take(cid);
+        executeDeferredGateTool(prop.toolName, prop.args);
+    }
+    m_pendingExceptionGate.clear();
+    emit pendingExceptionGateChanged();
+    return true;
+}
+
+bool BezzController::denyExceptionGate(const QString &proposalId, const QString &nonce) {
+    const QString cid = proposalId.trimmed();
+    if (cid.isEmpty())
+        return false;
+
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        (void)OmarchyKit::Core::UnixJsonRpcClient::call(
+            m_controlSocketPath,
+            QStringLiteral("gate.resolve"),
+            QJsonObject{
+                {QStringLiteral("challenge_id"), cid},
+                {QStringLiteral("nonce"), nonce},
+                {QStringLiteral("decision"), QStringLiteral("deny")},
+            },
+            500);
+        m_pendingExceptionGate.clear();
+        emit pendingExceptionGateChanged();
+        return true;
+    }
+
+    auto *gate = activeActionGate();
+    if (gate) {
+        const bool hasWindowScope = m_forceTrustedUiInTests
+                                    || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
+        OmarchyKit::Core::PeerProvenance uiProv = OmarchyKit::Core::PeerProvenance::inspectPid(
+            ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
+        uiProv.verified = hasWindowScope;
+        uiProv.isTrustedUiScope = hasWindowScope;
+        (void)gate->resolveExceptionGate(cid, nonce, OmarchyKit::AgentMesh::GateResolutionAction::Deny, uiProv);
+    }
+    m_localDeferredGates.remove(cid);
+    m_pendingExceptionGate.clear();
+    emit pendingExceptionGateChanged();
+    return true;
+}
+
+void BezzController::cancelExceptionGate(const QString &proposalId) {
+    const QString cid = proposalId.trimmed();
+    if (!cid.isEmpty() && m_pendingExceptionGate.value(QStringLiteral("challengeId")).toString() == cid) {
+        const QString nonce = m_pendingExceptionGate.value(QStringLiteral("nonce")).toString();
+        if (auto *gate = activeActionGate()) {
+            const bool hasWindowScope = m_forceTrustedUiInTests
+                                        || (m_trustedUiWindow && m_trustedUiWindow->isVisible());
+            OmarchyKit::Core::PeerProvenance uiProv = OmarchyKit::Core::PeerProvenance::inspectPid(
+                ::getpid(), ::geteuid(), -1, ::getgid(), true, {});
+            uiProv.verified = hasWindowScope;
+            uiProv.isTrustedUiScope = hasWindowScope;
+            (void)gate->resolveExceptionGate(cid, nonce, OmarchyKit::AgentMesh::GateResolutionAction::Cancel, uiProv);
+        }
+        m_localDeferredGates.remove(cid);
+    }
+    m_pendingExceptionGate.clear();
+    emit pendingExceptionGateChanged();
+}
+
+void BezzController::triggerInlineElicitation(const QString &mode, const QString &title,
+                                              const QString &message, const QVariantMap &payload) {
+    const QString eid = QStringLiteral("el_") + QString::fromLatin1(OmarchyKit::Crypto::randomBytes(8).toHex());
+    QVariantMap out{
+        {QStringLiteral("elicitationId"), eid},
+        {QStringLiteral("mode"), mode == QLatin1String("url") ? QStringLiteral("url") : QStringLiteral("form")},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("message"), message},
+        {QStringLiteral("requestedSchema"), payload.value(QStringLiteral("requestedSchema")).toMap()},
+        {QStringLiteral("url"), payload.value(QStringLiteral("url")).toString()},
+    };
+    m_pendingElicitation = out;
+    emit pendingElicitationChanged();
+}
+
+bool BezzController::respondElicitation(const QString &elicitationId, const QString &action, const QVariantMap &content) {
+    const QString eid = elicitationId.trimmed();
+    if (eid.isEmpty())
+        return false;
+
+    const QJsonObject rpcReq{
+        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+        {QStringLiteral("id"), 1},
+        {QStringLiteral("method"), QStringLiteral("elicitation/respond")},
+        {QStringLiteral("params"),
+         QJsonObject{
+             {QStringLiteral("elicitationId"), eid},
+             {QStringLiteral("action"), action},
+             {QStringLiteral("content"), QJsonObject::fromVariantMap(content)},
+         }},
+    };
+
+    if (m_daemonExternal && !m_controlSocketPath.isEmpty()) {
+        (void)OmarchyKit::Core::UnixJsonRpcClient::call(
+            m_controlSocketPath, QStringLiteral("elicitation.respond"), rpcReq.value(QStringLiteral("params")).toObject(), 500);
+    } else if (m_daemon && m_daemon->isRunning()) {
+        OmarchyKit::Core::PeerProvenance peer;
+        peer.verified = true;
+        peer.uid = ::geteuid();
+        peer.pid = ::getpid();
+        (void)m_daemon->dispatchControlRpc(QStringLiteral("elicitation.respond"), rpcReq.value(QStringLiteral("params")), 1, peer);
+    } else {
+        (void)m_mcp.rawServer().handleJsonRpc(rpcReq);
+    }
+
+    m_pendingElicitation.clear();
+    emit pendingElicitationChanged();
+    return true;
 }

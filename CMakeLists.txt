@@ -15,60 +15,85 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Multimedia Qml Quick Quick
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 
+# Resolve OmarchyKit (prefer explicit OMARCHYKIT_SOURCE_DIR or sibling workspace checkout,
+# falling back to installed find_package(OmarchyKit 0.1 REQUIRED CONFIG)).
+if(NOT DEFINED OMARCHYKIT_SOURCE_DIR)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../omarchy-kit/CMakeLists.txt")
+    get_filename_component(OMARCHYKIT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../omarchy-kit" ABSOLUTE)
+  elseif(EXISTS "/home/tony/Work/omarchy-kit/CMakeLists.txt")
+    set(OMARCHYKIT_SOURCE_DIR "/home/tony/Work/omarchy-kit")
+  endif()
+endif()
+
+if(OMARCHYKIT_SOURCE_DIR AND EXISTS "${OMARCHYKIT_SOURCE_DIR}/CMakeLists.txt")
+  set(OMARCHYKIT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(OMARCHYKIT_BUILD_MESHD OFF CACHE BOOL "" FORCE)
+  string(TOLOWER "${CMAKE_CXX_FLAGS}" _cxx_flags_lower)
+  if(_cxx_flags_lower MATCHES "fsanitize")
+    set(OMARCHYKIT_SANITIZERS ON CACHE BOOL "" FORCE)
+  else()
+    set(OMARCHYKIT_SANITIZERS OFF CACHE BOOL "" FORCE)
+  endif()
+  add_subdirectory("${OMARCHYKIT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/omarchy-kit-build" EXCLUDE_FROM_ALL)
+else()
+  find_package(OmarchyKit 0.1 REQUIRED CONFIG)
+endif()
+
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
 
-# Layer 1 — Reusable Omarchy OS Platform Library (app-agnostic).
-# Copy `src/platform/` into any future Omarchy Qt 6 app for live theme/rounding,
-# i18n, MPRIS2, idle inhibit, single-instance IPC, and 0600 atomic storage.
+# Layer 1 — Reusable Omarchy OS Platform Library (backed by OmarchyKit).
 add_library(omarchy_platform STATIC
   src/platform/app_identity.h
   src/platform/device_identity.h
-  src/platform/device_identity.cpp
   src/platform/fs_util.h
   src/platform/fs_util.cpp
   src/platform/theme.h
-  src/platform/theme.cpp
   src/platform/fractal_backdrop.h
-  src/platform/fractal_backdrop.cpp
   src/platform/waving_flag.h
-  src/platform/waving_flag.cpp
   src/platform/translator.h
-  src/platform/translator.cpp
   src/platform/mpris_service.h
   src/platform/mpris_service.cpp
   src/platform/idle_inhibitor.h
-  src/platform/idle_inhibitor.cpp
   src/platform/single_instance.h
-  src/platform/single_instance.cpp
   src/platform/desktop_window_controller.h
-  src/platform/desktop_window_controller.cpp
   src/platform/skin_manager.h
   src/platform/skin_manager.cpp
 )
 target_include_directories(omarchy_platform PUBLIC src)
-target_link_libraries(omarchy_platform PUBLIC Qt6::Core Qt6::Gui Qt6::Quick Qt6::Network Qt6::DBus OpenSSL::Crypto)
+target_link_libraries(omarchy_platform PUBLIC
+  OmarchyKit::Core
+  OmarchyKit::Dbus
+  OmarchyKit::Crypto
+  OmarchyKit::PlatformGui
+  OmarchyKit::UI
+  Qt6::Core
+  Qt6::Gui
+  Qt6::Quick
+  Qt6::Network
+  Qt6::DBus
+  OpenSSL::Crypto
+)
 target_compile_options(omarchy_platform PUBLIC ${OMARCHY_WARN_FLAGS})
 
-# Layer 2 — Reusable Omarchy Agent OS SDK (app-agnostic ACP + Loopback MCP + Consent).
-# Copy `src/agent/{omarchy_host_probe,consent_store,acp_client,mcp_loopback}.*`
-# into any Omarchy Qt 6 app for zero-key OS agent Co-Drive & single-binary MCP.
+# Layer 2 — Reusable Omarchy Agent OS SDK (backed by OmarchyKit::AgentMesh).
 add_library(omarchy_agent_os STATIC
   src/agent/omarchy_host_probe.h
   src/agent/omarchy_host_probe.cpp
   src/agent/consent_store.h
-  src/agent/consent_store.cpp
   src/agent/acp_client.h
-  src/agent/acp_client.cpp
   src/agent/cli_agent_client.h
-  src/agent/cli_agent_client.cpp
   src/agent/mcp_loopback.h
   src/agent/mcp_loopback.cpp
 )
 target_include_directories(omarchy_agent_os PUBLIC src)
-target_link_libraries(omarchy_agent_os PUBLIC omarchy_platform Qt6::Network)
+target_link_libraries(omarchy_agent_os PUBLIC
+  omarchy_platform
+  OmarchyKit::AgentMesh
+  Qt6::Network
+)
 target_compile_options(omarchy_agent_os PUBLIC ${OMARCHY_WARN_FLAGS})
 
-# Layer 3 — Omarchy Rocks Domain Core (Channels, Connectors, Cast, Bezz Curator).
+# Layer 3 — Omarchy Rocks Domain Core (Channels, Connectors, Cast, Bezz, Single-Owner Daemon).
 add_library(omarchy_rocks_core STATIC
   src/channel_model.h
   src/channel_model.cpp
@@ -102,6 +127,10 @@ add_library(omarchy_rocks_core STATIC
   src/cast/cast_manager.cpp
   src/agent/bezz_controller.h
   src/agent/bezz_controller.cpp
+  src/daemon/rocks_daemon.h
+  src/daemon/rocks_daemon.cpp
+  src/daemon/rocks_cli.h
+  src/daemon/rocks_cli.cpp
   src/upload/creator_upload_manager.h
   src/upload/creator_upload_manager.cpp
 )
@@ -109,6 +138,12 @@ target_include_directories(omarchy_rocks_core PUBLIC src)
 target_link_libraries(omarchy_rocks_core PUBLIC
   omarchy_platform
   omarchy_agent_os
+  OmarchyKit::Core
+  OmarchyKit::Dbus
+  OmarchyKit::Crypto
+  OmarchyKit::AgentMesh
+  OmarchyKit::PlatformGui
+  OmarchyKit::UI
   ZLIB::ZLIB
   Qt6::Multimedia
   Qt6::Qml
@@ -122,9 +157,10 @@ target_link_libraries(omarchy-rocks PRIVATE omarchy_rocks_core)
 
 enable_testing()
 add_executable(omarchy_rocks_tests tests/aimvc_tests.cpp src/resources.qrc)
+target_compile_definitions(omarchy_rocks_tests PRIVATE OMARCHY_ROCKS_TEST_BIN="$<TARGET_FILE:omarchy-rocks>")
 target_link_libraries(omarchy_rocks_tests PRIVATE omarchy_rocks_core Qt6::Test)
 add_test(NAME omarchy_rocks_tests COMMAND omarchy_rocks_tests)
-set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none")
 
 include(GNUInstallDirs)
 install(TARGETS omarchy-rocks RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

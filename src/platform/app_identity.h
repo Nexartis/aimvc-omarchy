@@ -3,6 +3,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "omarchy_kit/core/app_identity.hpp"
+
 // Shared application identity passed to reusable `omarchy_platform` and
 // `omarchy_agent_os` modules so future Omarchy desktop apps can adopt them
 // verbatim without renaming internal strings.
@@ -20,6 +22,22 @@ struct AppIdentity {
     QString envLiveUrlVar = QStringLiteral("OMARCHY_ROCKS_LIVE_URL");
     QString envMockVar = QStringLiteral("OMARCHY_ROCKS_MOCK_OMARCHY");
     QStringList legacyAppIds = {QStringLiteral("aimvc")};
+
+    OmarchyKit::Core::AppIdentity toKitIdentity() const {
+        OmarchyKit::Core::AppIdentity kit;
+        kit.appId = appId;
+        kit.displayName = displayName;
+        kit.version = version;
+        kit.configFolder = configFolder;
+        kit.dataFolder = appId;
+        kit.stateFolder = appId;
+        kit.ipcServerName = ipcServerName;
+        QString cleanPrefix = envPrefix;
+        while (cleanPrefix.endsWith(QLatin1Char('_')))
+            cleanPrefix.chop(1);
+        kit.envPrefix = cleanPrefix;
+        return kit;
+    }
 
     // Reads `<envPrefix><suffix>`, falling back to each `<legacyEnvPrefixes[i]><suffix>`
     // and any explicit `extraLegacyVars` in priority order.

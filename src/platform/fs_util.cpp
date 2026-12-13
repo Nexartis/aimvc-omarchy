@@ -1,17 +1,17 @@
 #include "platform/fs_util.h"
 
+#include "omarchy_kit/core/fs_util.hpp"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QRandomGenerator>
-#include <QStandardPaths>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
-#include <openssl/crypto.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -302,19 +302,15 @@ void copyDirRecursiveAtomic(const QString &srcRoot, const QString &dstRoot, bool
 } // namespace
 
 QString xdgConfigDir(const QString &appFolder) {
-    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QLatin1Char('/') + appFolder;
+    return OmarchyKit::Core::FsUtil::xdgConfigDir(appFolder);
 }
 
 QString xdgDataDir(const QString &appId) {
-    const QString env = qEnvironmentVariable("XDG_DATA_HOME").trimmed();
-    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.local/share")) : env;
-    return base + QLatin1Char('/') + appId;
+    return OmarchyKit::Core::FsUtil::xdgDataDir(appId);
 }
 
 QString xdgStateDir(const QString &appId) {
-    const QString env = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
-    const QString base = env.isEmpty() ? (QDir::homePath() + QStringLiteral("/.local/state")) : env;
-    return base + QLatin1Char('/') + appId;
+    return OmarchyKit::Core::FsUtil::xdgStateDir(appId);
 }
 
 QString xdgCacheDir(const QString &appId) {
@@ -324,61 +320,27 @@ QString xdgCacheDir(const QString &appId) {
 }
 
 bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool ownerOnly) {
-    const QFileInfo fi(filePath);
-    const QString dirPath = fi.absolutePath();
-    const QByteArray baseBytes = QFile::encodeName(fi.fileName());
-    if (dirPath.isEmpty() || baseBytes.isEmpty() || baseBytes == "." || baseBytes == "..")
-        return false;
-
-    if (!QDir().mkpath(dirPath))
-        return false;
-
-    const QByteArray dirBytes = QFile::encodeName(dirPath);
-    const int rawDirFd = ::open(dirBytes.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (rawDirFd < 0)
-        return false;
-    FdGuard dirFd{rawDirFd};
-
-    if (ownerOnly)
-        tightenOwnedDirIfSafe(dirFd.fd);
-
-    struct stat dstSt {};
-    if (::fstatat(dirFd.fd, baseBytes.constData(), &dstSt, AT_SYMLINK_NOFOLLOW) == 0) {
-        if (S_ISLNK(dstSt.st_mode) || S_ISDIR(dstSt.st_mode))
-            return false;
-    } else if (errno != ENOENT) {
-        return false;
+    if (ownerOnly) {
+        const QString dirPath = QFileInfo(QDir::cleanPath(filePath.trimmed())).absolutePath();
+        if (!dirPath.isEmpty()) {
+            const QByteArray dirBytes = QFile::encodeName(dirPath);
+            struct stat st {};
+            if (::lstat(dirBytes.constData(), &st) != 0) {
+                if (!OmarchyKit::Core::FsUtil::ensurePrivateDir0700(dirPath))
+                    return false;
+            } else if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+                return false;
+            } else if (st.st_uid == ::geteuid() && (st.st_mode & S_ISVTX) == 0) {
+                if (!OmarchyKit::Core::FsUtil::ensurePrivateDir0700(dirPath))
+                    return false;
+            }
+        }
     }
-
-    QByteArray tmpName;
-    const int rawTmpFd = openUniqueTempFileAt(dirFd.fd, ownerOnly, &tmpName);
-    if (rawTmpFd < 0)
-        return false;
-    FdGuard tmpFd{rawTmpFd};
-
-    if (!writeAllFd(tmpFd.fd, data.constData(), static_cast<size_t>(data.size())) || ::fsync(tmpFd.fd) != 0) {
-        ::close(tmpFd.release());
-        ::unlinkat(dirFd.fd, tmpName.constData(), 0);
-        return false;
-    }
-    if (::close(tmpFd.release()) != 0) {
-        ::unlinkat(dirFd.fd, tmpName.constData(), 0);
-        return false;
-    }
-    if (::renameat(dirFd.fd, tmpName.constData(), dirFd.fd, baseBytes.constData()) != 0) {
-        ::unlinkat(dirFd.fd, tmpName.constData(), 0);
-        return false;
-    }
-    ::fsync(dirFd.fd);
-    return true;
+    return OmarchyKit::Core::FsUtil::writeAtomicFile(filePath, data, ownerOnly);
 }
 
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {
-    if (a.size() != b.size())
-        return false;
-    if (a.isEmpty())
-        return true;
-    return CRYPTO_memcmp(a.constData(), b.constData(), static_cast<size_t>(a.size())) == 0;
+    return OmarchyKit::Core::FsUtil::constantTimeEquals(a, b);
 }
 
 LegacyMigrationReport migrateLegacyFiles(const QString &oldDir,
