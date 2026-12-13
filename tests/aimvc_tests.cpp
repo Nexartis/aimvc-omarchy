@@ -809,9 +809,22 @@ private slots:
         bezz.resumeAgent();
         QVERIFY(!bezz.wheelHeld());
 
-        // 5. Destructive delete requires confirmation in Co-Drive.
-        QVERIFY(!bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}}).value("ok").toBool());
-        QVERIFY(bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}, {"confirmed", true}}).value("ok").toBool());
+        // 5. Destructive delete MUST reject LLM-supplied confirmed:true in Co-Drive
+        // and only succeed once operator explicitly enables Autopilot.
+        const QJsonObject delNoConfirm = bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}});
+        QVERIFY(!delNoConfirm.value("ok").toBool());
+        QCOMPARE(delNoConfirm.value("error").toString(), QStringLiteral("operator_confirmation_required"));
+        const QJsonObject delLlmConfirm = bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}, {"confirmed", true}});
+        QVERIFY(!delLlmConfirm.value("ok").toBool());
+        QCOMPARE(delLlmConfirm.value("error").toString(), QStringLiteral("operator_confirmation_required"));
+        const QJsonObject mergeRm = bezz.invokeMcpTool("bezz_merge_playlists", QJsonObject{
+            {"sourceChannelId", createdId}, {"targetChannelId", QStringLiteral("smart-other")}, {"removeSource", true}
+        });
+        QVERIFY(!mergeRm.value("ok").toBool());
+        QCOMPARE(mergeRm.value("error").toString(), QStringLiteral("operator_confirmation_required"));
+        QCOMPARE(backend.smartChannelCount(), 1);
+        bezz.setDrivingMode(QStringLiteral("autopilot"));
+        QVERIFY(bezz.invokeMcpTool("bezz_remove_channel", QJsonObject{{"channelId", createdId}}).value("ok").toBool());
         QCOMPARE(backend.smartChannelCount(), 0);
     }
 
@@ -1269,6 +1282,11 @@ private slots:
         QVERIFY(!theme.light());
         QCOMPARE(theme.accent(), QColor("#7C5FB8"));
         theme.setBrandPaletteEnabled(false);
+
+        // Oversized colors.toml (>256 KiB) must fail closed to an empty palette.
+        const QString oversizedPath = dir.path() + "/theme/oversized.toml";
+        QVERIFY(write(oversizedPath, QByteArray(260 * 1024, 'a')));
+        QVERIFY(Theme::readThemeColors(oversizedPath).colors.isEmpty());
         QVERIFY(theme.light());
         QCOMPARE(theme.accent(), QColor("#112233"));
     }

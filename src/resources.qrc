@@ -7,7 +7,6 @@
     <file>OmarchyUI/qmldir</file>
     <file>OmarchyUI/Tokens.qml</file>
     <file>OmarchyUI/Icon.qml</file>
-    <file>OmarchyUI/EdgeScrim.qml</file>
     <file>OmarchyUI/GlassPanel.qml</file>
     <file>OmarchyUI/PillBadge.qml</file>
     <file>OmarchyUI/ActionButton.qml</file>
@@ -18,20 +17,12 @@
     <file>OmarchyUI/ToastOverlay.qml</file>
     <file>OmarchyUI/AnimatedEq.qml</file>
     <file>OmarchyUI/VolumeControl.qml</file>
-    <file>OmarchyUI/ViewfinderBrackets.qml</file>
     <file>OmarchyUI/CrossfadeImage.qml</file>
     <file alias="defaults/smart-channels.json">../assets/defaults/smart-channels.json</file>
-    <file>views/NavRail.qml</file>
-    <file>views/TopHeaderBar.qml</file>
-    <file>views/ViewfinderHud.qml</file>
-    <file>views/ControlDeckBar.qml</file>
-    <file>views/InspectorPanel.qml</file>
     <file>views/LiquidNavDock.qml</file>
     <file>views/PlayerStageHud.qml</file>
     <file>views/LiquidGlassDrawer.qml</file>
     <file>views/CinemaStage.qml</file>
-    <file>views/FloatingHud.qml</file>
-    <file>views/ChannelDrawer.qml</file>
     <file>views/StatsOverlay.qml</file>
     <file>views/CommandPalette.qml</file>
     <file>views/BezzRail.qml</file>

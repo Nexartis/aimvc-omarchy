@@ -17,6 +17,8 @@ Basic.Button {
     topPadding: 0
     bottomPadding: 0
     hoverEnabled: true
+    Accessible.role: Accessible.Button
+    Accessible.name: control.text.length > 0 ? control.text : control.iconName
 
     scale: control.down ? 0.97 : 1.0
     Behavior on scale {
@@ -89,6 +91,7 @@ Basic.Button {
             Layout.maximumWidth: Math.max(24, control.availableWidth
                                               - (control.iconName.length > 0 ? (control.iconSize + Tokens.spaceSm) : 0)
                                               - (control.shortcutHint.length > 0 ? 52 : 0))
+            textFormat: Text.PlainText
             text: control.text
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBody

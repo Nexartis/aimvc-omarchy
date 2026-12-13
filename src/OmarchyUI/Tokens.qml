@@ -54,9 +54,17 @@ QtObject {
     readonly property color mvsPurple: "#8b5cf6"
     readonly property color mvsCyan: "#06b6d4"
 
-    // Restrained cinema motion durations (ms)
+    // Restrained cinema motion durations (ms) — harmonized Auris <-> AIMVC kinetic contract
     readonly property int durationMicro: 110
-    readonly property int durationFast: 150
+    readonly property int durationFast: 160
     readonly property int durationNormal: 220
     readonly property int durationSlow: 340
+
+    // Canonical CornerFlowController timings & geometry (Auris <-> AIMVC parity)
+    readonly property int tapResolveMs: 220
+    readonly property int dwellPrimaryMs: 520
+    readonly property int dwellSecondaryMs: 740
+    readonly property int flowSettleMs: 460
+    readonly property int edgeGap: 14
+    readonly property int dragThresholdPx: 5
 }

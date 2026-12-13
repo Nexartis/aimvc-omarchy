@@ -61,7 +61,10 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
 
-    const bool hyprland = directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE");
+    const QString hyprSig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    static const QRegularExpression kValidHyprSig(QStringLiteral("\\A[A-Za-z0-9._-]+\\z"));
+    const bool validHyprSig = !hyprSig.isEmpty() && !hyprSig.contains(QStringLiteral("..")) && kValidHyprSig.match(hyprSig).hasMatch();
+    const bool hyprland = directory.isEmpty() && validHyprSig;
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl : hyprland ? QStandardPaths::findExecutable("hyprctl") : QString();
     m_roundingTimeout.setSingleShot(true);
     m_roundingTimeout.setInterval(500);
@@ -81,9 +84,10 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
         }
     });
 
+    const QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
     const QString events = !hyprlandEvents.isEmpty() ? hyprlandEvents
-                         : hyprland ? qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/"
-                                          + qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket2.sock"
+                         : (hyprland && !runtimeDir.isEmpty()) ? runtimeDir + "/hypr/"
+                                          + hyprSig + "/.socket2.sock"
                                     : QString();
     connect(&m_events, &QLocalSocket::readyRead, this, [this] {
         while (m_events.canReadLine())
@@ -134,10 +138,16 @@ Theme::Palette Theme::readThemeColors(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return palette;
+    constexpr qint64 kMaxColorsBytes = 256 * 1024;
+    if (file.size() > kMaxColorsBytes)
+        return palette;
+    const QByteArray raw = file.read(kMaxColorsBytes + 1);
+    if (raw.size() > kMaxColorsBytes)
+        return palette;
     static const QRegularExpression entry(R"re(^\s*([a-z0-9_]+)\s*=\s*(["']?)(#[0-9a-fA-F]{6}|light|dark)\2\s*(#.*)?$)re");
     QHash<QString, QString> modes;
-    while (!file.atEnd()) {
-        const auto match = entry.match(QString::fromUtf8(file.readLine()).trimmed());
+    for (const QByteArray &lineBytes : raw.split('\n')) {
+        const auto match = entry.match(QString::fromUtf8(lineBytes).trimmed());
         if (!match.hasMatch())
             continue;
         const QString key = match.captured(1), value = match.captured(3);

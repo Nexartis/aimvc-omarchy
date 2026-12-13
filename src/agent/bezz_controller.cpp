@@ -1074,9 +1074,8 @@ QJsonArray BezzController::mcpToolSpecs() {
              {{QStringLiteral("action"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Playback control action")}}}},
              {QStringLiteral("action")}),
         spec(QStringLiteral("bezz_remove_channel"),
-             QStringLiteral("Remove a saved Smart Channel by ID (requires autopilot or explicit confirm flag)."),
-             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Saved Smart Channel ID to delete")}}},
-              {QStringLiteral("confirmed"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}, {QStringLiteral("description"), QStringLiteral("Explicit confirmation required outside Autopilot")}}}},
+             QStringLiteral("Remove a saved Smart Channel by ID (requires operator-preauthorized autopilot mode)."),
+             {{QStringLiteral("channelId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Saved Smart Channel ID to delete")}}}},
              {QStringLiteral("channelId")}),
         spec(QStringLiteral("bezz_list_cast_targets"),
              QStringLiteral("Discover and list LAN screens & cast receivers (Chromecast, DLNA/UPnP TVs, AirPlay, Kodi, HDMI) plus active cast / QR relay status."),
@@ -1734,6 +1733,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         const QString srcId = args.value(QStringLiteral("sourceChannelId")).toString().trimmed();
         const QString dstId = args.value(QStringLiteral("targetChannelId")).toString().trimmed();
         const bool removeSrc = args.value(QStringLiteral("removeSource")).toBool(false);
+        if (removeSrc && m_drivingMode != QStringLiteral("autopilot"))
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("operator_confirmation_required")}};
         const bool ok = m_backend->mergePlaylists(srcId, dstId, removeSrc);
         if (ok) {
             m_agentActedRecently = true;
@@ -1746,8 +1747,10 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     if (toolName == QStringLiteral("bezz_remove_channel")) {
         if (!allowSafeWrite())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
-        const bool confirmed = args.value(QStringLiteral("confirmed")).toBool(false);
-        if (m_drivingMode != QStringLiteral("autopilot") && !confirmed)
+        // Never trust an LLM-supplied boolean `confirmed` parameter to authorize
+        // destructive deletion; outside operator-preauthorized autopilot mode,
+        // fail closed until a non-spoofable server-side ActionGate approves it.
+        if (m_drivingMode != QStringLiteral("autopilot"))
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("operator_confirmation_required")}};
         const QString id = args.value(QStringLiteral("channelId")).toString();
         const bool removed = m_backend->removeSmartChannel(id);
