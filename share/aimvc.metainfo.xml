@@ -33,6 +33,11 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.0.0" date="2026-12-13">
+      <description>
+        <p>The Omarchy Rocks Player v2.0.0: unified 7-channel OCME network discovery, live EPG guide, Liquid Glass 5-tier flowing right dock, unified explorer, and loopback HLS live-edge proxy with faster startup and channel switching.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-05">
       <description>
         <p>Launch polish release: 26 Bezz MCP tools with full crate management, hardened Wayland/Qt 6.12 hover and Zen Mode controls, split-sheet and upload thread-safety fixes, and SSRF/socket security hardening.</p>

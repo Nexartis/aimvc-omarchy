@@ -80,7 +80,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("aimvc");
     app.setApplicationDisplayName("AI Music Video Channel");
-    app.setApplicationVersion("0.5.1");
+    app.setApplicationVersion("2.0.0");
     app.setDesktopFileName("aimvc");
     app.setWindowIcon(QIcon::fromTheme("aimvc", QIcon(":/aimvc.svg")));
 
