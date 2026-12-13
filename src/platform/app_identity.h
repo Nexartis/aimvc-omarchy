@@ -11,7 +11,7 @@
 struct AppIdentity {
     QString appId = QStringLiteral("omarchy-rocks");
     QString displayName = QStringLiteral("Omarchy Rocks");
-    QString version = QStringLiteral("2.1.0");
+    QString version = QStringLiteral("2.2.0");
     QString configFolder = QStringLiteral("omarchy-rocks");
     QString mcpServerName = QStringLiteral("omarchy-rocks");
     QString toolPrefix = QStringLiteral("bezz_");

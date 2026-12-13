@@ -2,6 +2,13 @@
 
 All notable changes to **Omarchy Rocks (`omarchy-rocks`)** are documented in this file.
 
+## [2.2.0] - 2026-12-13
+
+### Fixed
+- **Loopback HTTP Session Isolation & RuntimeGrant Decoupling:** Fixed `RocksDaemon::deriveCallerId` to return `"http-bearer"` for un-granted sessionless loopback HTTP peers (enabling per-session `"session:<sid>"` isolation in `OmarchyKit::AgentMesh::McpServer` and blocking stateless `tasks/list`), preserved session caller binding on subsequent `2025-11-25` `tools/call` requests carrying `omarchy.dev/runtimeGrant` (preventing `mcp_session_caller_mismatch`), and tightened AF_UNIX `sessionId` fallback and cross-caller session probing guards.
+- **ActionGate Merge Redemption, Bridge Notification Framing & HTTP Lifecycle:** Forwarded `_meta["io.omarchy/exceptionGateChallengeId"]` and canonical JCS `proposalDigest` into `ActionGate::checkMcpToolCallSpoofGuard` for `bezz_merge_playlists` (`removeSource=true`), defaulted `executeDeferredGateTool` `removeSource` to `false`, fixed `--mcp-bridge` intermediate `notifications/*` line framing desync, enforced fail-closed `--mcp-bridge` exit when `REQUIRE_RUNTIME_GRANT=1` and `mcp.sock` is absent, returned HTTP `503 Service Unavailable` with `Retry-After: 1` when overloaded, and implemented `DELETE /mcp` session termination.
+- **Packaging, `--from-source` Installer & Portable Tarball Relocation:** Required `OmarchyKit 0.2` in CMake (`omarchy-kit>=0.2.1` in `PKGBUILD`, `v0.2.1` pinned in `scripts/install.sh` and `.github/workflows/{test,release}.yml`), relocated portable tarball `lib{,64}/systemd/user/omarchy-rocks*` units into `${PREFIX}/share/systemd/user/` with rewritten `ExecStart=${PREFIX}/bin/omarchy-rocks`, and recorded extracted tarball files in `install_manifest.txt` for clean `uninstall.sh` removal.
+
 ## [2.1.0] - 2026-12-13
 
 ### Added

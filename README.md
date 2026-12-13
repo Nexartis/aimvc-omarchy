@@ -1,6 +1,6 @@
 # Omarchy Rocks (`omarchy-rocks`)
 
-> **v2.1.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), Liquid Glass UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
+> **v2.2.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), Liquid Glass UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
 
 ![AIMVC Lunar](docs/screenshot.png)
 
@@ -94,7 +94,7 @@ sudo pacman -S --needed base-devel cmake openssl sqlcipher zlib \
   qt6-svg qt6-wayland yt-dlp
 
 # Build (automatically resolves installed OmarchyKit or sibling ../omarchy-kit)
-# & run all 49 unit, QML, i18n, daemon, ACP/MCP, security, HLS, preroll, upload, and skin QtTest checks
+# & run all 52 unit, QML, i18n, daemon, ACP/MCP, security, HLS, preroll, upload, and skin QtTest checks
 ./bin/test -V
 
 # Configure & install locally to ~/.local/bin/omarchy-rocks (plus aimvc/aimvc-omarchy symlinks,

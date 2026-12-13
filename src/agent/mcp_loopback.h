@@ -2,6 +2,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLocalSocket>
 #include <QObject>
 #include <QString>
 #include <functional>
@@ -9,6 +10,7 @@
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/mcp_server.hpp"
 #include "omarchy_kit/agent_mesh/sqlite_store.hpp"
+#include "omarchy_kit/core/peer_provenance.hpp"
 #include "platform/app_identity.h"
 
 // Dual-spec MCP Server adapter (2025-11-25 stateful + 2026-07-28 stateless core,
@@ -54,6 +56,36 @@ public:
         return OmarchyKit::AgentMesh::McpServer::isLoopbackHostHeader(hostHeader, expectedPort);
     }
 
+    // RAII scope binding `_meta["io.omarchy/exceptionGateChallengeId"]` across synchronous MCP dispatch.
+    class ScopedApprovedChallengeId {
+    public:
+        explicit ScopedApprovedChallengeId(const QString &challengeId);
+        ~ScopedApprovedChallengeId();
+        ScopedApprovedChallengeId(const ScopedApprovedChallengeId &) = delete;
+        ScopedApprovedChallengeId &operator=(const ScopedApprovedChallengeId &) = delete;
+
+    private:
+        QString m_previous;
+    };
+
+    static QString currentApprovedChallengeId();
+    static QString extractApprovedChallengeId(const QJsonObject &params);
+    static QString computeExceptionGateProposalDigest(
+        const QString &challengeId,
+        const QString &toolName,
+        const QJsonObject &args,
+        bool destructive = true
+    );
+    static OmarchyKit::AgentMesh::GateVerdict checkExceptionGateWithMetaChallenge(
+        OmarchyKit::AgentMesh::ActionGate &gate,
+        const QString &toolName,
+        const QJsonObject &args,
+        const OmarchyKit::Core::PeerProvenance &provenance,
+        bool destructive = true,
+        const QString &approvedChallengeId = {}
+    );
+    static bool hasRestrictedAttenuationEnv(const AppIdentity &identity);
+    static int runVerifiedSocketStdioBridge(QLocalSocket &sock);
     static int runStdioBridge(const AppIdentity &identity = {});
 
 signals:

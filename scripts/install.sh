@@ -7,13 +7,13 @@
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
-#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.1.0] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
+#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.2.0] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
 
 set -euo pipefail
 
 REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/omarchy-rocks}}"
 OMARCHYKIT_REPO="${OMARCHYKIT_REPO:-Nexartis/omarchy-kit}"
-OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.1.1}"
+OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.2.1}"
 RELEASE_BASE="${OMARCHY_ROCKS_RELEASE_BASE:-${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0
@@ -49,6 +49,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
+done
+while [[ "$PREFIX" != "/" && "$PREFIX" == */ ]]; do
+  PREFIX="${PREFIX%/}"
 done
 
 info() { printf '\033[1;36m[omarchy-rocks]\033[0m %s\n' "$*"; }
@@ -244,10 +247,22 @@ TMPDIR_WORK="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
 
 find_installed_omarchykit_prefix() {
-  local cand
+  local cand ver_file pkg_ver
   for cand in "$PREFIX" "${HOME}/.local" "/usr/local" "/usr"; do
     if [[ -f "${cand}/lib/cmake/OmarchyKit/OmarchyKitConfig.cmake" \
        || -f "${cand}/lib64/cmake/OmarchyKit/OmarchyKitConfig.cmake" ]]; then
+      ver_file=""
+      if [[ -f "${cand}/lib/cmake/OmarchyKit/OmarchyKitConfigVersion.cmake" ]]; then
+        ver_file="${cand}/lib/cmake/OmarchyKit/OmarchyKitConfigVersion.cmake"
+      elif [[ -f "${cand}/lib64/cmake/OmarchyKit/OmarchyKitConfigVersion.cmake" ]]; then
+        ver_file="${cand}/lib64/cmake/OmarchyKit/OmarchyKitConfigVersion.cmake"
+      fi
+      if [[ -n "$ver_file" ]]; then
+        pkg_ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$ver_file" | head -n1)"
+        case "$pkg_ver" in
+          0.0.*|0.1.*|0.2.0|0.2.0-*) continue ;;
+        esac
+      fi
       printf '%s\n' "$cand"
       return 0
     fi
@@ -260,7 +275,7 @@ build_from_source() {
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
   local src_dir="${TMPDIR_WORK}/src"
   mkdir -p "$src_dir"
-  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.1.0}}"
+  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.2.0}}"
   local ver_try="${tag_try#v}"
   local src_archive="omarchy-rocks-${ver_try}-src.tar.gz"
   if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then
@@ -384,18 +399,66 @@ else
       info "Installing to ${PREFIX}..."
       mkdir -p "${TMPDIR_WORK}/extract"
       tar -xzf "${TMPDIR_WORK}/${DOWNLOADED_ASSET}" -C "${TMPDIR_WORK}/extract" --strip-components=1
+
+      if [[ "$PREFIX" != /* ]]; then
+        run_priv mkdir -p "$PREFIX"
+        PREFIX="$(cd -- "$PREFIX" && pwd)"
+      fi
+
+      # Relocate systemd user units from lib/ or lib64/ into share/systemd/user/ and
+      # rewrite ExecStart=/usr/bin/omarchy-rocks for non-/usr prefixes (e.g. ~/.local or /usr/local).
+      if [[ "${PREFIX}" != "/usr" ]]; then
+        for sd_dir in \
+          "${TMPDIR_WORK}/extract/lib/systemd/user" \
+          "${TMPDIR_WORK}/extract/lib64/systemd/user"; do
+          if [[ -d "${sd_dir}" ]]; then
+            shopt -s nullglob
+            sd_units=("${sd_dir}"/omarchy-rocks*)
+            shopt -u nullglob
+            if [[ ${#sd_units[@]} -gt 0 ]]; then
+              mkdir -p "${TMPDIR_WORK}/extract/share/systemd/user"
+              mv -f "${sd_units[@]}" "${TMPDIR_WORK}/extract/share/systemd/user/"
+            fi
+            rmdir "${sd_dir}" "${sd_dir%/user}" "${sd_dir%/systemd/user}" 2>/dev/null || true
+          fi
+        done
+
+        for svc in \
+          "${TMPDIR_WORK}/extract/share/systemd/user/omarchy-rocks.service" \
+          "${TMPDIR_WORK}/extract/lib/systemd/user/omarchy-rocks.service" \
+          "${TMPDIR_WORK}/extract/lib64/systemd/user/omarchy-rocks.service"; do
+          if [[ -f "${svc}" ]]; then
+            EXEC_PATH="${PREFIX}/bin/omarchy-rocks" awk '
+              BEGIN { prefix = "ExecStart=/usr/bin/omarchy-rocks"; plen = length(prefix); exec_path = ENVIRON["EXEC_PATH"] }
+              index($0, prefix) == 1 && (length($0) == plen || substr($0, plen + 1, 1) ~ /[[:space:]]/) {
+                $0 = "ExecStart=" exec_path substr($0, plen + 1)
+              }
+              { print }
+            ' "${svc}" > "${svc}.tmp" && mv -f "${svc}.tmp" "${svc}"
+          fi
+        done
+      fi
+
+      mkdir -p "${TMPDIR_WORK}/extract/share/omarchy-rocks"
+      manifest_tmp="${TMPDIR_WORK}/extract/share/omarchy-rocks/install_manifest.txt"
+      : > "${manifest_tmp}"
+      while IFS= read -r -d '' rel_item; do
+        rel_item="${rel_item#./}"
+        printf '%s/%s\n' "${PREFIX}" "${rel_item}" >> "${manifest_tmp}"
+      done < <(cd "${TMPDIR_WORK}/extract" && find . -mindepth 1 \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)
+
       if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
         sudo mkdir -p "$PREFIX"
-        sudo cp -a "${TMPDIR_WORK}/extract/." "$PREFIX/"
+        sudo cp -a --remove-destination "${TMPDIR_WORK}/extract/." "$PREFIX/"
       else
         mkdir -p "$PREFIX"
-        cp -a "${TMPDIR_WORK}/extract/." "$PREFIX/"
+        cp -a --remove-destination "${TMPDIR_WORK}/extract/." "$PREFIX/"
       fi
     fi
   fi
 fi
 
-# 4. Remove stale legacy aimvc.desktop entry and legacy ~/.local/lib/systemd/user units if migrated to share/systemd/user
+# 4. Remove stale legacy aimvc.desktop entry and legacy ~/.local/lib*/systemd/user units if migrated to share/systemd/user
 run_priv rm -f "${PREFIX}/share/applications/aimvc.desktop"
 if [[ -e "${HOME}/.local/share/applications/aimvc.desktop" || -L "${HOME}/.local/share/applications/aimvc.desktop" ]]; then
   rm -f "${HOME}/.local/share/applications/aimvc.desktop"
@@ -405,7 +468,16 @@ if [[ -f "${PREFIX}/share/systemd/user/omarchy-rocks.service" ]]; then
     "${PREFIX}/lib/systemd/user/omarchy-rocks.service" \
     "${PREFIX}/lib/systemd/user/omarchy-rocks-acp.socket" \
     "${PREFIX}/lib/systemd/user/omarchy-rocks-mcp.socket" \
-    "${PREFIX}/lib/systemd/user/omarchy-rocks-control.socket"
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-control.socket" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks.service" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks-acp.socket" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks-mcp.socket" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks-control.socket"
+  for old_dir in \
+    "${PREFIX}/lib/systemd/user" "${PREFIX}/lib/systemd" "${PREFIX}/lib" \
+    "${PREFIX}/lib64/systemd/user" "${PREFIX}/lib64/systemd" "${PREFIX}/lib64"; do
+    [[ -d "${old_dir}" ]] && run_priv rmdir "${old_dir}" 2>/dev/null || true
+  done
 fi
 
 # 5. Refresh desktop, icon, and systemd user caches so launcher & sockets pick up omarchy-rocks immediately

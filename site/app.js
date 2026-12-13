@@ -16,9 +16,9 @@
 		},
 		console: {
 			src: './assets/omarchy-player-hero.webp',
-			alt: 'Omarchy Rocks v2.1 Architecture Overview graphic — minimalist dark Wayland cinema display silhouette',
+			alt: 'Omarchy Rocks v2.2 Architecture Overview graphic — minimalist dark Wayland cinema display silhouette',
 			caption:
-				'v2.1 Architecture Overview (illustrative graphic) — OmarchyKit single-owner daemon, 27 bezz_* MCP tools, Privacy Shield, and live HLS edge proxy.'
+				'v2.2 Architecture Overview (illustrative graphic) — OmarchyKit single-owner daemon, 27 bezz_* MCP tools, Privacy Shield, and live HLS edge proxy.'
 		}
 	};
 

@@ -59,7 +59,7 @@ test('validateAndNormalizePlaylist normalizes full metadata & strips unsafe loca
 			},
 			{
 				title: 'Unsafe Local File',
-				sourceUri: 'file:///home/tony/secret.mp4',
+				sourceUri: 'file:///home/user/secret.mp4',
 				durationSec: 60
 			}
 		]

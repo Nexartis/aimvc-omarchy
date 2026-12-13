@@ -26,7 +26,7 @@
 
 namespace {
 
-constexpr const char *kUa = "OmarchyRocks/2.1.0 (+https://omarchyrocks.com)";
+constexpr const char *kUa = "OmarchyRocks/2.2.0 (+https://omarchyrocks.com)";
 
 bool isAllowedLocalMediaSuffix(const QString &suffix) {
     const QString s = suffix.toLower();

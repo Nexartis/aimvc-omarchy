@@ -5,6 +5,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTcpServer>
@@ -13,6 +14,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
@@ -151,7 +153,9 @@ public:
         std::function<void(const QJsonObject &resp)> respond,
         std::function<void(const QString &method, const QJsonObject &params)> notify = {},
         const QString &protocolHeader = {},
-        const QString &sessionHeader = {}
+        const QString &sessionHeader = {},
+        const QString &connectionId = {},
+        std::stop_token transportStopToken = {}
     );
     static OmarchyKit::Core::PeerProvenance makeLoopbackHttpPeer();
     QJsonObject dispatchControlRpc(
@@ -193,7 +197,8 @@ private:
     void processLoopbackHttpRequest(QTcpSocket *socket, const QByteArray &rawRequest);
     static void sendLoopbackHttpJson(QTcpSocket *socket, int statusCode, const QByteArray &statusText,
                                      const QByteArray &body, const QByteArray &sessionHeader = {},
-                                     const QByteArray &protocolVersionHeader = {});
+                                     const QByteArray &protocolVersionHeader = {},
+                                     const QByteArray &extraHeaders = {});
     QJsonObject handleGrantsMint(const QJsonValue &id, const QJsonObject &params, const OmarchyKit::Core::PeerProvenance &peer);
     QJsonObject handleGrantsVerify(const QJsonValue &id, const QJsonObject &params);
     QJsonObject handleGrantsRevoke(const QJsonValue &id, const QJsonObject &params);
@@ -208,7 +213,7 @@ private:
     QJsonObject handleMeshStatus(const QJsonValue &id) const;
     QJsonObject handleElicitationList(const QJsonValue &id, const OmarchyKit::Core::PeerProvenance &peer) const;
 
-    static QString deriveCallerId(const OmarchyKit::Core::PeerProvenance &peer, const QString &grantId = {});
+    static QString deriveCallerId(const OmarchyKit::Core::PeerProvenance &peer, const QString &sessionId = {});
     static bool verifyPeerViaHerdrSocket(const QString &herdrSockPath, qint64 pid, quint64 startTimeTicks,
                                          const QString &paneId, QString *errorOut);
 
@@ -243,6 +248,10 @@ private:
     HerdrPeerVerifier m_herdrPeerVerifier;
     QHash<QString, PendingGateRecord> m_pendingGates;
     QHash<QString, PendingElicitationRecord> m_pendingElicitations;
+    mutable std::mutex m_sessionOwnersMutex;
+    QHash<QString, QString> m_mcpSessionOwners;
+    QSet<QString> m_terminatedMcpSessions;
+    quint64 m_httpConnectionSeq = 0;
 };
 
 } // namespace omarchy::daemon

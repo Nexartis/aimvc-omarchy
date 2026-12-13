@@ -2442,8 +2442,8 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
                         }, true));
                         return;
                     }
-                    const GateVerdict spoof = gate->checkMcpToolCallSpoofGuard(
-                        GateTier::ExceptionGate, toolName, args, ctx.provenance);
+                    const GateVerdict spoof = McpLoopbackServer::checkExceptionGateWithMetaChallenge(
+                        *gate, toolName, args, ctx.provenance, /*destructive=*/true);
                     if (!spoof.allowed) {
                         const GateChallenge ch = gate->createChallenge(GateChallengeRequest{
                             GateTier::ExceptionGate,
@@ -2581,11 +2581,12 @@ QJsonObject BezzController::executeDeferredGateTool(const QString &toolName, con
     if (toolName == QLatin1String("bezz_merge_playlists")) {
         const QString srcId = args.value(QStringLiteral("sourceChannelId")).toString().trimmed();
         const QString dstId = args.value(QStringLiteral("targetChannelId")).toString().trimmed();
-        const bool removeSrc = args.value(QStringLiteral("removeSource")).toBool(true);
+        const bool removeSrc = args.value(QStringLiteral("removeSource")).toBool(false);
         const bool ok = m_backend->mergePlaylists(srcId, dstId, removeSrc);
         if (ok) {
             m_agentActedRecently = true;
-            m_backend->showToast(tr("Merged & removed source via Security Gate"), QStringLiteral("success"));
+            if (removeSrc)
+                m_backend->showToast(tr("Merged & removed source via Security Gate"), QStringLiteral("success"));
         }
         return {{QStringLiteral("ok"), ok}, {QStringLiteral("sourceChannelId"), srcId}, {QStringLiteral("targetChannelId"), dstId}};
     }

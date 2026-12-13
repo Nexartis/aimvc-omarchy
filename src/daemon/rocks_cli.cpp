@@ -105,12 +105,6 @@ QJsonObject enrichMcpLineWithGrant(const QJsonObject &reqObj) {
     return out;
 }
 
-bool hasRestrictedAttenuationEnv() {
-    return !qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed().isEmpty()
-           || !qEnvironmentVariable("HERDR_PANE_ID").trimmed().isEmpty()
-           || !qEnvironmentVariable("HERDR_SOCKET_PATH").trimmed().isEmpty();
-}
-
 class StdinLineReader : public QThread {
     Q_OBJECT
 
@@ -177,7 +171,8 @@ int runDaemonCli(int argc, char *argv[]) {
         opts.activeContextId = parser.value(ctxOpt).trimmed();
     if (!opts.extraTrustedUiBinaries.contains(identity.appId))
         opts.extraTrustedUiBinaries << identity.appId;
-    opts.requireRuntimeGrant = (identity.readEnv(QStringLiteral("REQUIRE_RUNTIME_GRANT")) == QLatin1String("1"));
+    opts.requireRuntimeGrant = (identity.readEnv(QStringLiteral("REQUIRE_RUNTIME_GRANT"),
+                                                 {QStringLiteral("REQUIRE_RUNTIME_GRANT")}) == QLatin1String("1"));
 
     RocksDaemon daemon;
     QString err;
@@ -314,75 +309,17 @@ int runMcpBridgeCli(int argc, char *argv[]) {
     QLocalSocket sock;
     bool sockExists = false;
     QString sockErr;
-    if (omarchy::fs::connectVerifiedLocalSocket(sock, mcpSock, 1500, &sockExists, &sockErr)) {
-        std::string line;
-        QByteArray readBuf;
-        QString currentSessionId;
-        QString currentProtocolVersion = qEnvironmentVariable("MCP_PROTOCOL_VERSION").trimmed();
-        while (std::getline(std::cin, line)) {
-            const QByteArray raw = QByteArray::fromStdString(line).trimmed();
-            if (raw.isEmpty())
-                continue;
-            QJsonParseError err {};
-            const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
-            if (err.error != QJsonParseError::NoError || !doc.isObject())
-                continue;
+    if (omarchy::fs::connectVerifiedLocalSocket(sock, mcpSock, 1500, &sockExists, &sockErr))
+        return McpLoopbackServer::runVerifiedSocketStdioBridge(sock);
 
-            QJsonObject reqObj = enrichMcpLineWithGrant(doc.object());
-            if (!currentSessionId.isEmpty() || !currentProtocolVersion.isEmpty()) {
-                QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
-                QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-                if (!currentSessionId.isEmpty() && !meta.contains(QStringLiteral("sessionId")))
-                    meta.insert(QStringLiteral("sessionId"), currentSessionId);
-                if (!currentProtocolVersion.isEmpty()
-                    && !meta.contains(QString::fromLatin1(OmarchyKit::AgentMesh::kMcpMetaProtocolVersion))
-                    && !meta.contains(QStringLiteral("Mcp-Protocol-Version"))) {
-                    meta.insert(QString::fromLatin1(OmarchyKit::AgentMesh::kMcpMetaProtocolVersion), currentProtocolVersion);
-                }
-                params.insert(QStringLiteral("_meta"), meta);
-                reqObj.insert(QStringLiteral("params"), params);
-            }
-            const bool isNotification = !reqObj.contains(QStringLiteral("id"));
-            sock.write(QJsonDocument(reqObj).toJson(QJsonDocument::Compact) + '\n');
-            sock.flush();
-            if (isNotification)
-                continue;
-
-            while (!readBuf.contains('\n')) {
-                if (!sock.waitForReadyRead(20000))
-                    break;
-                readBuf.append(sock.readAll());
-            }
-            const qsizetype nl = readBuf.indexOf('\n');
-            if (nl >= 0) {
-                const QByteArray resp = readBuf.left(nl).trimmed();
-                readBuf.remove(0, nl + 1);
-                if (!resp.isEmpty()) {
-                    const QJsonObject respObj = QJsonDocument::fromJson(resp).object();
-                    const QJsonObject resObj = respObj.value(QStringLiteral("result")).toObject();
-                    const QString newProto = resObj.value(QStringLiteral("protocolVersion")).toString().trimmed();
-                    const QString newSid = resObj.value(QStringLiteral("sessionId")).toString().trimmed();
-                    if (!newProto.isEmpty()) {
-                        currentProtocolVersion = newProto;
-                        if (currentProtocolVersion == QLatin1String(OmarchyKit::AgentMesh::kMcpVersion2026) && newSid.isEmpty())
-                            currentSessionId.clear();
-                    }
-                    if (!newSid.isEmpty())
-                        currentSessionId = newSid;
-                    std::cout << resp.toStdString() << '\n' << std::flush;
-                }
-            }
-        }
-        return 0;
-    }
     if (sockExists) {
         std::cerr << "omarchy-rocks --mcp-bridge: failed to verify/connect mcp socket: " << sockErr.toStdString() << '\n';
         return 1;
     }
 
     // Fail closed if caller requires RuntimeGrant attenuation or herdr pane scoping when daemon mcp.sock is absent!
-    if (hasRestrictedAttenuationEnv()) {
-        std::cerr << "omarchy-rocks --mcp-bridge: refusing unattenuated fallback while OMARCHY_RUNTIME_GRANT or HERDR_* is set\n";
+    if (McpLoopbackServer::hasRestrictedAttenuationEnv(identity)) {
+        std::cerr << "omarchy-rocks --mcp-bridge: refusing unattenuated fallback while OMARCHY_RUNTIME_GRANT, HERDR_*, or REQUIRE_RUNTIME_GRANT=1 is set\n";
         return 1;
     }
 

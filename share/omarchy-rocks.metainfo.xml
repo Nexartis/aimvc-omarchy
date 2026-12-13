@@ -37,6 +37,11 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.2.0" date="2026-12-13">
+      <description>
+        <p>Omarchy Rocks 2.2.0: hardened loopback HTTP session isolation and stateless tasks/list gating, decoupled RuntimeGrant verification from 2025-11-25 session binding, tightened AF_UNIX session fallback, fixed ActionGate challenge redemption on destructive merges and stdio bridge notification framing, added HTTP 503 Retry-After and DELETE /mcp support, pinned OmarchyKit v0.2.1, and relocated portable tarball systemd user units cleanly.</p>
+      </description>
+    </release>
     <release version="2.1.0" date="2026-12-13">
       <description>
         <p>Omarchy Rocks 2.1.0: renamed binary and XDG namespace with zero-breakage aimvc/aimvc-omarchy compatibility, C++20 and OmarchyKit integration, single-owner headless daemon (--daemon, acp, --mcp-bridge) with systemd user socket activation, bidirectional ACP v2 and dual-spec MCP (2025-11-25 and 2026-07-28) across 27 Bezz tools, Agents and Trust UI with Privacy Shield toggle, SQLCipher encrypted state store, and live HLS variant slot-rotation refresh.</p>
