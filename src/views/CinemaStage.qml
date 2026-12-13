@@ -1704,7 +1704,6 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: skin.heroHeadline.toUpperCase()
-                    textFormat: Text.PlainText
                     font.family: skin.displayFamily
                     font.pixelSize: Math.round(Math.max(28, Math.min(58, heroCol.width * (root.portraitLike ? 0.090 : 0.062))) * Math.min(1.22, Tokens.uiScale))
                     font.weight: Font.ExtraBold

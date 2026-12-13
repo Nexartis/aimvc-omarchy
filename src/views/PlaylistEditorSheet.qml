@@ -750,7 +750,6 @@ ModalSheet {
                 Text {
                     Layout.fillWidth: true
                     text: root.draggingTitle
-                    textFormat: Text.PlainText
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     font.weight: Font.DemiBold

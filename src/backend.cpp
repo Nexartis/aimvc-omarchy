@@ -19,11 +19,9 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <algorithm>
-#include <fcntl.h>
 #include <memory>
-#include <sys/stat.h>
-#include <unistd.h>
 
+#include "platform/app_identity.h"
 #include "platform/fs_util.h"
 #include "playlist_codec.h"
 
@@ -36,8 +34,8 @@ constexpr const char *kEnrollPollPath = "/api/omarchy/v1/enroll/poll";
 constexpr const char *kEnrollRevokePath = "/api/omarchy/v1/enroll/revoke";
 constexpr const char *kNowPlayingPath = "/api/broadcasts/schedule/weekly/now-playing";
 constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
-constexpr const char *kUserAgent = "AIMVC/2.0.0";
-constexpr const char *kAppVersion = "2.0.0";
+constexpr const char *kUserAgent = "OmarchyRocks/2.1.0";
+constexpr const char *kAppVersion = "2.1.0";
 constexpr int kRequestTimeoutMs = 8000;
 constexpr qint64 kRebootstrapDebounceMs = 3000;
 constexpr int kMaxMvcRetries = 2;
@@ -88,7 +86,7 @@ void backupCorruptJsonFile(const QString &path) {
 Backend::Backend(const QString &configDir, QObject *parent)
     : QObject(parent),
       m_configDir(configDir.isEmpty()
-                      ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/aimvc"
+                      ? omarchy::fs::xdgConfigDir(AppIdentity{}.configFolder)
                       : configDir),
       m_deviceIdentity(configDir.isEmpty() ? QString() : configDir),
       m_ocmeClient(&m_network, QString()),
@@ -96,9 +94,7 @@ Backend::Backend(const QString &configDir, QObject *parent)
     m_filterModel.setSourceModel(&m_channelModel);
     QString cacheDir;
     if (configDir.isEmpty()) {
-        const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-        cacheDir = cacheBase.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache/aimvc"))
-                                       : (cacheBase + QStringLiteral("/aimvc"));
+        cacheDir = omarchy::fs::xdgCacheDir(AppIdentity{}.appId);
     } else {
         cacheDir = m_configDir + QStringLiteral("/cache");
     }
@@ -110,9 +106,8 @@ Backend::Backend(const QString &configDir, QObject *parent)
     loadSmartChannels();
     loadWatchHistory();
     if (m_mvcOrigin.isEmpty()) {
-        const QString envOrigin = !qEnvironmentVariable("AIMVC_ORIGIN").trimmed().isEmpty()
-                                      ? qEnvironmentVariable("AIMVC_ORIGIN").trimmed()
-                                      : qEnvironmentVariable("OMARCHYTV_MVC_ORIGIN").trimmed();
+        const QString envOrigin = AppIdentity{}.readEnv(
+            QStringLiteral("ORIGIN"), {QStringLiteral("OMARCHYTV_MVC_ORIGIN")});
         if (!envOrigin.isEmpty())
             m_mvcOrigin = resolveOrigin(envOrigin);
     }
@@ -315,84 +310,13 @@ QVariantList Backend::parseWeeklyScheduleJson(const QByteArray &jsonBytes, const
     return OcmeGuidePoller::parseWeeklySchedulePayload(jsonBytes, currentSlotId, publicOrigin);
 }
 
-namespace {
-
-bool hostMatchesDomainOrSubdomain(const QString &host, const QString &domain) {
-    return host == domain || host.endsWith(QLatin1Char('.') + domain);
-}
-
-bool isTrustedExternalEcosystemHost(const QString &rawHost, const QStringList &extraAllowedHosts) {
-    QString host = rawHost.trimmed().toLower();
-    while (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
-    const QByteArray ace = QUrl::toAce(host);
-    if (ace.isEmpty())
-        return false;
-    host = QString::fromLatin1(ace).toLower();
-    while (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
-    if (host.isEmpty())
-        return false;
-
-    static const QStringList kStaticEcosystemDomains = {
-        QStringLiteral("ocmeco.org"),           QStringLiteral("ocmeregistry.com"),
-        QStringLiteral("theric.link"),          QStringLiteral("cubicube.com"),
-        QStringLiteral("nexartis.ai"),          QStringLiteral("nexartis.com"),
-        QStringLiteral("showrunner.link"),      QStringLiteral("broadcastcubi.link"),
-        QStringLiteral("musicvideochannel.ai"), QStringLiteral("musicvideoshow.ai"),
-        QStringLiteral("futureshow.link"),      QStringLiteral("eacc.tv"),
-        QStringLiteral("livewellchannel.com"),  QStringLiteral("ensenadabeach.link"),
-        QStringLiteral("thedeeparchive.link"),  QStringLiteral("desertshack.link"),
-        QStringLiteral("popfilms.link"),        QStringLiteral("solunaria.link"),
-        QStringLiteral("mythosengine.link"),    QStringLiteral("spacetimeengine.link"),
-        QStringLiteral("surfingvideos.link"),   QStringLiteral("captainbrak.link"),
-        QStringLiteral("algoreels.com"),        QStringLiteral("omarchy.org"),
-    };
-    for (const QString &d : kStaticEcosystemDomains) {
-        if (hostMatchesDomainOrSubdomain(host, d))
-            return true;
-    }
-    for (const QString &extra : extraAllowedHosts) {
-        QString e = extra.trimmed().toLower();
-        while (e.endsWith(QLatin1Char('.')))
-            e.chop(1);
-        const QByteArray eAce = QUrl::toAce(e);
-        const QString canonExtra = QString::fromLatin1(eAce).toLower();
-        if (!canonExtra.isEmpty() && host == canonExtra)
-            return true;
-    }
-    return false;
-}
-
-} // namespace
-
-QUrl Backend::sanitizeExternalEcosystemUrl(const QString &url, const QStringList &extraAllowedHosts) {
+QUrl Backend::sanitizeExternalEcosystemUrl(const QString &url) {
     const QString safe = OcmeDirectoryClient::normalizeHttpsUrl(url);
-    if (safe.isEmpty())
-        return {};
-    const QUrl parsed(safe, QUrl::StrictMode);
-    if (!parsed.isValid() || !isTrustedExternalEcosystemHost(parsed.host(), extraAllowedHosts))
-        return {};
-    return parsed;
+    return safe.isEmpty() ? QUrl() : QUrl(safe, QUrl::StrictMode);
 }
 
 bool Backend::openExternalEcosystemUrl(const QString &url) {
-    QStringList dynamicHosts;
-    const auto addOriginHost = [&dynamicHosts](const QString &rawOriginOrUrl) {
-        const QUrl u(rawOriginOrUrl.trimmed());
-        const QString h = u.host().trimmed().toLower();
-        if (!h.isEmpty() && !dynamicHosts.contains(h))
-            dynamicHosts.append(h);
-    };
-    for (const OcmeChannel &ch : m_ocmeClient.snapshot().channels) {
-        addOriginHost(ch.publicOrigin);
-        addOriginHost(ch.url);
-        addOriginHost(ch.tvGuideUrl);
-        for (const QString &alias : ch.branding.originAliases)
-            addOriginHost(alias);
-    }
-
-    const QUrl safe = sanitizeExternalEcosystemUrl(url, dynamicHosts);
+    const QUrl safe = sanitizeExternalEcosystemUrl(url);
     if (!safe.isValid())
         return false;
     return QDesktopServices::openUrl(safe);
@@ -627,6 +551,75 @@ bool Backend::tuneOcmeNumber(int channelNumber) {
         }
     }
     return false;
+}
+
+void Backend::fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback) {
+    if (m_nowPlayingInFlight)
+        return;
+    m_nowPlayingInFlight = true;
+    QNetworkRequest req{QUrl(origin + QString::fromLatin1(kNowPlayingPath))};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, allowPublicFallback] {
+        reply->deleteLater();
+        m_nowPlayingInFlight = false;
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            if (allowPublicFallback)
+                fetchNowPlayingFrom(defaultMvcOrigin(), false);
+            return;
+        }
+        const QVariantMap np = parseNowPlayingJson(reply->readAll());
+        if (np.isEmpty())
+            return;
+        const QString prevSlotId = m_liveSlotId;
+        m_liveOnAir = np.value(QStringLiteral("isLive"), true).toBool();
+        m_liveSlotId = np.value(QStringLiteral("slotId")).toString();
+        m_liveShowTitle = np.value(QStringLiteral("showTitle")).toString();
+        m_liveTrackTitle = np.value(QStringLiteral("trackTitle")).toString();
+        m_liveTrackCreator = np.value(QStringLiteral("trackCreator")).toString();
+        m_liveProgress = np.value(QStringLiteral("progress"), 0.0).toDouble();
+        if (m_liveSlotId != prevSlotId && !m_rawWeeklyScheduleJson.isEmpty()) {
+            const QVariantList updated = parseWeeklyScheduleJson(m_rawWeeklyScheduleJson, m_liveSlotId);
+            if (!updated.isEmpty())
+                m_scheduleSlots = updated;
+        }
+        emit broadcastGuideChanged();
+    });
+}
+
+void Backend::fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback) {
+    if (m_weeklyScheduleInFlight)
+        return;
+    m_weeklyScheduleInFlight = true;
+    QNetworkRequest req{QUrl(origin + QString::fromLatin1(kWeeklySchedulePath))};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, allowPublicFallback] {
+        reply->deleteLater();
+        m_weeklyScheduleInFlight = false;
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            if (allowPublicFallback)
+                fetchWeeklyScheduleFrom(defaultMvcOrigin(), false);
+            return;
+        }
+        const QByteArray raw = reply->readAll();
+        const QVariantList parsedSlots = parseWeeklyScheduleJson(raw, m_liveSlotId);
+        if (!parsedSlots.isEmpty()) {
+            m_rawWeeklyScheduleJson = raw;
+            m_hasFetchedWeekly = true;
+            m_lastWeeklyFetchTimer.restart();
+            m_scheduleSlots = parsedSlots;
+            if (m_liveShowTitle.isEmpty())
+                m_liveShowTitle = parsedSlots.first().toMap().value(QStringLiteral("title")).toString();
+            emit broadcastGuideChanged();
+        }
+    });
 }
 
 QList<ChannelEntry> Backend::parseM3u(const QString &m3uText) {
@@ -2640,17 +2633,19 @@ bool Backend::previewImportFromString(const QString &uriOrPath) {
     PlaylistDecodeResult decoded;
     QString sourceSummary;
 
-    if (input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)
+    if (input.startsWith(QStringLiteral("omarchy-rocks://"), Qt::CaseInsensitive)
+        || input.startsWith(QStringLiteral("omarchyrocks://"), Qt::CaseInsensitive)
+        || input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)
         || input.startsWith(QStringLiteral("aimvc://"), Qt::CaseInsensitive)) {
         decoded = PlaylistCodec::decodeShareUri(input);
-        sourceSummary = QStringLiteral("AIMVC share link");
+        sourceSummary = QStringLiteral("Omarchy Rocks share link");
     } else {
         QString localPath = input;
         if (localPath.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive))
             localPath = QUrl(localPath).toLocalFile();
         const QFileInfo fi(localPath);
         if (!fi.exists() || !fi.isFile()) {
-            showToast(tr("Paste an aimvc:// share link or drop a .m3u8 / .aimvc.json file"),
+            showToast(tr("Paste an omarchy-rocks:// or aimvc:// share link or drop a .m3u8 / .aimvc.json file"),
                       QStringLiteral("error"));
             return false;
         }
@@ -3682,26 +3677,10 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry, bool silentRefr
 
 void Backend::loadEnrollment() {
     const QString path = m_configDir + QStringLiteral("/enrollment.json");
-    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
         return;
-    struct stat st{};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
-        ::close(fd);
-        return;
-    }
-    if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
-        if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
-            ::close(fd);
-            return;
-        }
-    }
-    QFile f;
-    if (!f.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
-        ::close(fd);
-        return;
-    }
-    const QByteArray raw = f.read(256 * 1024);
+    const QByteArray raw = f.readAll();
     f.close();
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
@@ -3774,7 +3753,7 @@ void Backend::ensureSentinelAccessToken(TokenCallback callback, bool forceRefres
     }
 
     if (m_sentinelRefreshToken.isEmpty()) {
-        callback(false, QString(), tr("Verify your email in aimvc-omarchy to activate creator uploads."));
+        callback(false, QString(), tr("Verify your email in Omarchy Rocks to activate creator uploads."));
         return;
     }
 
@@ -4042,7 +4021,7 @@ void Backend::unlinkDevice() {
     m_sentinelRefreshToken.clear();
     saveEnrollment();
     emit enrollmentChanged();
-    showToast(tr("Device unlinked from aimvc-omarchy"));
+    showToast(tr("Device unlinked from Omarchy Rocks"));
 }
 
 void Backend::addM3uPlaylist(const QString &urlOrPath) {

@@ -1,5 +1,5 @@
-// aimvc — AI Music Video Channel
-// 24/7 AI Music Video Channel broadcast + Bezz personal VoD & open-stream archive.
+// omarchy-rocks — Omarchy Rocks
+// Native Linux cinema, 24/7 AI Music Video Channel broadcast + Bezz personal VoD & open-stream archive.
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -20,9 +20,11 @@
 #include "agent/mcp_loopback.h"
 #include "backend.h"
 #include "cast/cast_manager.h"
+#include "daemon/rocks_cli.h"
 #include "platform/app_identity.h"
 #include "platform/desktop_window_controller.h"
 #include "platform/fractal_backdrop.h"
+#include "platform/fs_util.h"
 #include "platform/waving_flag.h"
 #include "platform/idle_inhibitor.h"
 #include "platform/mpris_service.h"
@@ -53,13 +55,33 @@ void registerBundledFonts() {
 } // namespace
 
 int main(int argc, char *argv[]) {
-    // Headless single-binary MCP stdio bridge (`agy mcp add aimvc aimvc --mcp-bridge`).
+    const AppIdentity identity;
+
+    bool isHelpOrVersion = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--mcp-bridge") == 0) {
-            QCoreApplication bridgeApp(argc, argv);
-            bridgeApp.setApplicationName("aimvc");
-            return McpLoopbackServer::runStdioBridge();
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
+            || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            isHelpOrVersion = true;
+            break;
         }
+    }
+
+    // Headless pure-QCoreApplication entrypoints (zero Wayland/GUI required):
+    //   omarchy-rocks --daemon
+    //   omarchy-rocks acp
+    //   omarchy-rocks --mcp-bridge
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--daemon") == 0) {
+            // Run non-destructive legacy `aimvc` XDG migration BEFORE daemon startup
+            // (identical to GUI first launch; fails closed if device.key migration fails).
+            if (!isHelpOrVersion && !omarchy::fs::migrateLegacyAimvcData(identity))
+                return 1;
+            return omarchy::daemon::runDaemonCli(argc, argv);
+        }
+        if ((i == 1 && std::strcmp(argv[i], "acp") == 0) || std::strcmp(argv[i], "--acp") == 0)
+            return omarchy::daemon::runAcpBridgeCli(argc, argv);
+        if (std::strcmp(argv[i], "--mcp-bridge") == 0)
+            return omarchy::daemon::runMcpBridgeCli(argc, argv);
         // Allow `--help` / `--version` in headless SSH/CI shells with no display.
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
             || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
@@ -75,38 +97,45 @@ int main(int argc, char *argv[]) {
     if (qEnvironmentVariableIsEmpty("PULSE_PROP_media.role"))
         qputenv("PULSE_PROP_media.role", "video");
     if (qEnvironmentVariableIsEmpty("PULSE_PROP_application.icon_name"))
-        qputenv("PULSE_PROP_application.icon_name", "aimvc");
+        qputenv("PULSE_PROP_application.icon_name", identity.appId.toUtf8());
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("aimvc");
-    app.setApplicationDisplayName("AI Music Video Channel");
-    app.setApplicationVersion("2.0.0");
-    app.setDesktopFileName("aimvc");
-    app.setWindowIcon(QIcon::fromTheme("aimvc", QIcon(":/aimvc.svg")));
+    app.setApplicationName(identity.appId);
+    app.setApplicationDisplayName(identity.displayName);
+    app.setApplicationVersion(identity.version);
+    app.setDesktopFileName(identity.appId);
+    app.setWindowIcon(QIcon::fromTheme(identity.appId, QIcon(QStringLiteral(":/omarchy-rocks.svg"))));
 
     registerBundledFonts();
     app.setFont(QFont(QStringLiteral("Poppins"), 10));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("AI Music Video Channel (aimvc) — 24/7 live AI music videos & Bezz personal VoD archive"));
+        QStringLiteral("Omarchy Rocks — Native Linux cinema, 24/7 AI Music Video Channel & Bezz personal VoD archive"));
     parser.addHelpOption();
     parser.addVersionOption();
     QCommandLineOption channelOpt({QStringLiteral("c"), QStringLiteral("channel")},
                                   QStringLiteral("Tune directly to a channel ID (e.g. mvc-live)."),
                                   QStringLiteral("id"));
     QCommandLineOption bridgeOpt(QStringLiteral("mcp-bridge"),
-                                 QStringLiteral("Run stdio <-> loopback HTTP MCP bridge for Omarchy OS agents."));
+                                 QStringLiteral("Run stdio <-> MCP bridge for Omarchy OS agents."));
+    QCommandLineOption daemonOpt(QStringLiteral("daemon"),
+                                 QStringLiteral("Run single-owner headless daemon (acp.sock, mcp.sock, control.sock)."));
     parser.addOption(channelOpt);
     parser.addOption(bridgeOpt);
+    parser.addOption(daemonOpt);
     parser.addPositionalArgument(
         QStringLiteral("uri"),
-        QStringLiteral("Optional aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
+        QStringLiteral("Optional omarchy-rocks:// or aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
     parser.process(app);
 
+    // Non-destructive one-time per-file XDG migration from legacy `aimvc` directories
+    // BEFORE loading config, enrollment, device keys, consent, skins, or preroll clips.
+    if (!omarchy::fs::migrateLegacyAimvcData(identity))
+        return 1;
+
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
-    const bool allowMulti = lookMode || !qEnvironmentVariable("AIMVC_ALLOW_MULTI").isEmpty()
-                            || !qEnvironmentVariable("OMARCHYTV_ALLOW_MULTI").isEmpty();
+    const bool allowMulti = lookMode || !identity.readEnv(QStringLiteral("ALLOW_MULTI")).isEmpty();
     const QString initialChannel = parser.value(channelOpt).trimmed();
     const QStringList posArgs = parser.positionalArguments();
     const QString initialImport = posArgs.isEmpty() ? QString() : posArgs.first().trimmed();
@@ -142,7 +171,7 @@ int main(int argc, char *argv[]) {
 
     // Default to the active skin palette unless operator switched to
     // "Follow Omarchy desktop theme" or look mode is auditing a light Omarchy theme.
-    const bool forceOmarchyTheme = qEnvironmentVariable("AIMVC_FOLLOW_OMARCHY_THEME") == QStringLiteral("1")
+    const bool forceOmarchyTheme = identity.readEnv(QStringLiteral("FOLLOW_OMARCHY_THEME")) == QStringLiteral("1")
                                    || (lookMode && theme.light());
     auto syncSkinToRuntime = [&theme, &backend, &skin, forceOmarchyTheme] {
         theme.setBrandPalette(skin.activePalette(), backend.aimvcBrandTheme() && !forceOmarchyTheme);
@@ -166,13 +195,17 @@ int main(int argc, char *argv[]) {
     CreatorUploadManager uploader(&backend);
     bezz.setCastManager(&castManager);
     bezz.setSkinManager(&skin);
-    AppIdentity identity;
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
     MprisService mpris(identity);
     DesktopWindowController desktopWin;
 
     if (!lookMode)
         mpris.registerOnSessionBus();
+
+    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, [&mpris, &bezz] {
+        mpris.setPrivacyRedacted(bezz.privacyShieldActive());
+    });
+    mpris.setPrivacyRedacted(bezz.privacyShieldActive());
 
     auto syncIdle = [&idleInhibitor, &backend] {
         idleInhibitor.setActive(backend.playing());
@@ -229,6 +262,7 @@ int main(int argc, char *argv[]) {
 
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/"));
+    engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
@@ -243,6 +277,7 @@ int main(int argc, char *argv[]) {
         return 1;
 
     if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        bezz.setTrustedUiWindow(window);
         QObject::connect(&backend, &Backend::raiseWindowRequested, window, [window, &desktopWin] {
             window->show();
             window->raise();

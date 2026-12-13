@@ -1,46 +1,189 @@
 #!/usr/bin/env bash
-# Auto-detecting Linux installer for AI Music Video Channel (aimvc-omarchy).
+# SPDX-License-Identifier: MIT
+# Auto-detecting Linux installer (and uninstaller) for Omarchy Rocks (omarchy-rocks).
 # Detects OS, CPU architecture (x86_64 / aarch64), and distro (Omarchy / Arch / Ubuntu / Debian / Fedora),
 # downloads the matching signed GitHub Release tarball, verifies SHA-256, and installs cleanly.
 #
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/Nexartis/aimvc-omarchy/master/scripts/install.sh | bash
-#   ./scripts/install.sh [--system] [--from-source] [--version v2.0.0] [--skip-deps]
+#   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
+#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.1.0] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
 
 set -euo pipefail
 
-REPO="${AIMVC_REPO:-Nexartis/aimvc-omarchy}"
-RELEASE_BASE="${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}"
+REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/omarchy-rocks}}"
+OMARCHYKIT_REPO="${OMARCHYKIT_REPO:-Nexartis/omarchy-kit}"
+OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.1.1}"
+RELEASE_BASE="${OMARCHY_ROCKS_RELEASE_BASE:-${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0
 FROM_SOURCE=0
 SKIP_DEPS=0
+SKIP_CHECKSUM=0
+RELOAD_SYSTEMD=1
+UNINSTALL=0
 REQUESTED_VERSION=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --prefix)
+      [[ $# -ge 2 ]] || { echo "ERROR: --prefix requires a path" >&2; exit 2; }
+      PREFIX="$2"
+      shift 2
+      ;;
+    --prefix=*)
+      PREFIX="${1#*=}"
+      shift
+      ;;
     --system) SYSTEM_INSTALL=1; PREFIX="/usr/local"; shift ;;
     --from-source) FROM_SOURCE=1; shift ;;
     --skip-deps) SKIP_DEPS=1; shift ;;
+    --skip-checksum) SKIP_CHECKSUM=1; shift ;;
+    --no-systemd) RELOAD_SYSTEMD=0; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
     --version) REQUESTED_VERSION="${2:-}"; shift 2 ;;
     -h|--help)
-      echo "aimvc-omarchy installer — auto-detects Linux distro & CPU architecture (x86_64 / aarch64)"
-      echo "Options: --system | --from-source | --version <tag> | --skip-deps"
+      echo "omarchy-rocks installer — auto-detects Linux distro & CPU architecture (x86_64 / aarch64)"
+      echo "Options: --prefix <dir> | --system | --from-source | --version <tag> | --skip-deps | --skip-checksum | --no-systemd | --uninstall"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
 
-info() { printf '\033[1;36m[aimvc]\033[0m %s\n' "$*"; }
-warn() { printf '\033[1;33m[aimvc]\033[0m %s\n' "$*" >&2; }
-err()  { printf '\033[1;31m[aimvc]\033[0m %s\n' "$*" >&2; exit 1; }
+info() { printf '\033[1;36m[omarchy-rocks]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[omarchy-rocks]\033[0m %s\n' "$*" >&2; }
+err()  { printf '\033[1;31m[omarchy-rocks]\033[0m %s\n' "$*" >&2; exit 1; }
+run_priv() {
+  if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+# Handle --uninstall before OS/dependency checks (delegates to sibling uninstall.sh if present)
+if [[ "$UNINSTALL" -eq 1 ]]; then
+  SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+  if [[ -n "$SCRIPT_SOURCE" && -f "$SCRIPT_SOURCE" ]]; then
+    SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_SOURCE")" && pwd)"
+    if [[ -x "${SCRIPT_DIR}/uninstall.sh" ]]; then
+      UNINSTALL_ARGS=(--prefix "$PREFIX")
+      [[ "$SYSTEM_INSTALL" -eq 1 ]] && UNINSTALL_ARGS+=(--system)
+      [[ "$RELOAD_SYSTEMD" -eq 0 ]] && UNINSTALL_ARGS+=(--no-systemd)
+      exec "${SCRIPT_DIR}/uninstall.sh" "${UNINSTALL_ARGS[@]}"
+    fi
+  fi
+
+  # Standalone uninstall fallback (e.g. curl ... | bash -s -- --uninstall)
+  if [[ ! -d "${PREFIX}" ]]; then
+    info "Prefix directory does not exist: ${PREFIX} (nothing to uninstall)"
+    exit 0
+  fi
+  PREFIX="$(cd -- "${PREFIX}" && pwd)"
+
+  if [[ "${SYSTEM_INSTALL}" -eq 0 && "${RELOAD_SYSTEMD}" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user show-environment >/dev/null 2>&1; then
+      systemctl --user disable --now \
+        omarchy-rocks-acp.socket \
+        omarchy-rocks-mcp.socket \
+        omarchy-rocks-control.socket \
+        omarchy-rocks.service >/dev/null 2>&1 || true
+    fi
+  fi
+
+  MANIFEST_FILE="${PREFIX}/share/omarchy-rocks/install_manifest.txt"
+  if [[ -f "${MANIFEST_FILE}" ]]; then
+    while IFS= read -r file_path; do
+      [[ -n "${file_path}" ]] || continue
+      case "${file_path}" in
+        "${PREFIX}"/*)
+          run_priv rm -f -- "${file_path}"
+          ;;
+      esac
+    done < "${MANIFEST_FILE}"
+    run_priv rm -f -- "${MANIFEST_FILE}"
+  fi
+
+  run_priv rm -f -- \
+    "${PREFIX}/bin/omarchy-rocks" \
+    "${PREFIX}/bin/aimvc" \
+    "${PREFIX}/bin/aimvc-omarchy" \
+    "${PREFIX}/share/applications/omarchy-rocks.desktop" \
+    "${PREFIX}/share/applications/aimvc.desktop" \
+    "${PREFIX}/share/metainfo/omarchy-rocks.metainfo.xml" \
+    "${PREFIX}/share/icons/hicolor/scalable/apps/omarchy-rocks.svg" \
+    "${PREFIX}/share/systemd/user/omarchy-rocks.service" \
+    "${PREFIX}/share/systemd/user/omarchy-rocks-acp.socket" \
+    "${PREFIX}/share/systemd/user/omarchy-rocks-mcp.socket" \
+    "${PREFIX}/share/systemd/user/omarchy-rocks-control.socket" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks.service" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-acp.socket" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-mcp.socket" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-control.socket" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks.service" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks-acp.socket" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks-mcp.socket" \
+    "${PREFIX}/lib64/systemd/user/omarchy-rocks-control.socket"
+
+  run_priv rm -rf -- \
+    "${PREFIX}/share/licenses/omarchy-rocks" \
+    "${PREFIX}/share/omarchy-rocks/skins/aimvc-lunar" \
+    "${PREFIX}/share/omarchy-rocks/skins/musicvideoshow" \
+    "${PREFIX}/share/omarchy-rocks/skins/solunaria"
+
+  run_priv rm -f -- \
+    "${PREFIX}/share/omarchy-rocks/preroll/bezz-booth-decks.mp4" \
+    "${PREFIX}/share/omarchy-rocks/preroll/bezz-clock-check.mp4" \
+    "${PREFIX}/share/omarchy-rocks/preroll/bezz-walk-loop.mp4" \
+    "${PREFIX}/share/omarchy-rocks/preroll/preroll-catalog.json"
+
+  for d in \
+    "${PREFIX}/bin" \
+    "${PREFIX}/share/applications" \
+    "${PREFIX}/share/metainfo" \
+    "${PREFIX}/share/icons/hicolor/scalable/apps" \
+    "${PREFIX}/share/icons/hicolor/scalable" \
+    "${PREFIX}/share/icons/hicolor" \
+    "${PREFIX}/share/icons" \
+    "${PREFIX}/share/licenses" \
+    "${PREFIX}/share/omarchy-rocks/skins" \
+    "${PREFIX}/share/omarchy-rocks/preroll" \
+    "${PREFIX}/share/omarchy-rocks" \
+    "${PREFIX}/share/systemd/user" \
+    "${PREFIX}/share/systemd" \
+    "${PREFIX}/share" \
+    "${PREFIX}/lib/systemd/user" \
+    "${PREFIX}/lib/systemd" \
+    "${PREFIX}/lib" \
+    "${PREFIX}/lib64/systemd/user" \
+    "${PREFIX}/lib64/systemd" \
+    "${PREFIX}/lib64"; do
+    if [[ -d "${d}" ]]; then
+      run_priv rmdir "${d}" 2>/dev/null || true
+    fi
+  done
+
+  if [[ -d "${PREFIX}/share/applications" ]] && command -v update-desktop-database >/dev/null 2>&1; then
+    run_priv update-desktop-database "${PREFIX}/share/applications" >/dev/null 2>&1 || true
+  fi
+  if [[ -d "${PREFIX}/share/icons/hicolor" ]] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    run_priv gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+  fi
+  if [[ "${SYSTEM_INSTALL}" -eq 0 && "${RELOAD_SYSTEMD}" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user show-environment >/dev/null 2>&1; then
+      systemctl --user daemon-reload || true
+    fi
+  fi
+
+  info "Uninstalled omarchy-rocks from ${PREFIX}"
+  exit 0
+fi
 
 # 1. Detect OS & CPU architecture
 OS="$(uname -s)"
 if [[ "$OS" != "Linux" ]]; then
-  err "aimvc-omarchy is a native Linux (Wayland / Qt 6) desktop app (detected: ${OS}). Watch on the web at https://www.musicvideochannel.ai"
+  err "omarchy-rocks is a native Linux (Wayland / Qt 6) desktop app (detected: ${OS}). Watch on the web at https://omarchyrocks.com"
 fi
 
 RAW_ARCH="$(uname -m)"
@@ -77,7 +220,7 @@ install_deps_hint() {
   fi
   if [[ "$IS_ARCH" -eq 1 ]] && command -v pacman >/dev/null 2>&1; then
     local missing=()
-    for pkg in openssl qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland yt-dlp; do
+    for pkg in openssl sqlcipher zlib qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland yt-dlp; do
       pacman -Qi "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
     done
     if [[ ${#missing[@]} -gt 0 ]]; then
@@ -100,30 +243,83 @@ install_deps_hint
 TMPDIR_WORK="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
 
+find_installed_omarchykit_prefix() {
+  local cand
+  for cand in "$PREFIX" "${HOME}/.local" "/usr/local" "/usr"; do
+    if [[ -f "${cand}/lib/cmake/OmarchyKit/OmarchyKitConfig.cmake" \
+       || -f "${cand}/lib64/cmake/OmarchyKit/OmarchyKitConfig.cmake" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 build_from_source() {
-  info "Building aimvc-omarchy natively from source for ${DISTRO_ID}/${ARCH}..."
+  info "Building omarchy-rocks natively from source for ${DISTRO_ID}/${ARCH}..."
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
   local src_dir="${TMPDIR_WORK}/src"
   mkdir -p "$src_dir"
-  local tag_try="${TAG:-v2.0.0}"
+  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.1.0}}"
   local ver_try="${tag_try#v}"
-  local src_archive="aimvc-omarchy-${ver_try}-src.tar.gz"
+  local src_archive="omarchy-rocks-${ver_try}-src.tar.gz"
   if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then
-    info "Fetched verified source bundle from ${RELEASE_BASE}/${tag_try}/${src_archive}"
-    if curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${RELEASE_BASE}/${tag_try}/SHA256SUMS" 2>/dev/null; then
+    info "Fetched source bundle from ${RELEASE_BASE}/${tag_try}/${src_archive}"
+    if [[ "$SKIP_CHECKSUM" -eq 0 ]]; then
+      command -v sha256sum >/dev/null 2>&1 || err "sha256sum is required to verify source bundle (or pass --skip-checksum)."
+      if ! curl -fsSL -o "${TMPDIR_WORK}/SHA256SUMS" "${RELEASE_BASE}/${tag_try}/SHA256SUMS" 2>/dev/null; then
+        err "Failed to fetch SHA256SUMS for ${src_archive} (pass --skip-checksum to override)."
+      fi
       (cd "$TMPDIR_WORK" && grep "  ${src_archive}\$" SHA256SUMS | sha256sum -c -)
+    else
+      warn "Skipping SHA-256 verification for ${src_archive} (--skip-checksum)."
     fi
     tar -xzf "${TMPDIR_WORK}/${src_archive}" -C "$src_dir" --strip-components=1
   else
     command -v git >/dev/null 2>&1 || err "git is required when source archive is unavailable."
-    git clone --depth 1 "https://github.com/${REPO}.git" "$src_dir"
+    if [[ -n "$REQUESTED_VERSION" ]]; then
+      git clone --depth 1 --branch "$REQUESTED_VERSION" "https://github.com/${REPO}.git" "$src_dir"
+    else
+      git clone --depth 1 "https://github.com/${REPO}.git" "$src_dir"
+    fi
   fi
-  cmake -S "$src_dir" -B "${TMPDIR_WORK}/build" -DCMAKE_BUILD_TYPE=Release
-  cmake --build "${TMPDIR_WORK}/build" -j"$(nproc)"
-  if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
-    sudo cmake --install "${TMPDIR_WORK}/build" --prefix "$PREFIX"
+
+  local cmake_extra_args=()
+  local kit_prefix=""
+  if [[ -n "${OMARCHYKIT_SOURCE_DIR:-}" && -f "${OMARCHYKIT_SOURCE_DIR}/CMakeLists.txt" ]]; then
+    cmake_extra_args+=("-DOMARCHYKIT_SOURCE_DIR=${OMARCHYKIT_SOURCE_DIR}")
+  elif kit_prefix="$(find_installed_omarchykit_prefix)"; then
+    info "Using installed OmarchyKit from ${kit_prefix}"
+    cmake_extra_args+=("-DCMAKE_PREFIX_PATH=${kit_prefix}")
   else
-    cmake --install "${TMPDIR_WORK}/build" --prefix "$PREFIX"
+    command -v git >/dev/null 2>&1 || err "git is required to fetch OmarchyKit when OmarchyKitConfig.cmake is not installed."
+    local kit_dir="${TMPDIR_WORK}/omarchy-kit"
+    info "Cloning OmarchyKit (${OMARCHYKIT_TAG}) from https://github.com/${OMARCHYKIT_REPO}.git..."
+    if ! git clone --depth 1 --branch "${OMARCHYKIT_TAG}" "https://github.com/${OMARCHYKIT_REPO}.git" "$kit_dir" 2>/dev/null; then
+      git clone --depth 1 "https://github.com/${OMARCHYKIT_REPO}.git" "$kit_dir"
+    fi
+    cmake_extra_args+=("-DOMARCHYKIT_SOURCE_DIR=${kit_dir}")
+  fi
+
+  cmake -S "$src_dir" -B "${TMPDIR_WORK}/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+    "${cmake_extra_args[@]}"
+  cmake --build "${TMPDIR_WORK}/build" -j"$(nproc)"
+  run_priv cmake --install "${TMPDIR_WORK}/build"
+
+  if [[ -f "${TMPDIR_WORK}/build/install_manifest.txt" ]]; then
+    local manifest_dir="${PREFIX}/share/omarchy-rocks"
+    local manifest_file="${manifest_dir}/install_manifest.txt"
+    run_priv mkdir -p "$manifest_dir"
+    run_priv cp "${TMPDIR_WORK}/build/install_manifest.txt" "$manifest_file"
+    if ! grep -Fqx "$manifest_file" "$manifest_file" 2>/dev/null; then
+      if [[ "$SYSTEM_INSTALL" -eq 1 ]]; then
+        printf '%s\n' "$manifest_file" | sudo tee -a "$manifest_file" >/dev/null
+      else
+        printf '%s\n' "$manifest_file" >> "$manifest_file"
+      fi
+    fi
   fi
 }
 
@@ -151,9 +347,17 @@ else
     VER="${TAG#v}"
     CANDIDATES=()
     if [[ "$IS_ARCH" -eq 1 && "$ARCH" == "x86_64" ]]; then
-      CANDIDATES+=("aimvc-omarchy-${VER}-arch-x86_64.tar.gz" "aimvc-omarchy-${VER}-linux-x86_64.tar.gz")
+      CANDIDATES+=(
+        "omarchy-rocks-${VER}-arch-x86_64.tar.gz"
+        "omarchy-rocks-${VER}-linux-x86_64.tar.gz"
+        "aimvc-omarchy-${VER}-arch-x86_64.tar.gz"
+        "aimvc-omarchy-${VER}-linux-x86_64.tar.gz"
+      )
     else
-      CANDIDATES+=("aimvc-omarchy-${VER}-linux-${ARCH}.tar.gz")
+      CANDIDATES+=(
+        "omarchy-rocks-${VER}-linux-${ARCH}.tar.gz"
+        "aimvc-omarchy-${VER}-linux-${ARCH}.tar.gz"
+      )
     fi
 
     DOWNLOADED_ASSET=""
@@ -191,17 +395,35 @@ else
   fi
 fi
 
-# 4. Refresh desktop & icon caches so app launcher picks up aimvc immediately
-if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database "${PREFIX}/share/applications" >/dev/null 2>&1 || true
+# 4. Remove stale legacy aimvc.desktop entry and legacy ~/.local/lib/systemd/user units if migrated to share/systemd/user
+run_priv rm -f "${PREFIX}/share/applications/aimvc.desktop"
+if [[ -e "${HOME}/.local/share/applications/aimvc.desktop" || -L "${HOME}/.local/share/applications/aimvc.desktop" ]]; then
+  rm -f "${HOME}/.local/share/applications/aimvc.desktop"
 fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-  gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+if [[ -f "${PREFIX}/share/systemd/user/omarchy-rocks.service" ]]; then
+  run_priv rm -f \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks.service" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-acp.socket" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-mcp.socket" \
+    "${PREFIX}/lib/systemd/user/omarchy-rocks-control.socket"
 fi
 
-info "Installed successfully! Binary: ${PREFIX}/bin/aimvc (alias: aimvc-omarchy)"
-if [[ ":$PATH:" != *":${PREFIX}/bin:"* ]]; then
-  warn "Add ${PREFIX}/bin to your PATH to launch 'aimvc' from your terminal."
+# 5. Refresh desktop, icon, and systemd user caches so launcher & sockets pick up omarchy-rocks immediately
+if command -v update-desktop-database >/dev/null 2>&1; then
+  run_priv update-desktop-database "${PREFIX}/share/applications" >/dev/null 2>&1 || true
 fi
-info "Launch 'AI Music Video Channel' from your app launcher or run: aimvc"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  run_priv gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+if [[ "${SYSTEM_INSTALL}" -eq 0 && "${RELOAD_SYSTEMD}" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
+  if systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user daemon-reload || true
+  fi
+fi
+
+info "Installed successfully! Binary: ${PREFIX}/bin/omarchy-rocks (compat aliases: aimvc, aimvc-omarchy)"
+if [[ ":$PATH:" != *":${PREFIX}/bin:"* ]]; then
+  warn "Add ${PREFIX}/bin to your PATH to launch 'omarchy-rocks' from your terminal."
+fi
+info "Launch 'Omarchy Rocks' from your app launcher or run: omarchy-rocks"
 info "Want to contribute? PRs welcome at https://github.com/${REPO}"

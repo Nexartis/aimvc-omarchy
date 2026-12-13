@@ -164,7 +164,7 @@ QByteArray buildSsdpSearchDatagram(const QString &searchTarget) {
                "MAN: \"ssdp:discover\"\r\n"
                "MX: 2\r\n"
                "ST: %1\r\n"
-               "USER-AGENT: Linux/6.0 UPnP/1.1 AIMVC-Omarchy/2.0.0\r\n"
+               "USER-AGENT: Linux/6.0 UPnP/1.1 OmarchyRocks/2.1.0\r\n"
                "\r\n")
         .arg(searchTarget)
         .toUtf8();
@@ -303,7 +303,7 @@ QByteArray buildDlnaSetUriSoap(const QString &mediaUrl, const QString &title, bo
                              "<upnp:class>object.item.videoItem</upnp:class>"
                              "<res protocolInfo=\"http-get:*:%2:*\">%3</res>"
                              "</item></DIDL-Lite>")
-                             .arg(xmlEscape(title.isEmpty() ? QStringLiteral("AI Music Video Channel") : title),
+                             .arg(xmlEscape(title.isEmpty() ? QStringLiteral("Omarchy Rocks") : title),
                                   xmlEscape(mime),
                                   xmlEscape(mediaUrl));
 

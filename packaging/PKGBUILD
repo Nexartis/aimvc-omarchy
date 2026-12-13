@@ -1,13 +1,18 @@
-# Maintainer: Tony Rose <tony@nexartis.com>
-pkgname=aimvc-omarchy
-pkgver=2.0.0
+# SPDX-License-Identifier: MIT
+# Maintainer: Tony Rose <174962249+tony-nexartis@users.noreply.github.com>
+
+pkgname=omarchy-rocks
+pkgver=2.1.0
 pkgrel=1
-pkgdesc="AI Music Video Channel — 24/7 live broadcast, declarative skins, and Bezz personal VoD archive for Omarchy Linux"
+pkgdesc='Omarchy Rocks — Native Linux cinema, multi-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator for Omarchy Linux'
 arch=('x86_64' 'aarch64')
-url="https://github.com/Nexartis/aimvc-omarchy"
+url='https://github.com/Nexartis/omarchy-rocks'
 license=('MIT')
 depends=(
+  'omarchy-kit>=0.1.1'
   'openssl'
+  'sqlcipher'
+  'zlib'
   'qt6-base'
   'qt6-declarative'
   'qt6-multimedia'
@@ -17,30 +22,43 @@ depends=(
 )
 makedepends=(
   'cmake'
-  'gcc'
   'make'
+  'pkgconf'
+)
+checkdepends=(
+  'dbus'
+  'desktop-file-utils'
+  'appstream'
 )
 optdepends=(
   'yt-dlp: YouTube search and stream resolution'
   'github-cli: Publish playlists to GitHub Gist'
-  'hyprland: Desktop-anchored Minimize UI and live window rounding'
+  'hyprland: Desktop-anchored floating mini player and live window rounding'
 )
-provides=('aimvc')
-conflicts=('aimvc')
-source=()
+provides=('omarchy-rocks' 'aimvc' 'aimvc-omarchy')
+replaces=('aimvc-omarchy' 'aimvc')
+conflicts=('aimvc-omarchy' 'aimvc')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
 
 build() {
-  local src_root="${startdir}/.."
-  cmake -S "${src_root}" -B "${srcdir}/build" \
+  cmake -S "${srcdir}/${pkgname}-${pkgver}" -B "${srcdir}/build" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DOMARCHY_ROCKS_SYSTEMD_USER_DIR=lib/systemd/user
   cmake --build "${srcdir}/build" -j"$(nproc)"
 }
 
 check() {
-  QT_QPA_PLATFORM=offscreen ctest --test-dir "${srcdir}/build" --output-on-failure
+  dbus-run-session -- env QT_QPA_PLATFORM=offscreen \
+    ctest --test-dir "${srcdir}/build" --output-on-failure --no-tests=error
+  desktop-file-validate "${srcdir}/${pkgname}-${pkgver}/share/omarchy-rocks.desktop"
+  appstreamcli validate --no-net "${srcdir}/${pkgname}-${pkgver}/share/omarchy-rocks.metainfo.xml"
 }
 
 package() {
+  # Installs omarchy-rocks binary, aimvc/aimvc-omarchy compat symlinks, desktop/metainfo/icon,
+  # licenses (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md), skins/prerolls, and systemd user units
+  # (/usr/lib/systemd/user/omarchy-rocks.{service,-acp.socket,-mcp.socket,-control.socket}).
   DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
 }

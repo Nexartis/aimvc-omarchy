@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest a feature, connector, skin, or UX improvement for aimvc-omarchy
+about: Suggest a feature, connector, skin, or UX improvement for Omarchy Rocks (omarchy-rocks)
 labels: enhancement
 ---
 

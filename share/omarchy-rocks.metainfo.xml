@@ -1,17 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>ai.musicvideochannel.aimvc</id>
-  <name>AI Music Video Channel</name>
-  <summary>24/7 AI Music Video Channel broadcast and Bezz personal VoD archive for Omarchy Linux</summary>
-  <developer id="ai.musicvideochannel">
-    <name>AI Music Video Channel</name>
+  <id>com.omarchyrocks.OmarchyRocks</id>
+  <name>Omarchy Rocks</name>
+  <summary>Native Linux cinema, 24/7 AI Music Video Channel, and Bezz personal VoD archive for Omarchy Linux</summary>
+  <developer id="com.omarchyrocks">
+    <name>Omarchy Rocks</name>
   </developer>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
-  <launchable type="desktop-id">aimvc.desktop</launchable>
+  <launchable type="desktop-id">omarchy-rocks.desktop</launchable>
+  <replaces>
+    <id>ai.musicvideochannel.aimvc</id>
+  </replaces>
   <description>
     <p>
-      AI Music Video Channel (aimvc-omarchy) is a native C++17 and Qt 6 Wayland cinema player built for Omarchy Linux.
+      Omarchy Rocks is a native C++20 and Qt 6 Wayland cinema player built for Omarchy Linux.
     </p>
     <ul>
       <li>24/7 live AI Music Video Channel HLS broadcast with real-time schedule guide and instant local Bezz pre-roll bumpers</li>
@@ -21,9 +24,10 @@
       <li>Zero-key Omarchy OS Agent Co-Drive integration with Take-the-Wheel safety</li>
     </ul>
   </description>
-  <url type="homepage">https://www.musicvideochannel.ai</url>
-  <url type="vcs-browser">https://github.com/Nexartis/aimvc-omarchy</url>
+  <url type="homepage">https://omarchyrocks.com</url>
+  <url type="vcs-browser">https://github.com/Nexartis/omarchy-rocks</url>
   <provides>
+    <binary>omarchy-rocks</binary>
     <binary>aimvc</binary>
   </provides>
   <categories>
@@ -33,9 +37,14 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="2.0.0" date="2026-12-13">
+    <release version="2.1.0" date="2026-12-13">
       <description>
-        <p>The Omarchy Rocks Player v2.0.0: unified 7-channel OCME network discovery, live EPG guide, Liquid Glass 5-tier flowing right dock, unified explorer, and loopback HLS live-edge proxy with faster startup and channel switching.</p>
+        <p>Omarchy Rocks 2.1.0: renamed binary and XDG namespace with zero-breakage aimvc/aimvc-omarchy compatibility, C++20 and OmarchyKit integration, single-owner headless daemon (--daemon, acp, --mcp-bridge) with systemd user socket activation, bidirectional ACP v2 and dual-spec MCP (2025-11-25 and 2026-07-28) across 27 Bezz tools, Agents and Trust UI with Privacy Shield toggle, SQLCipher encrypted state store, and live HLS variant slot-rotation refresh.</p>
+      </description>
+    </release>
+    <release version="2.0.0" date="2026-12-12">
+      <description>
+        <p>Unified OCME multi-channel network discovery, Liquid Glass edge-to-edge cinema UX with 5-tier flowing right dock, Show Wheel deck switching, and loopback RFC 8216 live-edge HLS proxy.</p>
       </description>
     </release>
     <release version="0.5.1" date="2026-12-05">

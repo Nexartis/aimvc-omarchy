@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.0.0)'
+        description: 'Release tag (e.g. v2.1.0)'
         required: false
 
 permissions:
@@ -25,31 +25,37 @@ jobs:
       - name: Install Arch / Omarchy Qt 6 toolchain
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake dbus openssl tar \
+            git base-devel cmake dbus openssl sqlcipher zlib tar \
             qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
             qt6-svg qt6-wayland
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: omarchy-rocks
+
+      - name: Checkout OmarchyKit
+        run: git clone --depth 1 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Build, test, and stage release bundle
         run: |
           useradd -m builder
-          chown -R builder .
+          chown -R builder omarchy-rocks omarchy-kit
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
-          su builder -c 'bin/build'
-          su builder -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'
+          su builder -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
+          su builder -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
+          cd omarchy-rocks
           VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="2.0.0"
-          STAGE="dist/aimvc-omarchy-${VER}-arch-x86_64"
+          [ -z "$VER" ] && VER="2.1.0"
+          STAGE="dist/omarchy-rocks-${VER}-arch-x86_64"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
-          tar -C dist -czf "artifacts/aimvc-omarchy-${VER}-arch-x86_64.tar.gz" "aimvc-omarchy-${VER}-arch-x86_64"
+          tar -C dist -czf "artifacts/omarchy-rocks-${VER}-arch-x86_64.tar.gz" "omarchy-rocks-${VER}-arch-x86_64"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: aimvc-arch-x86_64
-          path: artifacts/*.tar.gz
+          name: omarchy-rocks-arch-x86_64
+          path: omarchy-rocks/artifacts/*.tar.gz
 
   build-linux-matrix:
     name: Build Portable Linux (${{ matrix.arch }})
@@ -67,30 +73,38 @@ jobs:
       - name: Install Qt 6.8+ & build dependencies
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            git gcc-c++ cmake pkgconf-pkg-config openssl-devel dbus-daemon tar \
+            git gcc-c++ cmake pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel \
             qt6-qtsvg-devel qt6-qtwayland-devel
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: omarchy-rocks
+
+      - name: Checkout OmarchyKit
+        run: git clone --depth 1 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Build & run full test suite
         run: |
-          ./bin/build
-          dbus-run-session -- ./bin/test -V
+          cd omarchy-rocks
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit"
+          cmake --build build -j"$(nproc)"
+          dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V
 
       - name: Package release tarball
         run: |
+          cd omarchy-rocks
           VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="2.0.0"
-          STAGE="dist/aimvc-omarchy-${VER}-linux-${{ matrix.arch }}"
+          [ -z "$VER" ] && VER="2.1.0"
+          STAGE="dist/omarchy-rocks-${VER}-linux-${{ matrix.arch }}"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
-          tar -C dist -czf "artifacts/aimvc-omarchy-${VER}-linux-${{ matrix.arch }}.tar.gz" "aimvc-omarchy-${VER}-linux-${{ matrix.arch }}"
+          tar -C dist -czf "artifacts/omarchy-rocks-${VER}-linux-${{ matrix.arch }}.tar.gz" "omarchy-rocks-${VER}-linux-${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: aimvc-linux-${{ matrix.arch }}
-          path: artifacts/*.tar.gz
+          name: omarchy-rocks-linux-${{ matrix.arch }}
+          path: omarchy-rocks/artifacts/*.tar.gz
 
   publish-release:
     name: Publish GitHub Release & SHA256SUMS
@@ -118,5 +132,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" release-assets/* \
-            --title "The Omarchy Rocks Player (aimvc-omarchy) ${GITHUB_REF_NAME}" \
+            --title "Omarchy Rocks (omarchy-rocks) ${GITHUB_REF_NAME}" \
             --generate-notes

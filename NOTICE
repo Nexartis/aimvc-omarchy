@@ -1,0 +1,22 @@
+Omarchy Rocks (omarchy-rocks)
+Copyright (c) 2025-2026 Tony Rose / Nexartis, LLC
+
+This software is licensed under the MIT License. See the LICENSE file for the
+full license text.
+
+Lineage & Attributions
+----------------------
+- Omarchy & Omacut Native App Architecture Lineage:
+  Portions of the Omarchy desktop theme integration, translation loader, and
+  native Qt 6 Quick / CMake application layout follow the MIT-licensed patterns
+  originated by David Heinemeier Hansson and the Omarchy project
+  (https://omarchy.org), including the Omacut native desktop app baseline.
+
+- OmarchyKit:
+  Core runtime, D-Bus, cryptography (Ed25519 / ML-DSA-65), SQLCipher-backed
+  AgentMesh daemon primitives, and Omarchy.UI 1.0 components are provided by
+  OmarchyKit (MIT License, Copyright (c) 2026 Tony Rose / Nexartis, LLC).
+
+- Third-Party Libraries & Bundled Assets:
+  See THIRD_PARTY_LICENSES.md for complete notices covering SQLCipher, OpenSSL,
+  zlib, Qt 6, Poppins (OFL-1.1), JetBrains Mono (OFL-1.1), and brand assets.

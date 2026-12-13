@@ -458,17 +458,12 @@ Item {
 
                                     CrossfadeImage {
                                         anchors.fill: parent
-                                        source: (root.inspectedDetails.thumbnailUrl
-                                                 || root.inspectedDetails.posterUrl
-                                                 || (!root.peekingOtherChannel ? backend.liveArtworkUrl : "")
-                                                 || "")
+                                        source: (root.inspectedDetails.thumbnailUrl || root.inspectedDetails.posterUrl || backend.liveArtworkUrl || "")
                                     }
 
                                     Text {
                                         anchors.centerIn: parent
-                                        visible: !(root.inspectedDetails.thumbnailUrl
-                                                   || root.inspectedDetails.posterUrl
-                                                   || (!root.peekingOtherChannel && backend.liveArtworkUrl))
+                                        visible: !(root.inspectedDetails.thumbnailUrl || root.inspectedDetails.posterUrl || backend.liveArtworkUrl)
                                         textFormat: Text.PlainText
                                         text: root.inspectedDetails.displayNumber || "TV"
                                         font.family: Tokens.monoFamily

@@ -29,7 +29,7 @@ constexpr int kMaxWarmCacheEntries = 16;
 constexpr qint64 kWarmManifestTtlMs = 4500;
 constexpr int kWarmTimeoutMs = 5000;
 constexpr int kMaxRedirects = 3;
-constexpr const char *kProxyUserAgent = "aimvc/2.0.0 (Omarchy Linux; +https://musicvideochannel.ai)";
+constexpr const char *kProxyUserAgent = "OmarchyRocks/2.1.0 (Omarchy Linux; +https://omarchyrocks.com)";
 
 QByteArray generateTokenHex() {
     QByteArray raw(32, Qt::Uninitialized);
@@ -313,8 +313,8 @@ void HlsLiveEdgeProxy::clearSlot(const QString &slotId) {
 }
 
 QString HlsLiveEdgeProxy::registerVariantUrl(const QUrl &variantUrl, bool allowLoopback,
-                                               const QString &parentSlotId, int variantIndex,
-                                               quint64 slotRevision) {
+                                             const QString &parentSlotId, int variantIndex,
+                                             quint64 slotRevision) {
     const QString key = variantUrl.toString(QUrl::FullyEncoded);
     if (!parentSlotId.isEmpty() && variantIndex >= 0) {
         QList<QString> &slotVars = m_slotVariants[parentSlotId];

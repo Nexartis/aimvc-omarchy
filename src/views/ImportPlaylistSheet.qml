@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import OmarchyUI
 
-// Safe Import Preview Sheet: inspects every incoming omarchytv:// share URI,
-// .omarchytv.json bundle, or dropped .m3u8 file before saving or tuning.
+// Safe Import Preview Sheet: inspects every incoming omarchy-rocks://, aimvc://, or
+// omarchytv:// share URI, .aimvc.json bundle, or dropped .m3u8 file before saving or tuning.
 // Untrusted playlists NEVER auto-play silently.
 ModalSheet {
     id: root
@@ -20,7 +20,7 @@ ModalSheet {
                     .arg(info.itemCount || 0)
                     .arg(info.totalDurationLabel || "0m")
                     .arg(info.sourceSummary || "external")
-              : qsTr("Inspect sources before importing into AIMVC")
+              : qsTr("Inspect sources before importing into Omarchy Rocks")
     iconName: "shield"
     sheetWidth: 560
 

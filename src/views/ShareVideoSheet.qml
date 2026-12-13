@@ -240,7 +240,6 @@ ModalSheet {
                     Text {
                         Layout.fillWidth: true
                         text: uploader.publishedContentDid
-                        textFormat: Text.PlainText
                         font.family: Tokens.monoFamily
                         font.pixelSize: 11
                         color: theme.foreground
@@ -274,7 +273,6 @@ ModalSheet {
                     Text {
                         Layout.fillWidth: true
                         text: uploader.publishedSplitSheetDid
-                        textFormat: Text.PlainText
                         font.family: Tokens.monoFamily
                         font.pixelSize: 11
                         color: theme.secondaryText
@@ -321,7 +319,6 @@ ModalSheet {
                               : qsTr("Split Sheet collaborator invites sent: %1 (pending acceptance: %2)")
                                     .arg(uploader.invitationsSent)
                                     .arg(uploader.pendingInvites)
-                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: uploader.invitationWarning.length > 0 ? theme.liveColor : theme.secondaryText
@@ -636,7 +633,6 @@ ModalSheet {
                             Text {
                                 Layout.fillWidth: true
                                 text: uploader.fileName.length > 0 ? uploader.fileName : qsTr("No video selected")
-                                textFormat: Text.PlainText
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontBody
                                 font.weight: Font.DemiBold
@@ -697,7 +693,6 @@ ModalSheet {
                         anchors.fill: parent
                         anchors.margins: 8
                         text: qsTr("Duplicate fast-path: this file is already in your OCME collection (%1). Submitting will share it immediately with your selected Showrunners without re-uploading!").arg(uploader.duplicateContentDid)
-                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: theme.foreground

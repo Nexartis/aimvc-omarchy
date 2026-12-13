@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "platform/app_identity.h"
 #include "platform/fs_util.h"
 
 namespace {
@@ -135,7 +136,7 @@ QString OcmeChannel::displayDomain() const {
 
 OcmeDirectoryClient::OcmeDirectoryClient(QNetworkAccessManager *nam, const QString &cacheFilePath, QObject *parent)
     : QObject(parent), m_nam(nam), m_cacheFilePath(cacheFilePath) {
-    const QString envOverride = qEnvironmentVariable("AIMVC_OCME_REGISTRY_ORIGIN").trimmed();
+    const QString envOverride = AppIdentity{}.readEnv(QStringLiteral("OCME_REGISTRY_ORIGIN"));
     if (!envOverride.isEmpty())
         setRegistryOriginOverride(envOverride);
 }
@@ -247,29 +248,13 @@ bool OcmeDirectoryClient::isGlobalIpAddress(const QHostAddress &addr) {
     if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
         if (addr.isUniqueLocalUnicast() || addr.isSiteLocal())
             return false;
-        // Reject deprecated IPv4-compatible, discard-only, NAT64, 6to4, Teredo, benchmarking, and documentation IPv6 prefixes.
+        // Reject IPv6 tunneling/transition/documentation prefixes (NAT64, 6to4, Teredo, 2001:db8::/32).
         const Q_IPV6ADDR v6 = addr.toIPv6Address();
-        const bool isAllZero96 = v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0
-                                 && v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0
-                                 && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0;
-        if (isAllZero96) // ::/96 deprecated IPv4-compatible IPv6
+        if (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b) // 64:ff9b::/96 NAT64
             return false;
-        if (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0 && v6[3] == 0 && v6[4] == 0
-            && v6[5] == 0 && v6[6] == 0 && v6[7] == 0) // 100::/64 Discard-Only
-            return false;
-        if (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b) {
-            if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0
-                && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) // 64:ff9b::/96 NAT64
-                return false;
-            if (v6[4] == 0 && v6[5] == 1) // 64:ff9b:1::/48 Local-Use NAT64
-                return false;
-        }
         if (v6[0] == 0x20 && v6[1] == 0x02) // 2002::/16 6to4
             return false;
         if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00) // 2001::/32 Teredo
-            return false;
-        if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x02
-            && v6[4] == 0 && v6[5] == 0) // 2001:2::/48 Benchmarking
             return false;
         if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8) // 2001:db8::/32 Docs
             return false;
@@ -403,39 +388,20 @@ QString OcmeDirectoryClient::normalizeHttpsUrl(const QString &raw) {
     return clean.toString(QUrl::FullyEncoded);
 }
 
-QString OcmeDirectoryClient::resolvePublicHttpsUrl(const QString &rawOrRelPath, const QString &publicOrigin,
-                                                    const QStringList &originAliases) {
+QString OcmeDirectoryClient::resolvePublicHttpsUrl(const QString &rawOrRelPath, const QString &publicOrigin) {
     const QString trimmed = rawOrRelPath.trimmed();
     if (trimmed.isEmpty() || trimmed.size() > kMaxUrlLength || hasControlChars(trimmed) || hasWhitespace(trimmed))
         return {};
-
-    const QString safeOrigin = normalizeHttpsOrigin(publicOrigin);
     if (trimmed.startsWith(QLatin1Char('/'))) {
-        if (trimmed.startsWith(QStringLiteral("//")) || safeOrigin.isEmpty())
+        if (trimmed.startsWith(QStringLiteral("//")))
+            return {};
+        const QString safeOrigin = normalizeHttpsOrigin(publicOrigin);
+        if (safeOrigin.isEmpty())
             return {};
         const QUrl resolved = QUrl(safeOrigin).resolved(QUrl(trimmed));
         return normalizeHttpsUrl(resolved.toString(QUrl::FullyEncoded));
     }
-
-    const QString normalized = normalizeHttpsUrl(trimmed);
-    if (normalized.isEmpty())
-        return {};
-    if (publicOrigin.trimmed().isEmpty())
-        return normalized;
-    if (safeOrigin.isEmpty())
-        return {};
-
-    const QString targetOrigin = normalizeHttpsOrigin(normalized);
-    if (targetOrigin.isEmpty())
-        return {};
-    if (targetOrigin == safeOrigin)
-        return normalized;
-    for (const QString &alias : originAliases) {
-        const QString safeAlias = normalizeHttpsOrigin(alias);
-        if (!safeAlias.isEmpty() && targetOrigin == safeAlias)
-            return normalized;
-    }
-    return {};
+    return normalizeHttpsUrl(trimmed);
 }
 
 bool OcmeDirectoryClient::parseChannel(const QJsonObject &raw, OcmeChannel *out) {
@@ -457,19 +423,6 @@ bool OcmeDirectoryClient::parseChannel(const QJsonObject &raw, OcmeChannel *out)
         return false;
 
     const QJsonObject brandObj = raw.value(QStringLiteral("branding")).toObject();
-    if (brandObj.value(QStringLiteral("originAliases")).isArray()) {
-        const QJsonArray aliases = brandObj.value(QStringLiteral("originAliases")).toArray();
-        for (const QJsonValue &v : aliases) {
-            if (ch.branding.originAliases.size() >= kMaxOriginAliases)
-                break;
-            const QString a = normalizeHttpsOrigin(v.toString());
-            if (!a.isEmpty() && !ch.branding.originAliases.contains(a))
-                ch.branding.originAliases.append(a);
-        }
-    }
-    if (!ch.url.isEmpty() && ch.url != ch.publicOrigin && !ch.branding.originAliases.contains(ch.url))
-        ch.branding.originAliases.append(ch.url);
-
     ch.branding.displayName = sanitizeText(brandObj.value(QStringLiteral("displayName")).toString(), 160);
     ch.branding.shortName = sanitizeText(brandObj.value(QStringLiteral("shortName")).toString(), 40);
     ch.branding.tagline = sanitizeText(brandObj.value(QStringLiteral("tagline")).toString(), 200);
@@ -479,10 +432,8 @@ bool OcmeDirectoryClient::parseChannel(const QJsonObject &raw, OcmeChannel *out)
     }
     ch.branding.featuredRank = parseBoundedInt(brandObj.value(QStringLiteral("featuredRank")), 1, kMaxFeaturedChannels, 0);
     ch.branding.featuredBadge = sanitizeText(brandObj.value(QStringLiteral("featuredBadge")).toString(), 40);
-    ch.branding.logoUrl = resolvePublicHttpsUrl(brandObj.value(QStringLiteral("logoUrl")).toString(),
-                                                ch.publicOrigin, ch.branding.originAliases);
-    ch.branding.posterUrl = resolvePublicHttpsUrl(brandObj.value(QStringLiteral("posterUrl")).toString(),
-                                                  ch.publicOrigin, ch.branding.originAliases);
+    ch.branding.logoUrl = resolvePublicHttpsUrl(brandObj.value(QStringLiteral("logoUrl")).toString(), ch.publicOrigin);
+    ch.branding.posterUrl = resolvePublicHttpsUrl(brandObj.value(QStringLiteral("posterUrl")).toString(), ch.publicOrigin);
     ch.branding.accentColor = normalizeHexColor(brandObj.value(QStringLiteral("accentColor")).toString());
     ch.branding.placeholder = brandObj.value(QStringLiteral("placeholder")).toBool(false);
 
@@ -501,16 +452,27 @@ bool OcmeDirectoryClient::parseChannel(const QJsonObject &raw, OcmeChannel *out)
         }
     }
 
+    if (brandObj.value(QStringLiteral("originAliases")).isArray()) {
+        const QJsonArray aliases = brandObj.value(QStringLiteral("originAliases")).toArray();
+        for (const QJsonValue &v : aliases) {
+            if (ch.branding.originAliases.size() >= kMaxOriginAliases)
+                break;
+            const QString a = normalizeHttpsOrigin(v.toString());
+            if (!a.isEmpty() && !ch.branding.originAliases.contains(a))
+                ch.branding.originAliases.append(a);
+        }
+    }
+
     if (brandObj.value(QStringLiteral("streamOverrides")).isObject()) {
         const QJsonObject ov = brandObj.value(QStringLiteral("streamOverrides")).toObject();
-        ch.branding.streamOverrides.hlsMasterUrl = resolvePublicHttpsUrl(
-            ov.value(QStringLiteral("hlsMasterUrl")).toString(), ch.publicOrigin, ch.branding.originAliases);
-        ch.branding.streamOverrides.hlsUrl = resolvePublicHttpsUrl(
-            ov.value(QStringLiteral("hlsUrl")).toString(), ch.publicOrigin, ch.branding.originAliases);
-        ch.branding.streamOverrides.nowPlayingUrl = resolvePublicHttpsUrl(
-            ov.value(QStringLiteral("nowPlayingUrl")).toString(), ch.publicOrigin, ch.branding.originAliases);
-        ch.branding.streamOverrides.tvGuideUrl = resolvePublicHttpsUrl(
-            ov.value(QStringLiteral("tvGuideUrl")).toString(), ch.publicOrigin, ch.branding.originAliases);
+        ch.branding.streamOverrides.hlsMasterUrl =
+            resolvePublicHttpsUrl(ov.value(QStringLiteral("hlsMasterUrl")).toString(), ch.publicOrigin);
+        ch.branding.streamOverrides.hlsUrl =
+            resolvePublicHttpsUrl(ov.value(QStringLiteral("hlsUrl")).toString(), ch.publicOrigin);
+        ch.branding.streamOverrides.nowPlayingUrl =
+            resolvePublicHttpsUrl(ov.value(QStringLiteral("nowPlayingUrl")).toString(), ch.publicOrigin);
+        ch.branding.streamOverrides.tvGuideUrl =
+            resolvePublicHttpsUrl(ov.value(QStringLiteral("tvGuideUrl")).toString(), ch.publicOrigin);
     }
 
     if (!ch.branding.displayName.isEmpty())
@@ -545,27 +507,23 @@ bool OcmeDirectoryClient::parseChannel(const QJsonObject &raw, OcmeChannel *out)
         ch.status = QStringLiteral("active");
     ch.broadcasterDid = sanitizeText(raw.value(QStringLiteral("broadcasterDid")).toString(), 256);
 
-    ch.hlsMasterUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("hlsMasterUrl")).toString(),
-                                            ch.publicOrigin, ch.branding.originAliases);
+    ch.hlsMasterUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("hlsMasterUrl")).toString(), ch.publicOrigin);
     if (ch.hlsMasterUrl.isEmpty())
         ch.hlsMasterUrl = ch.branding.streamOverrides.hlsMasterUrl;
     if (ch.hlsMasterUrl.isEmpty())
         ch.hlsMasterUrl = ch.publicOrigin + QStringLiteral("/api/hls/channel/master.m3u8");
 
-    ch.hlsUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("hlsUrl")).toString(),
-                                      ch.publicOrigin, ch.branding.originAliases);
+    ch.hlsUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("hlsUrl")).toString(), ch.publicOrigin);
     if (ch.hlsUrl.isEmpty())
         ch.hlsUrl = ch.branding.streamOverrides.hlsUrl;
 
-    ch.nowPlayingUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("nowPlayingUrl")).toString(),
-                                             ch.publicOrigin, ch.branding.originAliases);
+    ch.nowPlayingUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("nowPlayingUrl")).toString(), ch.publicOrigin);
     if (ch.nowPlayingUrl.isEmpty())
         ch.nowPlayingUrl = ch.branding.streamOverrides.nowPlayingUrl;
     if (ch.nowPlayingUrl.isEmpty())
         ch.nowPlayingUrl = ch.publicOrigin + QStringLiteral("/api/broadcasts/schedule/weekly/now-playing?source=mini-player");
 
-    ch.tvGuideUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("tvGuideUrl")).toString(),
-                                          ch.publicOrigin, ch.branding.originAliases);
+    ch.tvGuideUrl = resolvePublicHttpsUrl(raw.value(QStringLiteral("tvGuideUrl")).toString(), ch.publicOrigin);
     if (ch.tvGuideUrl.isEmpty())
         ch.tvGuideUrl = ch.branding.streamOverrides.tvGuideUrl;
     if (ch.tvGuideUrl.isEmpty())
@@ -787,7 +745,7 @@ void OcmeDirectoryClient::startFetchHop(const QUrl &url, const QString &ifNoneMa
         QNetworkRequest req(url);
         req.setTransferTimeout(kRequestTimeoutMs);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AIMVC/2.0.0"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyRocks/2.1.0"));
         req.setRawHeader("Accept", "application/json");
         const QString cleanEtag = sanitizeEtag(ifNoneMatch);
         if (!cleanEtag.isEmpty())
@@ -964,12 +922,6 @@ QJsonObject OcmeDirectoryClient::serializeChannel(const OcmeChannel &ch) {
         brand.insert(QStringLiteral("accentColor"), ch.branding.accentColor);
     if (ch.branding.placeholder)
         brand.insert(QStringLiteral("placeholder"), true);
-    if (!ch.branding.originAliases.isEmpty()) {
-        QJsonArray aliasArr;
-        for (const QString &alias : ch.branding.originAliases)
-            aliasArr.append(alias);
-        brand.insert(QStringLiteral("originAliases"), aliasArr);
-    }
 
     QJsonObject obj;
     obj.insert(QStringLiteral("id"), ch.id);

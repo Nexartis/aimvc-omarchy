@@ -57,7 +57,11 @@ Item {
     readonly property bool hovered: dockHover.hovered || cornerWakeHover.hovered || drawerHovered
     readonly property bool isDimmedWhisper: tier === 2 && !dockHover.hovered && !caught && pinnedTier < 2
     readonly property int railWidth: 44
-    readonly property int edgeGap: 14
+    readonly property int edgeGap: Tokens.edgeGap
+    // Lean-back fullscreen guard: during active fullscreen or zen playback, hovering the
+    // outer corner wake zone wakes the Tier 1 beacon calmly without auto-expanding into
+    // Tier 2/3 until the pointer intentionally hovers the beacon itself or clicks.
+    readonly property bool leanBackGuardActive: (root.fullscreenMode || root.zenMode) && root.playing && root.pinnedTier < 2
 
     signal toggleLaunchStageRequested()
     signal openDrawerTabRequested(string tabId)
@@ -174,10 +178,12 @@ Item {
             if (tier === 0)
                 setTierSmooth(Math.max(1, pinnedTier), 1)
             if (tier === 1) {
-                dwellTimer.interval = 540
-                dwellTimer.restart()
+                if (!root.leanBackGuardActive || dockHover.hovered) {
+                    dwellTimer.interval = Tokens.dwellPrimaryMs
+                    dwellTimer.restart()
+                }
             } else if (tier === 2 && !caught) {
-                dwellTimer.interval = 760
+                dwellTimer.interval = Tokens.dwellSecondaryMs
                 dwellTimer.restart()
             }
         } else {
@@ -206,8 +212,10 @@ Item {
             if (!root.hovered)
                 return
             if (root.tier === 1) {
+                if (root.leanBackGuardActive && !dockHover.hovered)
+                    return
                 root.setTierSmooth(2, 1)
-                dwellTimer.interval = 780
+                dwellTimer.interval = Tokens.dwellSecondaryMs
                 dwellTimer.restart()
             } else if (root.tier === 2) {
                 root.setTierSmooth(3, 1)
@@ -243,7 +251,7 @@ Item {
     // Tracks whether a fluid height/tier transition is actively in flight (for click-to-catch).
     Timer {
         id: flowSettleTimer
-        interval: 460
+        interval: Tokens.flowSettleMs
         repeat: false
         onTriggered: root.flowDirection = 0
     }
@@ -345,6 +353,16 @@ Item {
         HoverHandler {
             id: dockHover
             blocking: false
+            onHoveredChanged: {
+                if (root.tier === 1 && root.leanBackGuardActive) {
+                    if (hovered) {
+                        dwellTimer.interval = Tokens.dwellPrimaryMs
+                        dwellTimer.restart()
+                    } else {
+                        dwellTimer.stop()
+                    }
+                }
+            }
         }
 
         // Background click-to-catch on empty rail space (pauses any active flow & lets you pin!)
@@ -380,6 +398,8 @@ Item {
             opacity: root.tier === 1 ? 1.0 : 0.0
             visible: opacity > 0.01
             z: 2
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Navigation beacon")
             Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
             Image {
@@ -429,7 +449,7 @@ Item {
             // Distinguishes crisp single-tap (open rail / catch) from double-tap (Settings).
             Timer {
                 id: beaconTapTimer
-                interval: 210
+                interval: Tokens.tapResolveMs
                 repeat: false
                 onTriggered: {
                     if (root.flowDirection !== 0) {
@@ -471,6 +491,8 @@ Item {
                 Layout.alignment: Qt.AlignHCenter
                 implicitWidth: 32
                 implicitHeight: 32
+                Accessible.role: Accessible.Button
+                Accessible.name: gbtn.tipText.length > 0 ? gbtn.tipText : gbtn.iconName
 
                 Rectangle {
                     anchors.fill: parent

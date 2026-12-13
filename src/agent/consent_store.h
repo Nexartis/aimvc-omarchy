@@ -1,43 +1,27 @@
 #pragma once
 
-#include <QString>
-#include <QVariantMap>
+#include "omarchy_kit/agent_mesh/consent_store.hpp"
 
-// Scoped OS-Agent Permission Grant persistence (0600 JSON), matching
-// dj-squircle-studio's AgentOsConsentRecord contract 1-for-1.
-struct AgentConsentRecord {
-    int version = 1;
-    QString decision = QStringLiteral("pending");    // "pending", "granted", "local_only", "revoked"
-    QString defaultMode = QStringLiteral("codrive"); // "observe", "codrive", "autopilot"
-    QString preferredHarness;
-    QString preferredModel;
-    bool scopeOsAgentAcp = false;
-    bool scopeExternalMcpRegister = false;
-    bool scopeLiveTelemetrySpotlight = false;
-    bool scopeSafeLocalWrites = false;
-    QString mcpServerName = QStringLiteral("aimvc");
-    bool mcpRegistered = false;
-    QString updatedAt;
+using AgentConsentRecord = OmarchyKit::AgentMesh::AgentConsentRecord;
 
-    bool isGranted() const { return decision == QStringLiteral("granted"); }
-    bool isDecided() const { return decision != QStringLiteral("pending"); }
-    QVariantMap toVariantMap() const;
-};
-
-class ConsentStore {
+class ConsentStore : public OmarchyKit::AgentMesh::ConsentStore {
 public:
-    explicit ConsentStore(const QString &configDir);
+    explicit ConsentStore(const QString &configDir)
+        : OmarchyKit::AgentMesh::ConsentStore(configDir, QStringLiteral("omarchy-rocks")) {}
 
-    QString filePath() const { return m_filePath; }
-    AgentConsentRecord read() const;
-    AgentConsentRecord write(AgentConsentRecord record) const;
     AgentConsentRecord grant(const QString &defaultMode, bool scopeAcp, bool scopeMcp, bool scopeTelemetry,
                              bool scopeSafeWrites, const QString &preferredHarness = {},
                              bool mcpRegistered = false, const QString &preferredModel = {},
-                             const QString &mcpServerName = QStringLiteral("aimvc")) const;
-    AgentConsentRecord setLocalOnly() const;
-    AgentConsentRecord revoke() const;
-
-private:
-    QString m_filePath;
+                             const QString &mcpServerName = QStringLiteral("omarchy-rocks")) const {
+        return OmarchyKit::AgentMesh::ConsentStore::grant(
+            defaultMode,
+            scopeAcp,
+            scopeMcp,
+            scopeTelemetry,
+            scopeSafeWrites,
+            preferredHarness,
+            mcpRegistered,
+            preferredModel,
+            mcpServerName);
+    }
 };

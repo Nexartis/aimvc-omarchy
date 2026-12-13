@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Omarchy Rocks Single-Owner Headless Daemon (Bezz ACP/MCP/Control)
+Documentation=https://github.com/Nexartis/omarchy-rocks
+Requires=omarchy-rocks-acp.socket omarchy-rocks-mcp.socket omarchy-rocks-control.socket
+After=omarchy-rocks-acp.socket omarchy-rocks-mcp.socket omarchy-rocks-control.socket
+
+[Service]
+Type=simple
+ExecStart=@OMARCHY_ROCKS_EXEC@ --daemon
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+# PrivateTmp=yes is omitted: under unprivileged systemd --user it forces a child
+# user+mount namespace, breaking /proc/<pid>/exe and /proc/<pid>/ns/* PeerProvenance checks.
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
+Also=omarchy-rocks-acp.socket omarchy-rocks-mcp.socket omarchy-rocks-control.socket

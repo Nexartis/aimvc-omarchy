@@ -488,7 +488,7 @@ public:
     static QVariantMap parseNowPlayingJson(const QByteArray &jsonBytes);
     static QVariantList parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId = {},
                                                 const QString &publicOrigin = {});
-    static QUrl sanitizeExternalEcosystemUrl(const QString &url, const QStringList &extraAllowedHosts = {});
+    static QUrl sanitizeExternalEcosystemUrl(const QString &url);
     static QList<ChannelEntry> parseM3u(const QString &m3uText);
 
 signals:
@@ -558,6 +558,8 @@ private:
     void warmAdjacentOcmeChannels(const QString &activeChannelId);
     void syncActiveChannelGuideFromPoller();
     void fetchM3uUrl(const QString &url);
+    void fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback);
+    void fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback);
 
     SmartChannel *findSmartChannelMut(const QString &channelId);
     void pushUndoSnapshot(const QString &label);

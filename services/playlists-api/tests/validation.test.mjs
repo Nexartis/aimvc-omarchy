@@ -100,3 +100,19 @@ test('validateCommentInput trims and enforces length limits', () => {
 	assert.equal(validateCommentInput({ body: 'a' }).ok, false);
 	assert.equal(validateCommentInput({ body: '   ' }).ok, false);
 });
+
+test('validateAndNormalizePlaylist accepts omarchy-rocks://, omarchyrocks://, aimvc://, and omarchytv:// share URIs', () => {
+	const base = {
+		title: 'Omarchy Rocks Showcase',
+		items: [{ title: 'Track 1', sourceUri: 'https://www.youtube.com/watch?v=abc12345678', durationSec: 120 }]
+	};
+	for (const scheme of ['omarchy-rocks://', 'omarchyrocks://', 'aimvc://', 'omarchytv://']) {
+		const uri = `${scheme}playlist?v=1&d=eJxLSk0FAA`;
+		const res = validateAndNormalizePlaylist({ ...base, shareUri: uri });
+		assert.equal(res.ok, true);
+		if (res.ok) assert.equal(res.data.shareUri, uri);
+	}
+	const bad = validateAndNormalizePlaylist({ ...base, shareUri: 'javascript://playlist?v=1&d=abc' });
+	assert.equal(bad.ok, true);
+	if (bad.ok) assert.equal(bad.data.shareUri, '');
+});

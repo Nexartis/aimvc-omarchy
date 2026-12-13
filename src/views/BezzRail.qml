@@ -140,7 +140,8 @@ Item {
 
                 IconButton {
                     objectName: "bezzOsGrantBtn"
-                    visible: !bezz.consentGranted
+                    visible: true
+                    active: bezz.privacyShieldActive
                     iconName: "shield"
                     iconSize: 13
                     buttonSize: 28

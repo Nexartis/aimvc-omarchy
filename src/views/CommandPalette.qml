@@ -74,6 +74,7 @@ Basic.Popup {
             { title: qsTr("Sync local studio playlists"), subtitle: qsTr("Local Studio"), icon: "refresh", shortcut: "", actionId: "syncLocalStudio" },
             { title: qsTr("New playlist"), subtitle: qsTr("Playlist Studio"), icon: "folder", shortcut: "", actionId: "newPlaylist" },
             { title: qsTr("Bezz OS Agent permissions"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "Shift+J", actionId: "bezzGrant" },
+            { title: qsTr("Agents & Trust inspector"), subtitle: qsTr("Omarchy Agent OS"), icon: "shield", shortcut: "", actionId: "agentsTrust" },
             { title: qsTr("Toggle channel guide"), subtitle: qsTr("Navigation"), icon: "guide", shortcut: "G", actionId: "guide" },
             { title: qsTr("Toggle ambient glow"), subtitle: qsTr("Display"), icon: "sparkles", shortcut: "B", actionId: "ambient" },
             { title: qsTr("Toggle stream telemetry"), subtitle: qsTr("Diagnostics"), icon: "activity", shortcut: "I", actionId: "stats" },
@@ -254,7 +255,6 @@ Basic.Popup {
 
                     Text {
                         text: modelData.title
-                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontBody
                         font.weight: selected ? Font.DemiBold : Font.Normal
@@ -267,7 +267,6 @@ Basic.Popup {
                         visible: root.width >= 440
                         Layout.maximumWidth: 130
                         text: modelData.subtitle
-                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: theme.mutedText

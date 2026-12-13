@@ -4,17 +4,20 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
-#include <QTcpServer>
 #include <functional>
 
+#include "omarchy_kit/agent_mesh/action_gate.hpp"
+#include "omarchy_kit/agent_mesh/mcp_server.hpp"
+#include "omarchy_kit/agent_mesh/sqlite_store.hpp"
 #include "platform/app_identity.h"
 
-// Embedded async loopback HTTP MCP server (`127.0.0.1:<port>/mcp`) hardened
-// with constant-time 0600 bearer auth, loopback Host validation (anti DNS-
-// rebinding), browser Origin rejection, and idle socket timeouts — plus a
-// zero-dependency single-binary `--mcp-bridge` stdio mode.
+// Dual-spec MCP Server adapter (2025-11-25 stateful + 2026-07-28 stateless core,
+// 1:N mcp_tasks, MRTR pending-elicitations, ActionGate ExceptionGate).
+// Security default: 127.0.0.1 loopback TCP listener is DISABLED unless
+// OMARCHY_ROCKS_ENABLE_LOOPBACK_TCP=1 (or AIMVC_ENABLE_LOOPBACK_TCP=1).
 class McpLoopbackServer : public QObject {
     Q_OBJECT
+
 public:
     using ToolResponder = std::function<void(const QJsonObject &result)>;
     using AsyncToolHandler =
@@ -24,37 +27,37 @@ public:
                                const QString &dataDir = {}, QObject *parent = nullptr);
     ~McpLoopbackServer() override;
 
+    void setStore(OmarchyKit::AgentMesh::SqliteStore *store);
+    void setActionGate(OmarchyKit::AgentMesh::ActionGate *gate);
     void setTools(const QJsonArray &toolSpecs);
     void setAsyncToolHandler(AsyncToolHandler handler);
+
+    OmarchyKit::AgentMesh::McpServer &rawServer() { return m_server; }
+    const OmarchyKit::AgentMesh::McpServer &rawServer() const { return m_server; }
 
     bool start();
     void stop();
 
-    bool isListening() const { return m_server.isListening(); }
-    quint16 port() const { return m_server.serverPort(); }
-    QString origin() const;
-    QString bearerToken() const { return m_token; }
+    bool isListening() const { return m_server.isLoopbackListening(); }
+    quint16 port() const { return m_server.loopbackPort(); }
+    QString origin() const { return m_server.loopbackOrigin(); }
+    QString bearerToken() const { return m_server.bearerToken(); }
 
-    // Pure security helper exposed for unit tests.
-    static bool isLoopbackHostHeader(const QByteArray &hostHeader, quint16 expectedPort);
+    static bool isLoopbackHostHeader(const QByteArray &hostHeader, quint16 expectedPort) {
+        return OmarchyKit::AgentMesh::McpServer::isLoopbackHostHeader(hostHeader, expectedPort);
+    }
 
-    // Runs a thin stdin/stdout <-> loopback HTTP MCP bridge (`<app> --mcp-bridge`).
     static int runStdioBridge(const AppIdentity &identity = {});
 
-private:
-    QString loadOrCreateToken() const;
-    void writeRuntimeJson() const;
-    void removeRuntimeJson() const;
-    void handleConnection(class QTcpSocket *socket);
-    void processHttpRequest(class QTcpSocket *socket, const QByteArray &rawRequest);
-    void dispatchJsonRpc(class QTcpSocket *socket, const QJsonObject &req);
-    void sendHttpJson(class QTcpSocket *socket, int statusCode, const QByteArray &statusText, const QByteArray &body);
+signals:
+    void exceptionGateTriggered(const QString &challengeId, const QString &toolName, const QJsonObject &arguments);
+    void elicitationTriggered(const QJsonObject &elicitation);
 
+private:
     AppIdentity m_identity;
     QString m_stateDir;
     QString m_dataDir;
-    QString m_token;
-    QTcpServer m_server;
-    QJsonArray m_tools;
+    OmarchyKit::AgentMesh::ActionGate *m_gate = nullptr;
+    OmarchyKit::AgentMesh::McpServer m_server;
     AsyncToolHandler m_handler;
 };

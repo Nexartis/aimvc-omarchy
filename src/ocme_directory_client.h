@@ -124,8 +124,7 @@ public:
     static bool isGlobalIpAddress(const QHostAddress &addr);
     static QString normalizeHttpsOrigin(const QString &raw);
     static QString normalizeHttpsUrl(const QString &raw);
-    static QString resolvePublicHttpsUrl(const QString &rawOrRelPath, const QString &publicOrigin,
-                                         const QStringList &originAliases = {});
+    static QString resolvePublicHttpsUrl(const QString &rawOrRelPath, const QString &publicOrigin);
     static QString sanitizeText(const QString &raw, int maxLen);
     static QString normalizeHexColor(const QString &raw);
     static QString normalizeSlug(const QString &raw);
@@ -137,7 +136,6 @@ public:
                                                         const QString &responseEtag = {},
                                                         const QString &headerRequestId = {});
     static OcmeChannel fallbackFlagshipChannel();
-    static QJsonObject serializeChannel(const OcmeChannel &ch);
 
 signals:
     void directoryUpdated(bool changed, bool fromCache, bool stale);
@@ -146,6 +144,7 @@ signals:
 private:
     void startFetchHop(const QUrl &url, const QString &ifNoneMatch, int redirectsRemaining, int gen);
     bool saveToDiskCache() const;
+    static QJsonObject serializeChannel(const OcmeChannel &ch);
     static QJsonObject serializeReservation(const OcmeChannelReservation &r);
 
     QNetworkAccessManager *m_nam = nullptr;

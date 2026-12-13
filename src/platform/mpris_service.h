@@ -1,44 +1,48 @@
 #pragma once
 
-#include <QDBusAbstractAdaptor>
-#include <QDBusObjectPath>
 #include <QObject>
 #include <QString>
-#include <QStringList>
 #include <QVariantMap>
 
+#include "omarchy_kit/platform_gui/mpris_service.hpp"
 #include "platform/app_identity.h"
 
-// Native MPRIS2 D-Bus bridge (org.mpris.MediaPlayer2 + .Player) so keyboard
-// media keys, lock screens, and Omarchy's top bar media widget control any
-// Omarchy media app out of the box. Gracefully no-ops without a session bus.
+// Native MPRIS2 D-Bus bridge backed by OmarchyKit::PlatformGui::MprisService,
+// adding automatic metadata redaction when PrivacyShieldLock / mesh privacy
+// reports local_only or existence_hidden.
 class MprisService : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool privacyRedacted READ privacyRedacted WRITE setPrivacyRedacted NOTIFY privacyRedactedChanged)
+
 public:
     explicit MprisService(const AppIdentity &identity = {}, QObject *parent = nullptr);
     ~MprisService() override;
 
-    bool registerOnSessionBus();
-    bool isRegistered() const { return m_registered; }
+    bool registerOnSessionBus() { return m_kit.registerOnSessionBus(); }
+    bool isRegistered() const { return m_kit.isRegistered(); }
+
+    void setPrivacyRedacted(bool redacted);
+    bool privacyRedacted() const { return m_privacyRedacted; }
 
     void setPlaybackState(const QString &status, const QString &trackId, const QString &title,
                           const QString &subtitle, bool canNavigate, const QString &artUrl = {},
                           qint64 durationUs = 0, bool canSeek = false);
-    void setPositionUs(qint64 positionUs, bool emitSeeked = false);
-    void setPlaybackRate(double rate);
-    void setVolume(double volume);
+    void setPositionUs(qint64 positionUs, bool emitSeeked = false) { m_kit.setPositionUs(positionUs, emitSeeked); }
+    void setPlaybackRate(double rate) { m_kit.setPlaybackRate(rate); }
+    void setVolume(double volume) { m_kit.setVolume(volume); }
 
     const AppIdentity &identity() const { return m_identity; }
-    QString playbackStatus() const { return m_playbackStatus; }
-    QVariantMap metadata() const { return m_metadata; }
-    double volume() const { return m_volume; }
-    double rate() const { return m_rate; }
-    qint64 positionUs() const { return m_positionUs; }
-    bool canSeek() const { return m_canSeek; }
-    bool canGoNext() const { return m_canNavigate; }
-    bool canGoPrevious() const { return m_canNavigate; }
+    QString playbackStatus() const { return m_kit.playbackStatus(); }
+    QVariantMap metadata() const { return m_kit.metadata(); }
+    double volume() const { return m_kit.volume(); }
+    double rate() const { return m_kit.rate(); }
+    qint64 positionUs() const { return m_kit.positionUs(); }
+    bool canSeek() const { return m_kit.canSeek(); }
+    bool canGoNext() const { return m_kit.canGoNext(); }
+    bool canGoPrevious() const { return m_kit.canGoPrevious(); }
 
 signals:
+    void privacyRedactedChanged();
     void playRequested();
     void pauseRequested();
     void playPauseRequested();
@@ -53,17 +57,18 @@ signals:
     void rateChangeRequested(double rate);
 
 private:
-    void emitPropertiesChanged(const QString &interfaceName, const QVariantMap &changed);
-    void emitSeeked(qint64 positionUs);
+    void applyPlaybackState();
 
     AppIdentity m_identity;
-    bool m_registered = false;
-    QString m_serviceName;
-    QString m_playbackStatus = QStringLiteral("Stopped");
-    QVariantMap m_metadata;
-    double m_volume = 1.0;
-    double m_rate = 1.0;
-    qint64 m_positionUs = 0;
-    bool m_canSeek = false;
-    bool m_canNavigate = false;
+    OmarchyKit::PlatformGui::MprisService m_kit;
+    bool m_privacyRedacted = false;
+    bool m_hasState = false;
+    QString m_lastStatus = QStringLiteral("Stopped");
+    QString m_lastTrackId;
+    QString m_lastTitle;
+    QString m_lastSubtitle;
+    bool m_lastCanNavigate = false;
+    QString m_lastArtUrl;
+    qint64 m_lastDurationUs = 0;
+    bool m_lastCanSeek = false;
 };
