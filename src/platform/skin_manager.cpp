@@ -227,6 +227,19 @@ bool SkinManager::loadSkinManifest(const QString &skinDir, bool markCustom, Skin
             {QStringLiteral("color7"), fg},
             {QStringLiteral("color8"), parseColor(pal, QStringLiteral("muted"), QColor(QStringLiteral("#8E90A6")))},
         };
+        static const QStringList kSurfaceKeys{
+            QStringLiteral("chassis"),      QStringLiteral("railBg"),      QStringLiteral("panelBg"),
+            QStringLiteral("surfaceHover"), QStringLiteral("surfacePressed"), QStringLiteral("borderPanel"),
+            QStringLiteral("borderIdle"),   QStringLiteral("inkTitle"),    QStringLiteral("inkMeta"),
+            QStringLiteral("inkDomain"),    QStringLiteral("accentBright"), QStringLiteral("accentDeep"),
+        };
+        for (const QString &key : kSurfaceKeys) {
+            if (pal.contains(key)) {
+                const QColor c(pal.value(key).toString().trimmed());
+                if (c.isValid())
+                    d.palette.colors.insert(key, c);
+            }
+        }
     }
 
     // Typography & Hero Copy

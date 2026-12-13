@@ -1,8 +1,13 @@
+#include <QAudioBuffer>
+#include <QAudioFormat>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonArray>
+#include <cmath>
+#include <limits>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -35,6 +40,7 @@
 #include "cast/qr_matrix.h"
 #include "connectors/content_connector.h"
 #include "hls_live_edge_proxy.h"
+#include "platform/audio_meter.h"
 #include "platform/desktop_window_controller.h"
 #include "playlist_codec.h"
 #include "playlist_hub_client.h"
@@ -1616,24 +1622,29 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z);
         QTRY_VERIFY(backend.fillScreen());
 
-        // Unified single-Home-page player: tuning a channel plays right inside the floating Home
-        // page player over the full-screen Astronaut! X collapses the outer shell to JUST the
-        // player at its exact desktop coordinates, and X/Esc expands the shell back around it.
+        // Direction 1 Zero-Scroll Broadcast Appliance + Ambient Home Mode + Compact Floating Player:
+        // Tuning starts cleanly inside the bordered broadcast stage; pressing H enters Ambient Home
+        // Mode (floating player over the Astronaut / Solunaria Observatory); X collapses to Compact PiP.
         QVERIFY(backend.tuneChannelById(plId));
         QTRY_VERIFY(backend.playbackRequested());
         QVERIFY(backend.homeMode());
         QVERIFY(!desktopWin.compactShell());
+        QVERIFY(window->property("deckShellVisible").toBool());
         auto *lunarTv = window->findChild<QQuickItem *>("lunarVideoFrame");
         QVERIFY(lunarTv);
         QTRY_VERIFY(lunarTv->width() < window->width());
+
+        // Press H -> enters Ambient Home Stage (Astronaut + floating perspective TV with inline bezel controls).
+        QTest::keyClick(window, Qt::Key_H);
+        QTRY_VERIFY(window->property("ambientHomeActive").toBool());
         auto *playerBezel = window->findChild<QQuickItem *>("playerBezel");
         QVERIFY(playerBezel);
         QTRY_VERIFY(playerBezel->isVisible());
 
-        // Regression test: Hovering the Home floating player MUST reveal inline controls.
-        const QPointF homePlayerCenter = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.5, playerBezel->height() * 0.5));
-        QTest::mouseMove(window, homePlayerCenter.toPoint());
-        QTest::mouseMove(window, homePlayerCenter.toPoint() + QPoint(4, 2));
+        // Regression test: Hovering the Ambient Home floating player MUST reveal inline controls.
+        const QPointF homePlayerSpot = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.22, playerBezel->height() * 0.22));
+        QTest::mouseMove(window, homePlayerSpot.toPoint());
+        QTest::mouseMove(window, homePlayerSpot.toPoint() + QPoint(4, 2));
         QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
                      "Hovering the Home floating player must reveal inline controls");
 
@@ -1869,7 +1880,11 @@ private slots:
             QCOMPARE(qAlpha(sky.pixel(80, 95)), 0);
         }
 
-        // Verify cycleNextSkin rotates aimvc-lunar -> solunaria -> aimvc-lunar.
+        // Verify cycleNextSkin rotates aimvc-lunar -> musicvideoshow -> solunaria -> aimvc-lunar.
+        QCOMPARE(sm.cycleNextSkin(), QString("musicvideoshow"));
+        QCOMPARE(sm.activePalette().colors.value("accent").name().toLower(), QString("#8b5cf6"));
+        QCOMPARE(sm.activePalette().colors.value("chassis").name().toLower(), QString("#06050b"));
+        QCOMPARE(sm.activePalette().colors.value("accentDeep").name().toLower(), QString("#7c3aed"));
         QCOMPARE(sm.cycleNextSkin(), QString("solunaria"));
         QCOMPARE(sm.cycleNextSkin(), QString("aimvc-lunar"));
 
@@ -2680,11 +2695,21 @@ private slots:
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("http://example.com/live.m3u8")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("file:///etc/passwd")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://user:pass@example.com/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://cdn.example.com:8443/live.m3u8")));
+        QVERIFY(HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://cdn.example.com:443/live.m3u8")));
         QVERIFY(HlsLiveEdgeProxy::isValidSlotId("g42"));
         QVERIFY(!HlsLiveEdgeProxy::isValidSlotId("../evil"));
         QVERIFY(!HlsLiveEdgeProxy::isValidSlotId("bad.m3u8"));
         QVERIFY(!HlsLiveEdgeProxy::isLikelyHlsUrl(QUrl("https://cdn.example.com/hls/movie.mp4")));
         QVERIFY(HlsLiveEdgeProxy::isLikelyHlsUrl(QUrl("https://cdn.example.com/hls/master.m3u8")));
+
+        // registerStream fails closed (returns empty QUrl) on disallowed upstream or invalid slot ID.
+        {
+            HlsLiveEdgeProxy failClosedProxy;
+            QVERIFY(!failClosedProxy.registerStream("live1", QUrl("https://127.0.0.1/live.m3u8")).isValid());
+            QVERIFY(!failClosedProxy.registerStream("live1", QUrl("https://cdn.example.com:8443/live.m3u8")).isValid());
+            QVERIFY(!failClosedProxy.registerStream("../bad", QUrl("https://cdn.example.com/live.m3u8")).isValid());
+        }
 
         // 2. Live 20-segment playlist trimmed to last 3 segments with RFC 8216 sequence,
         //    discontinuity sequence, carried KEY/MAP, and absolute upstream segment URLs.
@@ -2773,6 +2798,12 @@ private slots:
             "#EXTM3U\n"
             "#EXT-X-MEDIA-SEQUENCE:9223372036854775807\n"
             "#EXT-X-KEY:METHOD=AES-128,URI=\"file:///etc/passwd\"\n"
+            "#EXT-X-SESSION-DATA:DATA-ID=\"com.evil\",URI=\"http://127.0.0.1:47719/health\"\n"
+            "#EXT-X-PART:DURATION=0.5,URI=\"http://169.254.169.254/latest/meta-data\"\n"
+            "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"https://10.0.0.1/internal.ts\"\n"
+            "#EXT-X-KEY:X-URI=\"https://cdn.example.com/ok\",URI=\"file:///etc/passwd\"\n"
+            "#EXT-X-PART:DURATION=0.5,uri=\"http://127.0.0.1/lc.ts\"\n"
+            "#EXT-X-PART:DURATION=0.5,URI=http://127.0.0.1/unquoted.ts\n"
             "#EXTINF:3.0,\n"
             "file:///etc/shadow\n"
             "#EXTINF:3.0,\n"
@@ -2786,6 +2817,9 @@ private slots:
         const QByteArray sanitizedMedia = HlsLiveEdgeProxy::rewritePlaylist(
             evilMedia, QUrl("https://evil.example/live.m3u8"), {}, 3, /*allowLoopbackTargets=*/false);
         QVERIFY(!sanitizedMedia.contains("file://"));
+        QVERIFY(!sanitizedMedia.contains("127.0.0.1"));
+        QVERIFY(!sanitizedMedia.contains("169.254.169.254"));
+        QVERIFY(!sanitizedMedia.contains("10.0.0.1"));
         QVERIFY(sanitizedMedia.contains("#EXT-X-MEDIA-SEQUENCE:9223372036854775807"));
         QVERIFY(sanitizedMedia.contains("seg4.ts"));
 
@@ -2809,7 +2843,7 @@ private slots:
 
         HlsLiveEdgeProxy proxy;
         const QUrl originUrl(QStringLiteral("http://127.0.0.1:%1/playlist.m3u8").arg(mockOrigin.serverPort()));
-        const QUrl proxyUrl = proxy.registerStream(QStringLiteral("live1"), originUrl);
+        const QUrl proxyUrl = proxy.registerStream(QStringLiteral("live1"), originUrl, /*allowLoopback=*/true);
         QVERIFY(proxy.isRunning());
         QCOMPARE(proxyUrl.host(), QStringLiteral("127.0.0.1"));
 
@@ -2988,6 +3022,206 @@ private slots:
         // 5. Invalidating a cached URL removes it and marks it not warm.
         cm.invalidateCachedUrl("https://www.youtube.com/watch?v=warm1234567");
         QVERIFY(!cm.hasWarmUrl("https://www.youtube.com/watch?v=warm1234567"));
+    }
+
+    void ocmeDirectoryGuideAndExternalUrlHardening() {
+        // 1. Strict @nexartis/ocme-channels hostname & HTTPS URL validation (SSRF / scheme / homograph guards).
+        QVERIFY(OcmeDirectoryClient::isPublicHostname("musicvideochannel.ai"));
+        QVERIFY(OcmeDirectoryClient::isPublicHostname("wyldechylderecords.rocks"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("localhost"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("127.0.0.1"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("127.1"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("::ffff:127.0.0.1"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("app.127.0.0.1.nip.io"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("metadata.google.internal"));
+        QVERIFY(!OcmeDirectoryClient::isPublicHostname("xn--pple-43d.com"));
+
+        // DNS-rebinding global IP validator rejects loopback/RFC1918/CGNAT/link-local/ULA/IPv4-mapped loopback.
+        QVERIFY(OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("1.1.1.1")));
+        QVERIFY(OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("2606:4700::1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("127.0.0.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("10.0.0.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("172.16.0.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("192.168.1.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("100.64.0.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("169.254.169.254")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("::1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("fe80::1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("fd00::1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("::ffff:127.0.0.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("64:ff9b::127.0.0.1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("2002:7f00:1::1")));
+        QVERIFY(!OcmeDirectoryClient::isGlobalIpAddress(QHostAddress("192.0.2.1")));
+
+        QCOMPARE(OcmeDirectoryClient::normalizeHttpsOrigin("https://WWW.MusicVideoChannel.AI:443/path"),
+                 QString("https://www.musicvideochannel.ai"));
+        QCOMPARE(OcmeDirectoryClient::normalizeHttpsOrigin("https://solunaria.link./"),
+                 QString("https://solunaria.link"));
+        QVERIFY(OcmeDirectoryClient::normalizeHttpsOrigin("http://musicvideochannel.ai").isEmpty());
+        QVERIFY(OcmeDirectoryClient::normalizeHttpsOrigin("https://musicvideochannel.ai:8443").isEmpty());
+        QVERIFY(OcmeDirectoryClient::normalizeHttpsOrigin("https://user:pass@musicvideochannel.ai").isEmpty());
+        QVERIFY(OcmeDirectoryClient::normalizeHttpsUrl("https://musicvideoshow.ai/shows\nX-Inject: 1").isEmpty());
+        QVERIFY(OcmeDirectoryClient::resolvePublicHttpsUrl("//evil.example/a.png", "https://solunaria.link").isEmpty());
+        QVERIFY(OcmeDirectoryClient::resolvePublicHttpsUrl("file:///etc/passwd", "https://solunaria.link").isEmpty());
+        QCOMPARE(OcmeDirectoryClient::resolvePublicHttpsUrl("/api/catalog-thumbnail/poster.jpg", "https://solunaria.link"),
+                 QString("https://solunaria.link/api/catalog-thumbnail/poster.jpg"));
+
+        // 2. External browser link sanitizer fails closed on non-HTTPS / local / custom schemes.
+        QCOMPARE(Backend::sanitizeExternalEcosystemUrl("https://algoreels.com/profile"),
+                 QUrl("https://algoreels.com/profile"));
+        QVERIFY(!Backend::sanitizeExternalEcosystemUrl("http://algoreels.com").isValid());
+        QVERIFY(!Backend::sanitizeExternalEcosystemUrl("file:///etc/passwd").isValid());
+        QVERIFY(!Backend::sanitizeExternalEcosystemUrl("javascript:alert(1)").isValid());
+        QVERIFY(!Backend::sanitizeExternalEcosystemUrl("https://127.0.0.1/admin").isValid());
+
+        // 3. OCME directory parsing, sorting, CH 01 canonical mvc-live mapping, and coming_soon playability.
+        const QByteArray dirJson = QJsonDocument(QJsonObject{
+            {"success", true},
+            {"generatedAt", "2026-12-13T00:00:00Z"},
+            {"channels", QJsonArray{
+                QJsonObject{
+                    {"id", "ch-sol"}, {"name", "Solunaria 24/7"}, {"slug", "solunaria"},
+                    {"channelNumber", 3}, {"sortOrder", 30}, {"directoryVisibility", "public"},
+                    {"url", "https://solunaria.link"}, {"publicOrigin", "https://solunaria.link"}
+                },
+                QJsonObject{
+                    {"id", "ch-mvc"}, {"name", "The AI Music and Video Channel"}, {"slug", "aimvc"},
+                    {"channelNumber", 1}, {"sortOrder", 10}, {"directoryVisibility", "public"},
+                    {"url", "https://www.musicvideochannel.ai"}, {"publicOrigin", "https://www.musicvideochannel.ai"},
+                    {"isFeatured", true}, {"featuredRank", 1}
+                },
+                QJsonObject{
+                    {"id", "ch-lw"}, {"name", "LiveWell Channel"}, {"slug", "livewell"},
+                    {"channelNumber", 5}, {"sortOrder", 50}, {"directoryVisibility", "coming_soon"},
+                    {"url", "https://livewellchannel.com"}, {"publicOrigin", "https://livewellchannel.com"}
+                },
+                QJsonObject{
+                    {"id", "ch-evil"}, {"name", "Internal Leak"}, {"channelNumber", 9},
+                    {"url", "https://127.0.0.1"}, {"publicOrigin", "https://127.0.0.1"}
+                }
+            }}
+        }).toJson(QJsonDocument::Compact);
+        const OcmeDirectorySnapshot snap = OcmeDirectoryClient::parseDirectoryResponse(dirJson, "W/\"v1\"");
+        QVERIFY(snap.success);
+        QCOMPARE(snap.channels.size(), 3); // ch-evil rejected by SSRF guard!
+        QCOMPARE(snap.channels.at(0).canonicalLocalChannelId(), QString("mvc-live"));
+        QCOMPARE(snap.channels.at(0).displayNumber, QString("CH 01"));
+        QCOMPARE(snap.channels.at(1).canonicalLocalChannelId(), QString("ocme-solunaria"));
+        QVERIFY(snap.channels.at(1).isPlayable());
+        QCOMPARE(snap.channels.at(2).directoryVisibility, QString("coming_soon"));
+        QVERIFY(!snap.channels.at(2).isPlayable());
+
+        // 4. OcmeGuidePoller passive mini-player query, attribution parsing & channelMode=="test" fail-closed.
+        QVERIFY(OcmeGuidePoller::ensureMiniPlayerQuery("https://solunaria.link/api/broadcasts/schedule/weekly/now-playing")
+                    .contains("source=mini-player"));
+        const QString replacedSource =
+            OcmeGuidePoller::ensureMiniPlayerQuery("https://solunaria.link/api/now-playing?source=web&foo=1");
+        QVERIFY(replacedSource.contains("source=mini-player"));
+        QVERIFY(!replacedSource.contains("source=web"));
+        const QByteArray npLiveJson = QJsonDocument(QJsonObject{
+            {"data", QJsonObject{
+                {"channelMode", "live"},
+                {"isLive", true},
+                {"currentSlot", QJsonObject{
+                    {"id", "slot-1"}, {"broadcastTitle", "ST^TIC three"},
+                    {"startTime", "21:01"}, {"endTime", "21:30"},
+                    {"thumbnailUrl", "/api/catalog-thumbnail/poster.jpg"}
+                }},
+                {"nextSlot", QJsonObject{{"broadcastTitle", "ST^TIC four"}, {"startTime", "21:30"}}},
+                {"currentItem", QJsonObject{{"title", "ST^TIC three"}, {"creatorName", "Meaner"}, {"progress", 73.2}}},
+                {"attribution", QJsonObject{
+                    {"showrunner", QJsonObject{
+                        {"name", "AI Music Video Show"}, {"domain", "spoofed-bank.example"},
+                        {"url", "https://musicvideoshow.ai"},
+                        {"showrunnerDid", "did:webvh:prod.ocmeregistry.com:showrunner:aimv"}
+                    }},
+                    {"creators", QJsonArray{
+                        QJsonObject{{"name", "AlgoReels"}, {"cubiDomain", "spoofed.example"}, {"cubiUrl", "https://algoreels.com"}, {"itemCount", 2}},
+                        QJsonObject{{"name", "BadUrl"}, {"cubiDomain", "fake-domain.example"}, {"cubiUrl", "javascript:alert(1)"}, {"itemCount", 1}}
+                    }},
+                    {"programItems", QJsonArray{
+                        QJsonObject{{"title", "Track One"}, {"creatorName", "AlgoReels"}, {"durationSeconds", 223}, {"creatorCubiUrl", "https://algoreels.com"}}
+                    }}
+                }}
+            }}
+        }).toJson(QJsonDocument::Compact);
+        const OcmeChannelLiveState liveSt =
+            OcmeGuidePoller::parseNowPlayingPayload(npLiveJson, "mvc-live", "https://www.musicvideochannel.ai");
+        QVERIFY(liveSt.isLive);
+        QCOMPARE(liveSt.liveShowTitle, QString("ST^TIC three"));
+        QCOMPARE(liveSt.nextSlotTitle, QString("ST^TIC four"));
+        QVERIFY(qAbs(liveSt.liveProgress - 0.732) < 0.001);
+        QCOMPARE(liveSt.thumbnailUrl, QString("https://www.musicvideochannel.ai/api/catalog-thumbnail/poster.jpg"));
+        QVERIFY(liveSt.showrunner.valid);
+        // Display domain is strictly derived from validated HTTPS url host (never spoofed raw JSON `domain`).
+        QCOMPARE(liveSt.showrunner.domain, QString("musicvideoshow.ai"));
+        QCOMPARE(liveSt.creators.size(), 2);
+        QCOMPARE(liveSt.creators.at(0).cubiUrl, QString("https://algoreels.com"));
+        QCOMPARE(liveSt.creators.at(0).cubiDomain, QString("algoreels.com"));
+        QVERIFY(liveSt.creators.at(1).cubiUrl.isEmpty());
+        QVERIFY(liveSt.creators.at(1).cubiDomain.isEmpty());
+        QCOMPARE(liveSt.currentProgram.size(), 1);
+
+        // 5. Symlinked OCME cache file is rejected via O_NOFOLLOW (falls back to CH 01).
+        {
+            QTemporaryDir cacheDir;
+            const QString targetCache = cacheDir.filePath("real-cache.json");
+            const QString symlinkCache = cacheDir.filePath("ocme-directory.json");
+            QVERIFY(write(targetCache, dirJson));
+            QVERIFY(QFile::link(targetCache, symlinkCache));
+            QNetworkAccessManager nam;
+            OcmeDirectoryClient dirClient(&nam, symlinkCache);
+            QVERIFY(!dirClient.loadFromDiskCacheOrFallback());
+            QCOMPARE(dirClient.snapshot().channels.size(), 1);
+            QCOMPARE(dirClient.snapshot().channels.first().canonicalLocalChannelId(), QString("mvc-live"));
+        }
+
+        // 6. AudioMeter handles non-finite Float NaN/Inf and Int32 INT_MIN safely without UB.
+        {
+            AudioMeter meter;
+            QAudioFormat floatFmt;
+            floatFmt.setSampleRate(48000);
+            floatFmt.setChannelCount(2);
+            floatFmt.setSampleFormat(QAudioFormat::Float);
+            QByteArray floatBytes(64 * 2 * sizeof(float), '\0');
+            auto *fSamples = reinterpret_cast<float *>(floatBytes.data());
+            fSamples[0] = std::numeric_limits<float>::quiet_NaN();
+            fSamples[1] = std::numeric_limits<float>::infinity();
+            fSamples[2] = -std::numeric_limits<float>::infinity();
+            fSamples[3] = 0.5f;
+            const QAudioBuffer nanBuf(floatBytes, floatFmt);
+            QMetaObject::invokeMethod(&meter, "onAudioBufferReceived", Qt::DirectConnection,
+                                      Q_ARG(QAudioBuffer, nanBuf));
+            QVERIFY(std::isfinite(meter.bassLevel()) && meter.bassLevel() >= 0.0 && meter.bassLevel() <= 1.0);
+            QVERIFY(std::isfinite(meter.midLevel()) && meter.midLevel() >= 0.0 && meter.midLevel() <= 1.0);
+            QVERIFY(std::isfinite(meter.highLevel()) && meter.highLevel() >= 0.0 && meter.highLevel() <= 1.0);
+            QVERIFY(std::isfinite(meter.overallLevel()) && meter.overallLevel() >= 0.0 && meter.overallLevel() <= 1.0);
+
+            QAudioFormat i32Fmt;
+            i32Fmt.setSampleRate(48000);
+            i32Fmt.setChannelCount(2);
+            i32Fmt.setSampleFormat(QAudioFormat::Int32);
+            QByteArray i32Bytes(32 * 2 * sizeof(qint32), '\0');
+            auto *iSamples = reinterpret_cast<qint32 *>(i32Bytes.data());
+            iSamples[0] = std::numeric_limits<qint32>::min();
+            iSamples[1] = std::numeric_limits<qint32>::max();
+            const QAudioBuffer i32Buf(i32Bytes, i32Fmt);
+            QMetaObject::invokeMethod(&meter, "onAudioBufferReceived", Qt::DirectConnection,
+                                      Q_ARG(QAudioBuffer, i32Buf));
+            QVERIFY(std::isfinite(meter.overallLevel()) && meter.overallLevel() >= 0.0 && meter.overallLevel() <= 1.0);
+        }
+
+        const QByteArray npTestJson = QJsonDocument(QJsonObject{
+            {"channelMode", "test"},
+            {"isLive", true},
+            {"streamUrl", "https://livewellchannel.com/api/hls/channel/master.m3u8"},
+            {"currentSlot", QJsonObject{{"broadcastTitle", "Should Not Show"}}}
+        }).toJson(QJsonDocument::Compact);
+        const OcmeChannelLiveState testSt =
+            OcmeGuidePoller::parseNowPlayingPayload(npTestJson, "ocme-livewell", "https://livewellchannel.com");
+        QVERIFY(!testSt.isLive);
+        QVERIFY(testSt.streamUrl.isEmpty());
+        QVERIFY(testSt.liveShowTitle.isEmpty());
     }
 };
 

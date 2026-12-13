@@ -342,7 +342,7 @@ ModalSheet {
                         variant: "primary"
                         iconName: "external-link"
                         text: qsTr("Build your CubiCube®")
-                        onClicked: Qt.openUrlExternally(uploader.cubicubeLaunchUrl())
+                        onClicked: backend.openExternalEcosystemUrl(uploader.cubicubeLaunchUrl())
                     }
 
                     ActionButton {
@@ -483,6 +483,7 @@ ModalSheet {
                         Text {
                             visible: uploader.sitesError.length > 0
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: uploader.sitesError
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -537,6 +538,7 @@ ModalSheet {
                                         }
 
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: modelData.name || modelData.domain || modelData.showrunnerSlug
                                             font.family: Tokens.sansFamily
                                             font.pixelSize: Tokens.fontCaption
@@ -547,6 +549,7 @@ ModalSheet {
 
                                         Text {
                                             visible: (modelData.domain || "").length > 0 && modelData.domain !== modelData.name
+                                            textFormat: Text.PlainText
                                             text: modelData.domain
                                             font.family: Tokens.monoFamily
                                             font.pixelSize: 10
@@ -899,6 +902,7 @@ ModalSheet {
 
                                         Text {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: modelData.creatorEmail
                                             font.family: Tokens.monoFamily
                                             font.pixelSize: 10
@@ -1069,6 +1073,7 @@ ModalSheet {
                                         }
 
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: modelData.name + " · " + modelData.email
                                             font.family: Tokens.sansFamily
                                             font.pixelSize: 11
@@ -1083,6 +1088,7 @@ ModalSheet {
                         Text {
                             visible: !uploader.splitValid && uploader.splitError.length > 0
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: uploader.splitError
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -1117,6 +1123,7 @@ ModalSheet {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: uploader.statusText
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontCaption
@@ -1165,6 +1172,7 @@ ModalSheet {
             Text {
                 visible: uploader.errorText.length > 0
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: uploader.errorText
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall

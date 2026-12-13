@@ -157,6 +157,7 @@ ModalSheet {
         Text {
             visible: backend.enrollError.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: backend.enrollError
             font.family: Tokens.sansFamily
             font.pixelSize: Tokens.fontBodySmall
@@ -233,6 +234,7 @@ ModalSheet {
 
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: backend.enrollStatus
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption

@@ -19,6 +19,8 @@ Item {
     property bool rightToLeft: false
     property bool compactShell: false
     property bool fullscreenMode: false
+    property bool broadcastDeckMode: false
+    property bool ambientHomeActive: false
     property bool tiledSideOpen: false
     property bool tiledBottomOpen: false
     property bool isPlaying: false
@@ -158,12 +160,17 @@ Item {
     // Unified Home page is visible whenever we aren't collapsed to compact player or fullscreen cinema.
     // When Bezz is vertically tiled below on a narrow window AND video is playing, let the video
     // cleanly fill the top tiled viewport with zero overlay chrome crowding it!
-    readonly property bool showHomeScene: !root.compactShell && !root.fullscreenMode && backend.homeMode
+    readonly property bool showHomeScene: !root.compactShell && !root.fullscreenMode
+                                          && (root.broadcastDeckMode
+                                              ? (root.ambientHomeActive || !backend.playbackRequested)
+                                              : backend.homeMode)
                                           && !(root.tiledBottomOpen && backend.playbackRequested)
     readonly property bool videoInHome: showHomeScene && backend.playbackRequested
     readonly property bool tiledBottomPlayer: root.tiledBottomOpen && backend.playbackRequested && !root.fullscreenMode && !root.compactShell
     readonly property bool inlinePlayerControls: root.videoInHome || root.compactShell || root.tiledBottomPlayer
-    readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode || !backend.homeMode
+    readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode
+                                           || (root.broadcastDeckMode && !root.ambientHomeActive)
+                                           || !backend.homeMode
                                            || (root.tiledBottomOpen && backend.playbackRequested)
     readonly property bool portraitLike: height > width * 1.04 || width < 680
     readonly property bool tightTile: height < 460
@@ -536,6 +543,7 @@ Item {
                         volume: backend.volume
                         muted: backend.muted
                     }
+                    audioBufferOutput: backend.audioMeter.audioOutput
                     videoOutput: stageVideoOutput
 
                     function publishTelemetry() {
@@ -985,8 +993,19 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 enabled: root.inlinePlayerControls
+                hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 cursorShape: root.compactShell ? Qt.OpenHandCursor : Qt.PointingHandCursor
+                onEntered: {
+                    playerBezel.pointerInside = true
+                    playerHoverGrace.stop()
+                }
+                onExited: {
+                    if (!tvHover.hovered) {
+                        playerBezel.pointerInside = false
+                        playerHoverGrace.restart()
+                    }
+                }
                 property real pressX: 0
                 property real pressY: 0
                 property bool dragStarted: false
@@ -1485,7 +1504,7 @@ Item {
         id: heroOverlay
         anchors.fill: parent
         z: 5
-        opacity: root.showHomeScene ? 1.0 : 0.0
+        opacity: (root.showHomeScene && !root.broadcastDeckMode) ? 1.0 : 0.0
         visible: opacity > 0.01
         Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
         readonly property int safeMargin: width < 520 ? 18 : 28
@@ -1573,6 +1592,7 @@ Item {
                     Layout.maximumWidth: Tokens.px(640)
                     readonly property bool hasRealShow: backend.liveShowTitle.length > 0
                                                         && !/^test(\b|\s|[-—])/i.test(backend.liveShowTitle.trim())
+                    textFormat: Text.PlainText
                     text: hasRealShow
                               ? (qsTr("ON AIR · ") + backend.liveShowTitle)
                               : (skin.heroTagline.length > 0 ? skin.heroTagline : qsTr("24/7 independent AI music videos, curated live around the clock."))
@@ -1590,6 +1610,7 @@ Item {
                              && (backend.liveTrackTitle !== backend.liveShowTitle || backend.liveTrackCreator.length > 0)
                     Layout.fillWidth: true
                     Layout.maximumWidth: Tokens.px(640)
+                    textFormat: Text.PlainText
                     text: "♫  " + backend.liveTrackTitle
                           + (backend.liveTrackCreator.length > 0 ? ("  ·  " + backend.liveTrackCreator) : "")
                     font.family: Tokens.sansFamily
@@ -1752,6 +1773,7 @@ Item {
 
                                     Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: ch.title
                                         font.family: Tokens.sansFamily
                                         font.pixelSize: Tokens.fontBody
@@ -1762,6 +1784,7 @@ Item {
 
                                     Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: ch.subtitle.length > 0 ? ch.subtitle : ch.category
                                         font.family: Tokens.sansFamily
                                         font.pixelSize: Tokens.fontCaption
@@ -1808,6 +1831,7 @@ Item {
 
             Text {
                 Layout.maximumWidth: Math.max(120, (root.videoInHome ? videoFrame.width : root.width) - 92)
+                textFormat: Text.PlainText
                 text: {
                     const caption = backend.currentPrerollCaption
                     if (backend.loading) {
@@ -1871,6 +1895,7 @@ Item {
 
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: backend.errorText
                 font.family: Tokens.sansFamily
                 font.pixelSize: Tokens.fontBodySmall

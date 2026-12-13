@@ -31,6 +31,18 @@ class Theme : public QObject {
     Q_PROPERTY(QColor glassBorder READ glassBorder NOTIFY changed)
     Q_PROPERTY(QColor hairline READ hairline NOTIFY changed)
     Q_PROPERTY(QColor hairlineStrong READ hairlineStrong NOTIFY changed)
+    Q_PROPERTY(QColor chassis READ chassis NOTIFY changed)
+    Q_PROPERTY(QColor railBg READ railBg NOTIFY changed)
+    Q_PROPERTY(QColor panelBg READ panelBg NOTIFY changed)
+    Q_PROPERTY(QColor surfaceHover READ surfaceHover NOTIFY changed)
+    Q_PROPERTY(QColor surfacePressed READ surfacePressed NOTIFY changed)
+    Q_PROPERTY(QColor borderPanel READ borderPanel NOTIFY changed)
+    Q_PROPERTY(QColor borderIdle READ borderIdle NOTIFY changed)
+    Q_PROPERTY(QColor inkTitle READ inkTitle NOTIFY changed)
+    Q_PROPERTY(QColor inkMeta READ inkMeta NOTIFY changed)
+    Q_PROPERTY(QColor inkDomain READ inkDomain NOTIFY changed)
+    Q_PROPERTY(QColor accentBright READ accentBright NOTIFY changed)
+    Q_PROPERTY(QColor accentDeep READ accentDeep NOTIFY changed)
     Q_PROPERTY(QColor liveColor READ liveColor NOTIFY changed)
     Q_PROPERTY(QColor successColor READ successColor NOTIFY changed)
     Q_PROPERTY(QColor warningColor READ warningColor NOTIFY changed)
@@ -63,6 +75,18 @@ public:
     QColor glassBorder() const;
     QColor hairline() const;
     QColor hairlineStrong() const;
+    QColor chassis() const;
+    QColor railBg() const;
+    QColor panelBg() const;
+    QColor surfaceHover() const;
+    QColor surfacePressed() const;
+    QColor borderPanel() const;
+    QColor borderIdle() const;
+    QColor inkTitle() const;
+    QColor inkMeta() const;
+    QColor inkDomain() const;
+    QColor accentBright() const;
+    QColor accentDeep() const;
     QColor liveColor() const { return color("red"); }
     QColor successColor() const { return color("green"); }
     QColor warningColor() const { return color("yellow"); }

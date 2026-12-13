@@ -78,6 +78,7 @@ ModalSheet {
 
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: backend.enrolled
                       ? qsTr("Publish with full metadata (%1) so other Omarchy machines and Bezz can discover, rate, and comment.")
                             .arg((root.summary.genre && root.summary.genre.length > 0)
@@ -117,6 +118,7 @@ ModalSheet {
                 Text {
                     visible: backend.enrolled && backend.enrolledEmail.length > 0
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: qsTr("as %1").arg(backend.enrolledEmail)
                     font.family: Tokens.monoFamily
                     font.pixelSize: 11
@@ -128,6 +130,7 @@ ModalSheet {
             Text {
                 visible: backend.lastCommunityShareUrl.length > 0
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: qsTr("Live on Hub: %1").arg(backend.lastCommunityShareUrl)
                 font.family: Tokens.monoFamily
                 font.pixelSize: 11
@@ -170,6 +173,7 @@ ModalSheet {
                     anchors.leftMargin: 10
                     anchors.rightMargin: 10
                     verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
                     text: root.summary.shareUri || ""
                     font.family: Tokens.monoFamily
                     font.pixelSize: 11
@@ -217,6 +221,7 @@ ModalSheet {
         Text {
             visible: backend.lastGistUrl.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: qsTr("Gist: %1").arg(backend.lastGistUrl)
             font.family: Tokens.monoFamily
             font.pixelSize: 11

@@ -1595,8 +1595,17 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("sessionMode"), m_backend->sessionMode()},
             {QStringLiteral("enrolled"), m_backend->enrolled()},
             {QStringLiteral("liveOnAir"), m_backend->liveOnAir()},
+            {QStringLiteral("liveChannelMode"), m_backend->liveChannelMode()},
             {QStringLiteral("liveShowTitle"), m_backend->liveShowTitle()},
             {QStringLiteral("liveTrackTitle"), m_backend->liveTrackTitle()},
+            {QStringLiteral("liveNextSlotTitle"), m_backend->liveNextSlotTitle()},
+            {QStringLiteral("liveNextSlotTime"), m_backend->liveNextSlotTime()},
+            {QStringLiteral("liveShowrunner"), QJsonObject::fromVariantMap(m_backend->liveShowrunner())},
+            {QStringLiteral("liveCreators"), QJsonArray::fromVariantList(m_backend->liveCreators())},
+            {QStringLiteral("liveProgramItems"), QJsonArray::fromVariantList(m_backend->liveProgramItems())},
+            {QStringLiteral("liveGoLive"), QJsonObject::fromVariantMap(m_backend->liveGoLive())},
+            {QStringLiteral("ocmeNetworkStats"), QJsonObject::fromVariantMap(m_backend->ocmeNetworkStats())},
+            {QStringLiteral("ocmeDirectoryStale"), m_backend->ocmeDirectoryStale()},
             {QStringLiteral("videoResolution"), m_backend->videoResolution()},
             {QStringLiteral("videoCodec"), m_backend->videoCodec()},
             {QStringLiteral("audioCodec"), m_backend->audioCodec()},
@@ -1615,7 +1624,12 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         QJsonArray arr;
         for (const QVariant &v : m_backend->channels())
             arr.append(QJsonObject::fromVariantMap(v.toMap()));
-        return {{QStringLiteral("ok"), true}, {QStringLiteral("channels"), arr}};
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("channels"), arr},
+            {QStringLiteral("networkStats"), QJsonObject::fromVariantMap(m_backend->ocmeNetworkStats())},
+            {QStringLiteral("reservations"), QJsonArray::fromVariantList(m_backend->ocmeReservations())},
+        };
     }
 
     if (toolName == QStringLiteral("bezz_tune_channel")) {
@@ -1624,7 +1638,14 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         const QString id = args.value(QStringLiteral("channelId")).toString();
         m_agentActedRecently = true;
         const bool ok = m_backend->tuneChannelById(id, true);
-        return {{QStringLiteral("ok"), ok}, {QStringLiteral("channelId"), id}};
+        if (!ok) {
+            const QVariantMap details = m_backend->channelDetails(id);
+            const QString err = (!details.isEmpty() && !details.value(QStringLiteral("playable"), true).toBool())
+                                    ? QStringLiteral("channel_coming_soon")
+                                    : QStringLiteral("channel_not_found");
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("channelId"), id}, {QStringLiteral("error"), err}};
+        }
+        return {{QStringLiteral("ok"), true}, {QStringLiteral("channelId"), id}};
     }
 
     if (toolName == QStringLiteral("bezz_create_smart_channel")) {

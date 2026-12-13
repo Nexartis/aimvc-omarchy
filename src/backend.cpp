@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -86,15 +87,20 @@ Backend::Backend(const QString &configDir, QObject *parent)
       m_configDir(configDir.isEmpty()
                       ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/aimvc"
                       : configDir),
-      m_deviceIdentity(configDir.isEmpty() ? QString() : configDir) {
+      m_deviceIdentity(configDir.isEmpty() ? QString() : configDir),
+      m_ocmeClient(&m_network, QString()),
+      m_guidePoller(&m_network) {
     m_filterModel.setSourceModel(&m_channelModel);
+    QString cacheDir;
     if (configDir.isEmpty()) {
         const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-        m_connectors.setCacheDir(cacheBase.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache/aimvc"))
-                                                     : (cacheBase + QStringLiteral("/aimvc")));
+        cacheDir = cacheBase.isEmpty() ? (QDir::homePath() + QStringLiteral("/.cache/aimvc"))
+                                       : (cacheBase + QStringLiteral("/aimvc"));
     } else {
-        m_connectors.setCacheDir(m_configDir + QStringLiteral("/cache"));
+        cacheDir = m_configDir + QStringLiteral("/cache");
     }
+    m_connectors.setCacheDir(cacheDir);
+    m_ocmeClient.setCacheFilePath(cacheDir + QStringLiteral("/ocme-directory.json"));
     m_tvId = loadOrCreateTvId();
     loadConfig();
     loadEnrollment();
@@ -107,6 +113,80 @@ Backend::Backend(const QString &configDir, QObject *parent)
         if (!envOrigin.isEmpty())
             m_mvcOrigin = resolveOrigin(envOrigin);
     }
+
+    m_ocmeClient.loadFromDiskCacheOrFallback();
+    m_guidePoller.setChannels(m_ocmeClient.snapshot().channels, m_mvcOrigin);
+    m_guidePoller.setActiveChannel(QStringLiteral("mvc-live"));
+
+    connect(&m_ocmeClient, &OcmeDirectoryClient::fetchStateChanged, this, &Backend::ocmeDirectoryChanged);
+    connect(&m_ocmeClient, &OcmeDirectoryClient::directoryUpdated, this,
+            [this](bool changed, bool /*fromCache*/, bool /*stale*/) {
+                m_guidePoller.setChannels(m_ocmeClient.snapshot().channels, m_mvcOrigin);
+                if (changed)
+                    rebuildChannels();
+                emit ocmeDirectoryChanged();
+                emit ocmeNetworkStatsChanged();
+            });
+    connect(&m_guidePoller, &OcmeGuidePoller::channelLiveStateChanged, this, [this](const QString &localId) {
+        const OcmeChannelLiveState *st = m_guidePoller.liveState(localId);
+        if (!st)
+            return;
+        QString fallbackArt;
+        if (const OcmeChannel *oc = m_ocmeClient.findByLocalId(localId))
+            fallbackArt = !oc->branding.posterUrl.isEmpty() ? oc->branding.posterUrl : oc->branding.logoUrl;
+        for (ChannelEntry &c : m_channels) {
+            if (c.id == localId) {
+                c.channelMode = st->channelMode;
+                const bool isLiveNow = st->isLive && st->channelMode != QStringLiteral("test") && c.playable;
+                c.live = isLiveNow;
+                c.badge = isLiveNow ? QStringLiteral("LIVE")
+                                    : (c.directoryVisibility == QStringLiteral("coming_soon")
+                                           ? QStringLiteral("SOON")
+                                           : QStringLiteral("STANDBY"));
+                c.liveShowTitle = st->liveShowTitle;
+                c.liveTrackTitle = st->liveTrackTitle;
+                c.liveProgress = st->liveProgress;
+                c.nextSlotTitle = st->nextSlotTitle;
+                c.nextSlotTime = st->nextSlotTime;
+                if (!st->thumbnailUrl.isEmpty())
+                    c.thumbnailUrl = st->thumbnailUrl;
+                else if (!fallbackArt.isEmpty())
+                    c.thumbnailUrl = fallbackArt;
+                c.showrunnerName = st->showrunner.valid ? st->showrunner.name : QString();
+                c.showrunnerUrl = st->showrunner.valid ? st->showrunner.url : QString();
+                c.showrunnerDomain = st->showrunner.valid ? st->showrunner.domain : QString();
+                QVariantList crList;
+                crList.reserve(st->creators.size());
+                for (const auto &cr : st->creators)
+                    crList.append(cr.toVariantMap());
+                c.creators = crList;
+                c.goLiveActive = st->goLive.active;
+                c.goLiveTitle = st->goLive.showTitle;
+                c.goLiveHost = st->goLive.hostName;
+                break;
+            }
+        }
+        m_channelModel.updateChannelLiveMetadata(localId, *st, fallbackArt);
+        const QString curId = currentChannelId();
+        if (localId == curId && st->channelMode == QStringLiteral("test") && m_playbackRequested) {
+            m_sessionRefreshTimer.stop();
+            m_loading = false;
+            m_playbackRequested = false;
+            m_errorText.clear();
+            setActiveStreamUrl(QUrl());
+            showToast(tr("%1 is currently on standby").arg(currentTitle()), QStringLiteral("info"));
+            emit statusChanged();
+        }
+        if (localId == curId || (curId.isEmpty() && localId == QStringLiteral("mvc-live")))
+            syncActiveChannelGuideFromPoller();
+        emit ocmeDirectoryChanged();
+    });
+    connect(&m_guidePoller, &OcmeGuidePoller::activeScheduleChanged, this, [this](const QString &localId) {
+        const QString curId = currentChannelId();
+        if (localId == curId || (curId.isEmpty() && localId == QStringLiteral("mvc-live")))
+            syncActiveChannelGuideFromPoller();
+    });
+    connect(&m_guidePoller, &OcmeGuidePoller::networkStatsChanged, this, &Backend::ocmeNetworkStatsChanged);
     m_guideTimer.setInterval(45000);
     connect(&m_guideTimer, &QTimer::timeout, this, [this] { refreshBroadcastGuide(false); });
     m_enrollPollTimer.setInterval(2000);
@@ -226,85 +306,26 @@ QVariantMap Backend::parseNowPlayingJson(const QByteArray &jsonBytes) {
     return out;
 }
 
-QVariantList Backend::parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId) {
-    QVariantList out;
-    QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject())
-        return out;
-    const QJsonObject root = doc.object();
-    QStringList dayNames{
-        QStringLiteral("Saturday"), QStringLiteral("Sunday"),   QStringLiteral("Monday"),
-        QStringLiteral("Tuesday"),  QStringLiteral("Wednesday"), QStringLiteral("Thursday"),
-        QStringLiteral("Friday"),
-    };
-    const QJsonArray daysArr = root.value(QStringLiteral("days")).toArray();
-    if (daysArr.size() == 7) {
-        dayNames.clear();
-        for (const QJsonValue &d : daysArr)
-            dayNames.append(d.toString());
-    }
+QVariantList Backend::parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId,
+                                              const QString &publicOrigin) {
+    return OcmeGuidePoller::parseWeeklySchedulePayload(jsonBytes, currentSlotId, publicOrigin);
+}
 
-    auto formatTime12h = [](const QString &hhmm) {
-        const QStringList parts = hhmm.split(QLatin1Char(':'));
-        if (parts.size() < 2)
-            return hhmm;
-        int h = parts[0].toInt();
-        const QString m = parts[1].left(2);
-        const QString ap = h >= 12 ? QStringLiteral("PM") : QStringLiteral("AM");
-        if (h == 0)
-            h = 12;
-        else if (h > 12)
-            h -= 12;
-        return QStringLiteral("%1:%2 %3").arg(h).arg(m, ap);
-    };
+QUrl Backend::sanitizeExternalEcosystemUrl(const QString &url) {
+    const QString safe = OcmeDirectoryClient::normalizeHttpsUrl(url);
+    return safe.isEmpty() ? QUrl() : QUrl(safe, QUrl::StrictMode);
+}
 
-    const QJsonArray slotsArr = root.value(QStringLiteral("slots")).toArray();
-    QList<QVariantMap> parsed;
-    int currentIdx = -1;
-    for (const QJsonValue &v : slotsArr) {
-        const QJsonObject s = v.toObject();
-        const QString title = s.value(QStringLiteral("broadcastTitle")).toString().trimmed();
-        if (title.isEmpty())
-            continue;
-        const QString id = s.value(QStringLiteral("id")).toString();
-        const int dayIdx = qBound(0, s.value(QStringLiteral("dayOfWeek")).toInt(0), 6);
-        const QString startStr = formatTime12h(s.value(QStringLiteral("startTime")).toString());
-        const QString endStr = formatTime12h(s.value(QStringLiteral("endTime")).toString());
-        const int durSec = qRound(s.value(QStringLiteral("durationSeconds")).toDouble(0.0));
-        const bool isCur = !currentSlotId.isEmpty() && id == currentSlotId;
-        if (isCur && currentIdx < 0)
-            currentIdx = static_cast<int>(parsed.size());
-        parsed.append(QVariantMap{
-            {QStringLiteral("id"), id},
-            {QStringLiteral("title"), title},
-            {QStringLiteral("dayName"), dayNames.at(dayIdx)},
-            {QStringLiteral("timeRange"), startStr + QStringLiteral(" – ") + endStr},
-            {QStringLiteral("durationLabel"), PlaylistCodec::formatTotalDuration(durSec)},
-            {QStringLiteral("thumbnailUrl"), s.value(QStringLiteral("thumbnailUrl")).toString()},
-            {QStringLiteral("isCurrent"), isCur},
-        });
-    }
-
-    if (parsed.isEmpty())
-        return out;
-
-    const int startAt = currentIdx >= 0 ? currentIdx : 0;
-    const int count = qMin(static_cast<int>(parsed.size()), 12);
-    for (int offset = 0; offset < count; ++offset) {
-        QVariantMap slot = parsed.at((startAt + offset) % static_cast<int>(parsed.size()));
-        slot.insert(QStringLiteral("position"),
-                    offset == 0 ? QStringLiteral("now")
-                                : (offset == 1 ? QStringLiteral("next") : QStringLiteral("later")));
-        out.append(slot);
-    }
-    return out;
+bool Backend::openExternalEcosystemUrl(const QString &url) {
+    const QUrl safe = sanitizeExternalEcosystemUrl(url);
+    if (!safe.isValid())
+        return false;
+    return QDesktopServices::openUrl(safe);
 }
 
 void Backend::startBroadcastGuidePolling() {
-    refreshBroadcastGuide(/*forceWeekly=*/true);
-    if (!m_guideTimer.isActive())
-        m_guideTimer.start();
+    m_ocmeClient.fetchAsync(/*includeComingSoon=*/true);
+    m_guidePoller.startPolling();
     if (!m_warmKeepAliveTimer.isActive())
         m_warmKeepAliveTimer.start();
     if (!m_featuredWarmScheduled) {
@@ -318,13 +339,209 @@ void Backend::startBroadcastGuidePolling() {
 void Backend::refreshBroadcastGuide(bool forceWeekly) {
     if (!m_mvcEnabled && !forceWeekly)
         return;
-    const QString origin = resolveOrigin(m_mvcOrigin);
-    const bool allowFallback = (origin != defaultMvcOrigin());
-    fetchNowPlayingFrom(origin, allowFallback);
-    const bool weeklyStale = !m_hasFetchedWeekly || m_scheduleSlots.isEmpty()
-                             || m_lastWeeklyFetchTimer.elapsed() >= kWeeklyScheduleTtlMs;
-    if (forceWeekly || weeklyStale)
-        fetchWeeklyScheduleFrom(origin, allowFallback);
+    m_guidePoller.refreshActiveChannel(forceWeekly);
+}
+
+void Backend::refreshOcmeDirectory(bool includeComingSoon) {
+    m_ocmeClient.fetchAsync(includeComingSoon);
+}
+
+void Backend::setDiscoveryPanelOpen(bool open) {
+    m_guidePoller.setDiscoveryOpen(open);
+}
+
+void Backend::syncActiveChannelGuideFromPoller() {
+    QString targetId = currentChannelId();
+    if (targetId.isEmpty() || !currentIsOcme())
+        targetId = QStringLiteral("mvc-live");
+
+    const OcmeChannelLiveState *st = m_guidePoller.liveState(targetId);
+    if (st) {
+        m_liveOnAir = st->isLive && st->channelMode != QStringLiteral("test");
+        m_liveChannelMode = st->channelMode;
+        m_liveSlotId = st->slotId;
+        m_liveShowTitle = st->liveShowTitle;
+        m_liveTrackTitle = st->liveTrackTitle;
+        m_liveTrackCreator = st->liveTrackCreator;
+        m_liveProgress = st->liveProgress;
+        m_liveSlotStartTime = st->slotStartTime;
+        m_liveSlotEndTime = st->slotEndTime;
+        m_liveNextSlotTitle = st->nextSlotTitle;
+        m_liveNextSlotTime = st->nextSlotTime;
+        m_liveArtworkUrl = st->thumbnailUrl;
+        m_liveShowrunner = st->showrunner.toVariantMap();
+        QVariantList crList;
+        crList.reserve(st->creators.size());
+        for (const auto &cr : st->creators)
+            crList.append(cr.toVariantMap());
+        m_liveCreators = crList;
+        QVariantList progList;
+        progList.reserve(st->currentProgram.size());
+        for (const auto &pi : st->currentProgram)
+            progList.append(pi.toVariantMap());
+        m_liveProgramItems = progList;
+        m_liveGoLive = st->goLive.toVariantMap();
+    } else {
+        m_liveOnAir = false;
+        m_liveChannelMode.clear();
+        m_liveSlotId.clear();
+        m_liveShowTitle.clear();
+        m_liveTrackTitle.clear();
+        m_liveTrackCreator.clear();
+        m_liveProgress = 0.0;
+        m_liveSlotStartTime.clear();
+        m_liveSlotEndTime.clear();
+        m_liveNextSlotTitle.clear();
+        m_liveNextSlotTime.clear();
+        m_liveArtworkUrl.clear();
+        m_liveShowrunner.clear();
+        m_liveCreators.clear();
+        m_liveProgramItems.clear();
+        m_liveGoLive.clear();
+    }
+    if (st && st->channelMode == QStringLiteral("test")) {
+        m_scheduleSlots.clear();
+        m_liveShowTitle.clear();
+    } else {
+        m_scheduleSlots = m_guidePoller.scheduleSlotsFor(targetId);
+        if (m_liveShowTitle.isEmpty() && !m_scheduleSlots.isEmpty())
+            m_liveShowTitle = m_scheduleSlots.first().toMap().value(QStringLiteral("title")).toString();
+    }
+    emit broadcastGuideChanged();
+}
+
+bool Backend::activeChannelHasAttribution() const {
+    return !m_liveShowrunner.isEmpty() || !m_liveCreators.isEmpty() || !m_liveProgramItems.isEmpty();
+}
+
+QVariantList Backend::ocmeChannels() const {
+    QVariantList out;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        const ChannelEntry &c = m_channels.at(i);
+        if (c.kind != QStringLiteral("mvc") && c.kind != QStringLiteral("ocme"))
+            continue;
+        QVariantMap map = channelDetails(c.id);
+        map.insert(QStringLiteral("sourceIndex"), i);
+        out.append(map);
+    }
+    return out;
+}
+
+QVariantList Backend::ocmeFeaturedChannels() const {
+    QVariantList out;
+    for (const OcmeChannel &ch : m_ocmeClient.featuredChannels())
+        out.append(channelDetails(ch.canonicalLocalChannelId()));
+    return out;
+}
+
+QVariantList Backend::ocmeReservations() const {
+    QVariantList out;
+    for (const OcmeChannelReservation &r : m_ocmeClient.snapshot().reservations) {
+        out.append(QVariantMap{
+            {QStringLiteral("channelNumber"), r.channelNumber},
+            {QStringLiteral("displayNumber"), OcmeDirectoryClient::formatChannelNumber(r.channelNumber)},
+            {QStringLiteral("slug"), r.slug},
+            {QStringLiteral("label"), r.label},
+            {QStringLiteral("reason"), r.reason},
+            {QStringLiteral("reservedFor"), r.reservedFor},
+            {QStringLiteral("status"), r.status},
+        });
+    }
+    return out;
+}
+
+QVariantMap Backend::ocmeNetworkStats() const {
+    return m_guidePoller.networkStats();
+}
+
+QVariantMap Backend::channelDetails(const QString &channelId) const {
+    const QString key = channelId.trimmed();
+    const ChannelEntry *entry = nullptr;
+    int srcIdx = -1;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        if (m_channels.at(i).id == key) {
+            entry = &m_channels.at(i);
+            srcIdx = i;
+            break;
+        }
+    }
+    if (!entry)
+        return {};
+    const OcmeChannel *oc = m_ocmeClient.findByLocalId(entry->id);
+    const OcmeChannelLiveState *st = m_guidePoller.liveState(entry->id);
+
+    QVariantMap map{
+        {QStringLiteral("id"), entry->id},
+        {QStringLiteral("sourceIndex"), srcIdx},
+        {QStringLiteral("title"), entry->title},
+        {QStringLiteral("shortName"), oc && !oc->shortName.isEmpty() ? oc->shortName : entry->title},
+        {QStringLiteral("subtitle"), entry->subtitle},
+        {QStringLiteral("tagline"), entry->tagline},
+        {QStringLiteral("category"), entry->category},
+        {QStringLiteral("badge"), entry->badge},
+        {QStringLiteral("kind"), entry->kind},
+        {QStringLiteral("live"), entry->live},
+        {QStringLiteral("playable"), entry->playable},
+        {QStringLiteral("favorite"), entry->favorite},
+        {QStringLiteral("channelNumber"), entry->channelNumber},
+        {QStringLiteral("displayNumber"), entry->displayNumber},
+        {QStringLiteral("slug"), entry->slug},
+        {QStringLiteral("accentColor"), entry->accentColor},
+        {QStringLiteral("logoUrl"), entry->logoUrl},
+        {QStringLiteral("posterUrl"), entry->posterUrl},
+        {QStringLiteral("thumbnailUrl"), entry->thumbnailUrl},
+        {QStringLiteral("publicOrigin"), entry->publicOrigin},
+        {QStringLiteral("domain"), oc ? oc->displayDomain() : QUrl(entry->publicOrigin).host()},
+        {QStringLiteral("tvGuideUrl"), entry->tvGuideUrl},
+        {QStringLiteral("broadcasterDid"), oc ? oc->broadcasterDid : QString()},
+        {QStringLiteral("directoryVisibility"), entry->directoryVisibility},
+        {QStringLiteral("featured"), entry->featured},
+        {QStringLiteral("featuredRank"), entry->featuredRank},
+        {QStringLiteral("featuredBadge"), entry->featuredBadge},
+        {QStringLiteral("channelMode"), entry->channelMode},
+        {QStringLiteral("liveShowTitle"), entry->liveShowTitle},
+        {QStringLiteral("liveTrackTitle"), entry->liveTrackTitle},
+        {QStringLiteral("liveProgress"), entry->liveProgress},
+        {QStringLiteral("slotStartTime"), st ? st->slotStartTime : QString()},
+        {QStringLiteral("slotEndTime"), st ? st->slotEndTime : QString()},
+        {QStringLiteral("nextSlotTitle"), entry->nextSlotTitle},
+        {QStringLiteral("nextSlotTime"), entry->nextSlotTime},
+        {QStringLiteral("showrunnerName"), entry->showrunnerName},
+        {QStringLiteral("showrunnerUrl"), entry->showrunnerUrl},
+        {QStringLiteral("showrunnerDomain"), entry->showrunnerDomain},
+        {QStringLiteral("showrunner"), st ? st->showrunner.toVariantMap() : QVariantMap{}},
+        {QStringLiteral("creators"), entry->creators},
+        {QStringLiteral("goLiveActive"), entry->goLiveActive},
+        {QStringLiteral("goLiveTitle"), entry->goLiveTitle},
+        {QStringLiteral("goLiveHost"), entry->goLiveHost},
+        {QStringLiteral("goLive"), st ? st->goLive.toVariantMap() : QVariantMap{}},
+    };
+    if (st) {
+        QVariantList prog;
+        prog.reserve(st->currentProgram.size());
+        for (const auto &pi : st->currentProgram)
+            prog.append(pi.toVariantMap());
+        map.insert(QStringLiteral("programItems"), prog);
+    }
+    return map;
+}
+
+bool Backend::tuneOcmeNumber(int channelNumber) {
+    if (channelNumber <= 0)
+        return false;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        const ChannelEntry &c = m_channels.at(i);
+        if ((c.kind == QStringLiteral("mvc") || c.kind == QStringLiteral("ocme"))
+            && c.channelNumber == channelNumber) {
+            if (!c.playable || c.channelMode == QStringLiteral("test")) {
+                showToast(tr("%1 is currently on standby").arg(c.title), QStringLiteral("info"));
+                return false;
+            }
+            tuneChannel(i, false);
+            return true;
+        }
+    }
+    return false;
 }
 
 void Backend::fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback) {
@@ -461,6 +678,21 @@ QVariantList Backend::channels() const {
         map.insert("kind", c.kind);
         map.insert("live", c.live);
         map.insert("favorite", c.favorite);
+        map.insert("channelNumber", c.channelNumber);
+        map.insert("displayNumber", c.displayNumber);
+        map.insert("directoryVisibility", c.directoryVisibility);
+        map.insert("playable", c.playable);
+        map.insert("publicOrigin", c.publicOrigin);
+        map.insert("tvGuideUrl", c.tvGuideUrl);
+        map.insert("channelMode", c.channelMode);
+        map.insert("liveShowTitle", c.liveShowTitle);
+        map.insert("nextSlotTitle", c.nextSlotTitle);
+        map.insert("nextSlotTime", c.nextSlotTime);
+        map.insert("showrunnerName", c.showrunnerName);
+        map.insert("showrunnerUrl", c.showrunnerUrl);
+        map.insert("showrunnerDomain", c.showrunnerDomain);
+        map.insert("creators", c.creators);
+        map.insert("goLiveActive", c.goLiveActive);
         list.append(map);
     }
     return list;
@@ -492,6 +724,44 @@ QString Backend::currentBadge() const {
     if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
         return m_channels.at(m_currentIndex).badge;
     return m_adHocTitle.isEmpty() ? QString() : QStringLiteral("BEZZ");
+}
+
+QString Backend::currentDisplayNumber() const {
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).displayNumber;
+    return QString();
+}
+
+QString Backend::currentDomain() const {
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size()) {
+        const ChannelEntry &c = m_channels.at(m_currentIndex);
+        if (!c.publicOrigin.isEmpty()) {
+            QString h = QUrl(c.publicOrigin).host().toLower();
+            if (h.startsWith(QStringLiteral("www.")))
+                h = h.mid(4);
+            return h;
+        }
+    }
+    return QString();
+}
+
+QString Backend::currentPublicOrigin() const {
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).publicOrigin;
+    return QString();
+}
+
+QString Backend::currentTvGuideUrl() const {
+    if (m_currentIndex >= 0 && m_currentIndex < m_channels.size())
+        return m_channels.at(m_currentIndex).tvGuideUrl;
+    return QString();
+}
+
+bool Backend::currentIsOcme() const {
+    if (m_currentIndex < 0 || m_currentIndex >= m_channels.size())
+        return false;
+    const QString k = m_channels.at(m_currentIndex).kind;
+    return k == QStringLiteral("mvc") || k == QStringLiteral("ocme");
 }
 
 bool Backend::currentLive() const {
@@ -2438,7 +2708,12 @@ void Backend::setActiveStreamUrl(const QUrl &url, bool useLiveEdgeProxy, bool si
         if (!m_activeProxySlotId.isEmpty() && m_activeProxySlotId != slotId)
             m_hlsProxy.clearSlot(m_activeProxySlotId);
         m_activeProxySlotId = slotId;
-        nextLocal = m_hlsProxy.registerStream(slotId, url);
+        const QUrl originUrl(mvcOrigin());
+        const bool isDevLoopback =
+            originUrl.isValid()
+            && (originUrl.host() == QLatin1String("127.0.0.1") || originUrl.host() == QLatin1String("localhost"))
+            && url.host() == originUrl.host() && url.port() == originUrl.port();
+        nextLocal = m_hlsProxy.registerStream(slotId, url, isDevLoopback);
     } else if (!m_activeProxySlotId.isEmpty()) {
         m_hlsProxy.clearSlot(m_activeProxySlotId);
         m_activeProxySlotId.clear();
@@ -2476,16 +2751,63 @@ void Backend::rebuildChannels() {
     m_channels.clear();
 
     if (m_mvcEnabled) {
-        ChannelEntry mvc;
-        mvc.id = QStringLiteral("mvc-live");
-        mvc.title = QStringLiteral("The AI Music Video Channel");
-        mvc.subtitle = QStringLiteral("24/7 AI Music Videos · musicvideochannel.ai");
-        mvc.category = QStringLiteral("Live Channel");
-        mvc.badge = QStringLiteral("LIVE");
-        mvc.kind = QStringLiteral("mvc");
-        mvc.live = true;
-        mvc.favorite = m_favorites.contains(mvc.id);
-        m_channels.append(mvc);
+        const QList<OcmeChannel> &dirChannels = m_ocmeClient.snapshot().channels;
+        for (const OcmeChannel &oc : dirChannels) {
+            if (oc.directoryVisibility == QStringLiteral("hidden"))
+                continue;
+            const QString localId = oc.canonicalLocalChannelId();
+            ChannelEntry entry;
+            entry.id = localId;
+            entry.title = oc.name;
+            entry.subtitle = oc.tagline + QStringLiteral(" · ") + oc.displayDomain();
+            entry.category = QStringLiteral("OCME Network");
+            entry.kind = (localId == QStringLiteral("mvc-live")) ? QStringLiteral("mvc") : QStringLiteral("ocme");
+            entry.url = oc.hlsMasterUrl;
+            entry.channelNumber = oc.channelNumber;
+            entry.displayNumber = oc.displayNumber;
+            entry.slug = oc.slug;
+            entry.tagline = oc.tagline;
+            entry.accentColor = oc.branding.accentColor;
+            entry.logoUrl = oc.branding.logoUrl;
+            entry.posterUrl = oc.branding.posterUrl;
+            entry.thumbnailUrl = !oc.branding.posterUrl.isEmpty() ? oc.branding.posterUrl : oc.branding.logoUrl;
+            entry.publicOrigin = oc.publicOrigin;
+            entry.tvGuideUrl = oc.tvGuideUrl;
+            entry.directoryVisibility = oc.directoryVisibility;
+            entry.playable = oc.isPlayable();
+            entry.featured = oc.isFeatured || oc.branding.isFeatured;
+            entry.featuredRank = oc.featuredRank;
+            entry.featuredBadge = oc.featuredBadge;
+            entry.live = entry.playable;
+            entry.badge = entry.playable ? QStringLiteral("LIVE") : QStringLiteral("STANDBY");
+            entry.favorite = m_favorites.contains(entry.id);
+
+            if (const OcmeChannelLiveState *st = m_guidePoller.liveState(entry.id)) {
+                entry.channelMode = st->channelMode;
+                const bool isLiveNow = st->isLive && st->channelMode != QStringLiteral("test") && entry.playable;
+                entry.live = isLiveNow;
+                entry.badge = isLiveNow ? QStringLiteral("LIVE")
+                                        : (entry.directoryVisibility == QStringLiteral("coming_soon")
+                                               ? QStringLiteral("SOON")
+                                               : QStringLiteral("STANDBY"));
+                entry.liveShowTitle = st->liveShowTitle;
+                entry.liveTrackTitle = st->liveTrackTitle;
+                entry.liveProgress = st->liveProgress;
+                entry.nextSlotTitle = st->nextSlotTitle;
+                entry.nextSlotTime = st->nextSlotTime;
+                if (!st->thumbnailUrl.isEmpty())
+                    entry.thumbnailUrl = st->thumbnailUrl;
+                entry.showrunnerName = st->showrunner.valid ? st->showrunner.name : QString();
+                entry.showrunnerUrl = st->showrunner.valid ? st->showrunner.url : QString();
+                entry.showrunnerDomain = st->showrunner.valid ? st->showrunner.domain : QString();
+                for (const auto &cr : st->creators)
+                    entry.creators.append(cr.toVariantMap());
+                entry.goLiveActive = st->goLive.active;
+                entry.goLiveTitle = st->goLive.showTitle;
+                entry.goLiveHost = st->goLive.hostName;
+            }
+            m_channels.append(entry);
+        }
     }
 
     for (const SmartChannel &sc : m_smartChannels) {
@@ -2579,8 +2901,39 @@ void Backend::tuneChannel(int index, bool fromAgent) {
     emit smartTrackChanged();
 
     const ChannelEntry ch = m_channels.at(index);
+    if ((ch.kind == QStringLiteral("ocme") || ch.kind == QStringLiteral("mvc"))
+        && (!ch.playable || ch.channelMode == QStringLiteral("test"))) {
+        m_loading = false;
+        m_playbackRequested = false;
+        showToast(tr("%1 is currently on standby").arg(ch.title), QStringLiteral("info"));
+        emit statusChanged();
+        return;
+    }
     if (ch.kind == QStringLiteral("mvc")) {
+        m_guidePoller.setActiveChannel(ch.id);
+        syncActiveChannelGuideFromPoller();
         bootstrapMvcSession(index, false, false);
+        QTimer::singleShot(350, this, [this, id = ch.id] { warmAdjacentOcmeChannels(id); });
+        return;
+    }
+    if (ch.kind == QStringLiteral("ocme")) {
+        ++m_requestGen;
+        m_guidePoller.setActiveChannel(ch.id);
+        syncActiveChannelGuideFromPoller();
+        m_loading = false;
+        m_statusText = ch.title;
+        m_sessionOriginActive = QUrl(ch.publicOrigin).host();
+        m_sessionMode = QStringLiteral("OCME Broadcast · Live Edge HLS");
+        const QString safeHls = OcmeDirectoryClient::normalizeHttpsUrl(ch.url);
+        if (safeHls.isEmpty()) {
+            m_errorText = tr("Invalid broadcast stream URL");
+            emit statusChanged();
+            return;
+        }
+        setActiveStreamUrl(QUrl(safeHls), /*useLiveEdgeProxy=*/true);
+        emit statusChanged();
+        emit telemetryChanged();
+        QTimer::singleShot(350, this, [this, id = ch.id] { warmAdjacentOcmeChannels(id); });
         return;
     }
     if (ch.kind == QStringLiteral("smart")) {
@@ -2604,8 +2957,17 @@ void Backend::tuneChannel(int index, bool fromAgent) {
 
 bool Backend::tuneChannelById(const QString &channelId, bool fromAgent) {
     const QString target = channelId.trimmed();
+    if (target.isEmpty())
+        return false;
+    QString resolvedId = target;
+    if (const OcmeChannel *oc = m_ocmeClient.findByLocalId(target))
+        resolvedId = oc->canonicalLocalChannelId();
     for (int i = 0; i < m_channels.size(); ++i) {
-        if (m_channels.at(i).id == target) {
+        const ChannelEntry &c = m_channels.at(i);
+        if (c.id == resolvedId || c.id == target
+            || (!c.displayNumber.isEmpty() && c.displayNumber.compare(target, Qt::CaseInsensitive) == 0)) {
+            if (!c.playable || c.channelMode == QStringLiteral("test"))
+                return false;
             tuneChannel(i, fromAgent);
             return true;
         }
@@ -2798,7 +3160,20 @@ void Backend::prefetchNextSmartItem(const SmartChannel &sc) {
 }
 
 void Backend::warmChannel(const QString &channelId) {
-    const SmartChannel *sc = findSmartChannel(channelId.trimmed());
+    const QString key = channelId.trimmed();
+    if (key.isEmpty())
+        return;
+    if (const OcmeChannel *oc = m_ocmeClient.findByLocalId(key)) {
+        if (oc->isPlayable() && !oc->hlsMasterUrl.isEmpty()) {
+            const QString localId = oc->canonicalLocalChannelId();
+            const OcmeChannelLiveState *st = m_guidePoller.liveState(localId);
+            // Only pre-warm once now-playing confirms channel is live and not in test mode.
+            if (st && st->isLive && st->channelMode != QStringLiteral("test"))
+                m_hlsProxy.warmStream(QStringLiteral("warm-") + localId, QUrl(oc->hlsMasterUrl));
+        }
+        return;
+    }
+    const SmartChannel *sc = findSmartChannel(key);
     if (!sc || sc->items.isEmpty())
         return;
     const int cur = qBound(0, sc->cursor, static_cast<int>(sc->items.size()) - 1);
@@ -2806,6 +3181,26 @@ void Backend::warmChannel(const QString &channelId) {
     if (!m_connectors.hasWarmUrl(curItem.sourceUri)) {
         m_connectors.resolvePlayableUrlAsync(
             curItem, [](bool, const QUrl &, const QString &) {}, ConnectorManager::ResolvePriority::Background);
+    }
+}
+
+void Backend::warmAdjacentOcmeChannels(const QString &activeChannelId) {
+    QList<QString> playableOcme;
+    for (const ChannelEntry &c : m_channels) {
+        if ((c.kind == QStringLiteral("mvc") || c.kind == QStringLiteral("ocme")) && c.playable
+            && c.channelMode != QStringLiteral("test")) {
+            playableOcme.append(c.id);
+        }
+    }
+    const int idx = playableOcme.indexOf(activeChannelId);
+    if (idx < 0 || playableOcme.size() < 2)
+        return;
+    const QString nextId = playableOcme.at((idx + 1) % playableOcme.size());
+    warmChannel(nextId);
+    if (playableOcme.size() >= 3) {
+        const QString prevId = playableOcme.at((idx - 1 + playableOcme.size()) % playableOcme.size());
+        if (prevId != nextId)
+            warmChannel(prevId);
     }
 }
 
@@ -3140,11 +3535,14 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry, bool silentRefr
 
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (httpStatus == 401) {
+        if (httpStatus == 401 || httpStatus == 403) {
             const QJsonObject errObj = QJsonDocument::fromJson(body).object();
             const QString errCode = errObj.value(QStringLiteral("error")).toString();
+            m_sessionRefreshTimer.stop();
+            m_loading = false;
+            m_playbackRequested = false;
+            setActiveStreamUrl(QUrl());
             if (errCode == QStringLiteral("clock_skew")) {
-                m_loading = false;
                 m_errorText = tr("System clock mismatch — enable NTP time sync and try again.");
                 emit statusChanged();
                 showToast(m_errorText, QStringLiteral("error"));
@@ -3161,15 +3559,16 @@ void Backend::bootstrapMvcSession(int targetIndex, bool isRetry, bool silentRefr
                     saveEnrollment();
                     emit enrollmentChanged();
                 }
-                m_loading = false;
-                m_playbackRequested = false;
                 m_errorText.clear();
-                setActiveStreamUrl(QUrl());
                 setHomeMode(true);
                 emit statusChanged();
                 emit enrollmentRequired();
                 return;
             }
+            // Fail closed on any other 401/403 (never fall back to direct HLS).
+            m_errorText = tr("Session refused (HTTP %1)").arg(httpStatus);
+            emit statusChanged();
+            return;
         }
         if (httpStatus == 503) {
             if (!silentRefresh) {

@@ -12,3 +12,5 @@ ModalSheet 1.0 ModalSheet.qml
 ToastOverlay 1.0 ToastOverlay.qml
 AnimatedEq 1.0 AnimatedEq.qml
 VolumeControl 1.0 VolumeControl.qml
+ViewfinderBrackets 1.0 ViewfinderBrackets.qml
+CrossfadeImage 1.0 CrossfadeImage.qml

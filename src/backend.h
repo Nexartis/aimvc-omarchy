@@ -15,6 +15,9 @@
 #include "channel_model.h"
 #include "connectors/content_connector.h"
 #include "hls_live_edge_proxy.h"
+#include "ocme_directory_client.h"
+#include "ocme_guide_poller.h"
+#include "platform/audio_meter.h"
 #include "platform/device_identity.h"
 #include "playlist_hub_client.h"
 #include "playlist_items_model.h"
@@ -45,9 +48,15 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentSubtitle READ currentSubtitle NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentCategory READ currentCategory NOTIFY currentChannelChanged)
     Q_PROPERTY(QString currentBadge READ currentBadge NOTIFY currentChannelChanged)
+    Q_PROPERTY(QString currentDisplayNumber READ currentDisplayNumber NOTIFY currentChannelChanged)
+    Q_PROPERTY(QString currentDomain READ currentDomain NOTIFY currentChannelChanged)
+    Q_PROPERTY(QString currentPublicOrigin READ currentPublicOrigin NOTIFY currentChannelChanged)
+    Q_PROPERTY(QString currentTvGuideUrl READ currentTvGuideUrl NOTIFY currentChannelChanged)
+    Q_PROPERTY(bool currentIsOcme READ currentIsOcme NOTIFY currentChannelChanged)
     Q_PROPERTY(bool currentLive READ currentLive NOTIFY currentChannelChanged)
     Q_PROPERTY(bool currentFavorite READ currentFavorite NOTIFY currentChannelChanged)
     Q_PROPERTY(bool currentIsSmart READ currentIsSmart NOTIFY currentChannelChanged)
+    Q_PROPERTY(AudioMeter *audioMeter READ audioMeter CONSTANT)
     Q_PROPERTY(QString currentSmartTrackTitle READ currentSmartTrackTitle NOTIFY smartTrackChanged)
     Q_PROPERTY(QString currentSmartTrackPosition READ currentSmartTrackPosition NOTIFY smartTrackChanged)
     Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
@@ -104,13 +113,32 @@ class Backend : public QObject {
     Q_PROPERTY(QString lastCommunityShareUrl READ lastCommunityShareUrl NOTIFY shareChanged)
     Q_PROPERTY(QString playlistHubUrl READ playlistHubUrl NOTIFY shareChanged)
 
-    // Live AIMVC broadcast guide (now-playing show, track, & weekly Up Next slots).
+    // Live OCME broadcast guide (now-playing show, track, attribution & weekly Up Next slots).
     Q_PROPERTY(QString liveShowTitle READ liveShowTitle NOTIFY broadcastGuideChanged)
     Q_PROPERTY(QString liveTrackTitle READ liveTrackTitle NOTIFY broadcastGuideChanged)
     Q_PROPERTY(QString liveTrackCreator READ liveTrackCreator NOTIFY broadcastGuideChanged)
     Q_PROPERTY(double liveProgress READ liveProgress NOTIFY broadcastGuideChanged)
     Q_PROPERTY(bool liveOnAir READ liveOnAir NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveChannelMode READ liveChannelMode NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveSlotStartTime READ liveSlotStartTime NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveSlotEndTime READ liveSlotEndTime NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveNextSlotTitle READ liveNextSlotTitle NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveNextSlotTime READ liveNextSlotTime NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QString liveArtworkUrl READ liveArtworkUrl NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QVariantMap liveShowrunner READ liveShowrunner NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QVariantList liveCreators READ liveCreators NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QVariantList liveProgramItems READ liveProgramItems NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(QVariantMap liveGoLive READ liveGoLive NOTIFY broadcastGuideChanged)
+    Q_PROPERTY(bool activeChannelHasAttribution READ activeChannelHasAttribution NOTIFY broadcastGuideChanged)
     Q_PROPERTY(QVariantList scheduleSlots READ scheduleSlots NOTIFY broadcastGuideChanged)
+
+    // OCME v2 Broadcast Network Directory & Ecosystem Discovery.
+    Q_PROPERTY(QVariantList ocmeChannels READ ocmeChannels NOTIFY ocmeDirectoryChanged)
+    Q_PROPERTY(QVariantList ocmeFeaturedChannels READ ocmeFeaturedChannels NOTIFY ocmeDirectoryChanged)
+    Q_PROPERTY(QVariantList ocmeReservations READ ocmeReservations NOTIFY ocmeDirectoryChanged)
+    Q_PROPERTY(QVariantMap ocmeNetworkStats READ ocmeNetworkStats NOTIFY ocmeNetworkStatsChanged)
+    Q_PROPERTY(bool ocmeDirectoryLoading READ ocmeDirectoryLoading NOTIFY ocmeDirectoryChanged)
+    Q_PROPERTY(bool ocmeDirectoryStale READ ocmeDirectoryStale NOTIFY ocmeDirectoryChanged)
 
     // Preferences (persisted in config.json).
     Q_PROPERTY(bool musicVideoChannelEnabled READ musicVideoChannelEnabled WRITE setMusicVideoChannelEnabled NOTIFY settingsChanged)
@@ -181,9 +209,15 @@ public:
     QString currentSubtitle() const;
     QString currentCategory() const;
     QString currentBadge() const;
+    QString currentDisplayNumber() const;
+    QString currentDomain() const;
+    QString currentPublicOrigin() const;
+    QString currentTvGuideUrl() const;
+    bool currentIsOcme() const;
     bool currentLive() const;
     bool currentFavorite() const;
     bool currentIsSmart() const;
+    AudioMeter *audioMeter() { return &m_audioMeter; }
     QString currentSmartTrackTitle() const;
     QString currentSmartTrackPosition() const;
     QString currentArtworkUrl() const;
@@ -242,7 +276,25 @@ public:
     QString liveTrackCreator() const { return m_liveTrackCreator; }
     double liveProgress() const { return m_liveProgress; }
     bool liveOnAir() const { return m_liveOnAir; }
+    QString liveChannelMode() const { return m_liveChannelMode; }
+    QString liveSlotStartTime() const { return m_liveSlotStartTime; }
+    QString liveSlotEndTime() const { return m_liveSlotEndTime; }
+    QString liveNextSlotTitle() const { return m_liveNextSlotTitle; }
+    QString liveNextSlotTime() const { return m_liveNextSlotTime; }
+    QString liveArtworkUrl() const { return m_liveArtworkUrl; }
+    QVariantMap liveShowrunner() const { return m_liveShowrunner; }
+    QVariantList liveCreators() const { return m_liveCreators; }
+    QVariantList liveProgramItems() const { return m_liveProgramItems; }
+    QVariantMap liveGoLive() const { return m_liveGoLive; }
+    bool activeChannelHasAttribution() const;
     QVariantList scheduleSlots() const { return m_scheduleSlots; }
+
+    QVariantList ocmeChannels() const;
+    QVariantList ocmeFeaturedChannels() const;
+    QVariantList ocmeReservations() const;
+    QVariantMap ocmeNetworkStats() const;
+    bool ocmeDirectoryLoading() const { return m_ocmeClient.isLoading(); }
+    bool ocmeDirectoryStale() const { return m_ocmeClient.snapshot().stale; }
 
     bool musicVideoChannelEnabled() const { return m_mvcEnabled; }
     QString mvcOrigin() const { return m_mvcOrigin; }
@@ -406,6 +458,11 @@ public:
 
     Q_INVOKABLE void refreshBroadcastGuide(bool forceWeekly = false);
     Q_INVOKABLE void startBroadcastGuidePolling();
+    Q_INVOKABLE void refreshOcmeDirectory(bool includeComingSoon = true);
+    Q_INVOKABLE void setDiscoveryPanelOpen(bool open);
+    Q_INVOKABLE QVariantMap channelDetails(const QString &channelId) const;
+    Q_INVOKABLE bool openExternalEcosystemUrl(const QString &url);
+    Q_INVOKABLE bool tuneOcmeNumber(int channelNumber);
     Q_INVOKABLE void startEnrollment(const QString &email);
     Q_INVOKABLE void cancelEnrollment();
     Q_INVOKABLE void unlinkDevice();
@@ -420,7 +477,9 @@ public:
     static SessionResult parseSessionResponse(const QByteArray &jsonBytes);
     static qint64 jwtExpiresAtSec(const QString &jwt);
     static QVariantMap parseNowPlayingJson(const QByteArray &jsonBytes);
-    static QVariantList parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId = {});
+    static QVariantList parseWeeklyScheduleJson(const QByteArray &jsonBytes, const QString &currentSlotId = {},
+                                                const QString &publicOrigin = {});
+    static QUrl sanitizeExternalEcosystemUrl(const QString &url);
     static QList<ChannelEntry> parseM3u(const QString &m3uText);
 
 signals:
@@ -448,6 +507,8 @@ signals:
     void shareChanged();
     void communityHubChanged();
     void broadcastGuideChanged();
+    void ocmeDirectoryChanged();
+    void ocmeNetworkStatsChanged();
     void enrollmentChanged();
     void enrollmentRequired();
     void enrollmentRequiredForSharing();
@@ -485,6 +546,8 @@ private:
     bool tryRecoverSmartTrack(const QString &reason);
     void prefetchNextSmartItem(const SmartChannel &sc);
     void warmFeaturedPlaylists();
+    void warmAdjacentOcmeChannels(const QString &activeChannelId);
+    void syncActiveChannelGuideFromPoller();
     void fetchM3uUrl(const QString &url);
     void fetchNowPlayingFrom(const QString &origin, bool allowPublicFallback);
     void fetchWeeklyScheduleFrom(const QString &origin, bool allowPublicFallback);
@@ -498,6 +561,9 @@ private:
     DeviceIdentity m_deviceIdentity;
     QNetworkAccessManager m_network;
     HlsLiveEdgeProxy m_hlsProxy;
+    OcmeDirectoryClient m_ocmeClient;
+    OcmeGuidePoller m_guidePoller;
+    AudioMeter m_audioMeter;
     ConnectorManager m_connectors;
     PlaylistHubClient m_playlistHub;
     QList<ChannelEntry> m_channels;
@@ -575,6 +641,16 @@ private:
     QString m_liveTrackCreator;
     double m_liveProgress = 0.0;
     bool m_liveOnAir = true;
+    QString m_liveChannelMode;
+    QString m_liveSlotStartTime;
+    QString m_liveSlotEndTime;
+    QString m_liveNextSlotTitle;
+    QString m_liveNextSlotTime;
+    QString m_liveArtworkUrl;
+    QVariantMap m_liveShowrunner;
+    QVariantList m_liveCreators;
+    QVariantList m_liveProgramItems;
+    QVariantMap m_liveGoLive;
     QVariantList m_scheduleSlots;
     bool m_autoHideHud = true;
     bool m_wheelVolumeEnabled = true;
