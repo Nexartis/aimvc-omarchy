@@ -1,0 +1,72 @@
+version = 1
+SPDX-PackageName = "Omarchy Rocks"
+SPDX-PackageSupplier = "Nexartis, LLC <security@nexartis.com>"
+SPDX-PackageDownloadLocation = "https://github.com/Nexartis/omarchy-rocks"
+
+[[annotations]]
+path = [
+    ".github/**",
+    ".gitignore",
+    "ARCHITECTURE.md",
+    "CHANGELOG.md",
+    "CMakeLists.txt",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "REUSE.toml",
+    "SECURITY.md",
+    "THIRD_PARTY_LICENSES.md",
+    "assets/brand/**",
+    "assets/defaults/**",
+    "assets/icons/**",
+    "assets/preroll/**",
+    "assets/skins/**",
+    "docs/**",
+    "packaging/**",
+    "scripts/**",
+    "services/**",
+    "share/**",
+    "site/**",
+    "src/*.cpp",
+    "src/*.h",
+    "src/*.qml",
+    "src/*.qrc",
+    "src/agent/**",
+    "src/cast/**",
+    "src/connectors/**",
+    "src/daemon/**",
+    "src/i18n/**",
+    "src/upload/**",
+    "src/views/**",
+    "systemd/**",
+    "tests/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2025-2026 Nexartis, LLC / Tony Rose"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [
+    "bin/**",
+    "src/OmarchyUI/**",
+    "src/platform/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "2025-2026 Nexartis, LLC / Tony Rose",
+    "David Heinemeier Hansson (Omarchy/Omacut MIT lineage)",
+]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["assets/fonts/Poppins-*.ttf"]
+precedence = "override"
+SPDX-FileCopyrightText = "Indian Type Foundry"
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = ["assets/fonts/JetBrainsMono-*.ttf"]
+precedence = "override"
+SPDX-FileCopyrightText = "JetBrains s.r.o."
+SPDX-License-Identifier = "OFL-1.1"

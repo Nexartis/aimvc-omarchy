@@ -3,9 +3,6 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
-#include <QDateTime>
-#include <QFile>
-#include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -17,10 +14,7 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
-#include <cerrno>
 #include <cstring>
-#include <iostream>
-#include <sys/stat.h>
 
 #include "agent/bezz_controller.h"
 #include "agent/mcp_loopback.h"
@@ -58,93 +52,32 @@ void registerBundledFonts() {
         QFontDatabase::addApplicationFont(QString::fromLatin1(path));
 }
 
-bool migrateLegacyAimvcData(const AppIdentity &identity) {
-    const QString newConfigDir = omarchy::fs::xdgConfigDir(identity.configFolder);
-    const QString markerPath = newConfigDir + QStringLiteral("/.migrated-from-aimvc");
-    {
-        struct stat mSt {};
-        const QByteArray mBytes = QFile::encodeName(markerPath);
-        if (::lstat(mBytes.constData(), &mSt) == 0) {
-            if (S_ISLNK(mSt.st_mode) || !S_ISREG(mSt.st_mode)) {
-                std::cerr << "omarchy-rocks: refusing to start — migration marker is not a regular file: "
-                          << markerPath.toStdString() << '\n';
-                return false;
-            }
-            return true;
-        }
-        if (errno != ENOENT) {
-            std::cerr << "omarchy-rocks: refusing to start — unable to stat migration marker: "
-                      << markerPath.toStdString() << '\n';
-            return false;
-        }
-    }
-
-    const QList<omarchy::fs::LegacyMigrationEntry> configEntries{
-        {QStringLiteral("config.json"), false, false},
-        {QStringLiteral("smart-channels.json"), false, false},
-        {QStringLiteral("watch-history.json"), false, false},
-        {QStringLiteral("enrollment.json"), false, true},
-        {QStringLiteral("device.json"), false, true},
-        {QStringLiteral("agent-os-consent.json"), false, true},
-    };
-    const QList<omarchy::fs::LegacyMigrationEntry> dataEntries{
-        {QStringLiteral("device.key"), false, true},
-        {QStringLiteral("agent-os-token"), false, true},
-        {QStringLiteral("agent-workspace"), true, false},
-        {QStringLiteral("skins"), true, false},
-        {QStringLiteral("preroll"), true, false},
-    };
-    const QList<omarchy::fs::LegacyMigrationEntry> stateEntries{
-        {QStringLiteral("runtime.json"), false, true},
-    };
-
-    const QString oldDataDir = omarchy::fs::xdgDataDir(QStringLiteral("aimvc"));
-    const QString newDataDir = omarchy::fs::xdgDataDir(identity.appId);
-
-    const auto cfgRep = omarchy::fs::migrateLegacyFiles(
-        omarchy::fs::xdgConfigDir(QStringLiteral("aimvc")), newConfigDir, configEntries);
-    const auto dataRep = omarchy::fs::migrateLegacyFiles(oldDataDir, newDataDir, dataEntries);
-    const auto stateRep = omarchy::fs::migrateLegacyFiles(
-        omarchy::fs::xdgStateDir(QStringLiteral("aimvc")), omarchy::fs::xdgStateDir(identity.appId), stateEntries);
-
-    // Fail closed before DeviceIdentity/Backend startup if legacy device.key migration failed
-    // or left old device.key unmigrated, so a fresh Ed25519 key never strands enrollment.json.
-    struct stat oldKeySt {};
-    struct stat newKeySt {};
-    const QByteArray oldKeyBytes = QFile::encodeName(oldDataDir + QStringLiteral("/device.key"));
-    const QByteArray newKeyBytes = QFile::encodeName(newDataDir + QStringLiteral("/device.key"));
-    const bool oldKeyPresent = (::lstat(oldKeyBytes.constData(), &oldKeySt) == 0) || (errno != ENOENT);
-    const bool newKeyRegular = (::lstat(newKeyBytes.constData(), &newKeySt) == 0 && S_ISREG(newKeySt.st_mode));
-    if (dataRep.errors > 0 || (oldKeyPresent && !newKeyRegular)) {
-        std::cerr << "omarchy-rocks: refusing to start — legacy device.key/data migration failed ("
-                  << dataRep.errors << " error(s)). Fix permissions or symlinks in "
-                  << oldDataDir.toStdString() << " and retry.\n";
-        return false;
-    }
-
-    if (cfgRep.errors == 0 && dataRep.errors == 0 && stateRep.errors == 0) {
-        const QByteArray markerBody =
-            QStringLiteral("migratedAt=%1\ncopied=%2\n")
-                .arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate))
-                .arg(cfgRep.copiedFiles + dataRep.copiedFiles + stateRep.copiedFiles)
-                .toUtf8();
-        omarchy::fs::writeAtomicFile(markerPath, markerBody, /*ownerOnly=*/true);
-    }
-    return true;
-}
-
 } // namespace
 
 int main(int argc, char *argv[]) {
     const AppIdentity identity;
+
+    bool isHelpOrVersion = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0
+            || std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            isHelpOrVersion = true;
+            break;
+        }
+    }
 
     // Headless pure-QCoreApplication entrypoints (zero Wayland/GUI required):
     //   omarchy-rocks --daemon
     //   omarchy-rocks acp
     //   omarchy-rocks --mcp-bridge
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--daemon") == 0)
+        if (std::strcmp(argv[i], "--daemon") == 0) {
+            // Run non-destructive legacy `aimvc` XDG migration BEFORE daemon startup
+            // (identical to GUI first launch; fails closed if device.key migration fails).
+            if (!isHelpOrVersion && !omarchy::fs::migrateLegacyAimvcData(identity))
+                return 1;
             return omarchy::daemon::runDaemonCli(argc, argv);
+        }
         if ((i == 1 && std::strcmp(argv[i], "acp") == 0) || std::strcmp(argv[i], "--acp") == 0)
             return omarchy::daemon::runAcpBridgeCli(argc, argv);
         if (std::strcmp(argv[i], "--mcp-bridge") == 0)
@@ -198,7 +131,7 @@ int main(int argc, char *argv[]) {
 
     // Non-destructive one-time per-file XDG migration from legacy `aimvc` directories
     // BEFORE loading config, enrollment, device keys, consent, skins, or preroll clips.
-    if (!migrateLegacyAimvcData(identity))
+    if (!omarchy::fs::migrateLegacyAimvcData(identity))
         return 1;
 
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();

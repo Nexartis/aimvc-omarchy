@@ -1,12 +1,15 @@
-# Maintainer: Tony Rose <tony@nexartis.com>
+# SPDX-License-Identifier: MIT
+# Maintainer: Tony Rose <174962249+tony-nexartis@users.noreply.github.com>
+
 pkgname=omarchy-rocks
 pkgver=2.1.0
 pkgrel=1
-pkgdesc="Omarchy Rocks — Native Linux cinema, multi-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator for Omarchy Linux"
+pkgdesc='Omarchy Rocks — Native Linux cinema, multi-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator for Omarchy Linux'
 arch=('x86_64' 'aarch64')
-url="https://github.com/Nexartis/omarchy-rocks"
+url='https://github.com/Nexartis/omarchy-rocks'
 license=('MIT')
 depends=(
+  'omarchy-kit>=0.1.1'
   'openssl'
   'sqlcipher'
   'zlib'
@@ -19,34 +22,38 @@ depends=(
 )
 makedepends=(
   'cmake'
-  'gcc'
   'make'
+  'pkgconf'
+)
+checkdepends=(
+  'dbus'
+  'desktop-file-utils'
+  'appstream'
 )
 optdepends=(
   'yt-dlp: YouTube search and stream resolution'
   'github-cli: Publish playlists to GitHub Gist'
-  'hyprland: Desktop-anchored Minimize UI and live window rounding'
+  'hyprland: Desktop-anchored floating mini player and live window rounding'
 )
 provides=('omarchy-rocks' 'aimvc' 'aimvc-omarchy')
 replaces=('aimvc-omarchy' 'aimvc')
 conflicts=('aimvc-omarchy' 'aimvc')
-source=()
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
 
 build() {
-  local src_root="${startdir}/.."
-  local extra_cmake_args=()
-  if [[ -f "${src_root}/../../omarchy-kit/CMakeLists.txt" ]]; then
-    extra_cmake_args+=("-DOMARCHYKIT_SOURCE_DIR=${src_root}/../../omarchy-kit")
-  fi
-  cmake -S "${src_root}" -B "${srcdir}/build" \
+  cmake -S "${srcdir}/${pkgname}-${pkgver}" -B "${srcdir}/build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
-    "${extra_cmake_args[@]}"
+    -DOMARCHY_ROCKS_SYSTEMD_USER_DIR=lib/systemd/user
   cmake --build "${srcdir}/build" -j"$(nproc)"
 }
 
 check() {
-  QT_QPA_PLATFORM=offscreen ctest --test-dir "${srcdir}/build" --output-on-failure
+  dbus-run-session -- env QT_QPA_PLATFORM=offscreen \
+    ctest --test-dir "${srcdir}/build" --output-on-failure --no-tests=error
+  desktop-file-validate "${srcdir}/${pkgname}-${pkgver}/share/omarchy-rocks.desktop"
+  appstreamcli validate --no-net "${srcdir}/${pkgname}-${pkgver}/share/omarchy-rocks.metainfo.xml"
 }
 
 package() {

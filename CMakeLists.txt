@@ -11,35 +11,80 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+set(OMARCHY_ROCKS_SYSTEMD_USER_DIR "" CACHE STRING
+  "Install directory for systemd user units (defaults to share/systemd/user for ~/.local prefixes, otherwise ${CMAKE_INSTALL_LIBDIR}/systemd/user)")
+
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Multimedia Qml Quick QuickControls2 DBus Test)
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 
-# Resolve OmarchyKit (prefer explicit OMARCHYKIT_SOURCE_DIR or sibling workspace checkout,
-# falling back to installed find_package(OmarchyKit 0.1 REQUIRED CONFIG)).
-if(NOT DEFINED OMARCHYKIT_SOURCE_DIR)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../omarchy-kit/CMakeLists.txt")
-    get_filename_component(OMARCHYKIT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../omarchy-kit" ABSOLUTE)
-  elseif(EXISTS "/home/tony/Work/omarchy-kit/CMakeLists.txt")
-    set(OMARCHYKIT_SOURCE_DIR "/home/tony/Work/omarchy-kit")
+string(TOLOWER "${CMAKE_CXX_FLAGS}" _omarchy_cxx_flags_lower)
+set(_omarchy_sanitizers OFF)
+if(_omarchy_cxx_flags_lower MATCHES "fsanitize")
+  set(_omarchy_sanitizers ON)
+endif()
+
+# Resolve OmarchyKit cleanly:
+#   1. Explicit OMARCHYKIT_SOURCE_DIR (if provided)
+#   2. Installed CMake package via find_package(OmarchyKit 0.1 CONFIG QUIET COMPONENTS ...)
+#   3. Sibling ../omarchy-kit (or monorepo ../../omarchy-kit) checkout
+set(_omarchykit_src_dir "")
+if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
+  if(EXISTS "${OMARCHYKIT_SOURCE_DIR}/CMakeLists.txt")
+    get_filename_component(_omarchykit_src_dir "${OMARCHYKIT_SOURCE_DIR}" ABSOLUTE)
+  else()
+    message(FATAL_ERROR "OMARCHYKIT_SOURCE_DIR='${OMARCHYKIT_SOURCE_DIR}' does not contain CMakeLists.txt")
   endif()
 endif()
 
-if(OMARCHYKIT_SOURCE_DIR AND EXISTS "${OMARCHYKIT_SOURCE_DIR}/CMakeLists.txt")
+if(NOT _omarchykit_src_dir)
+  find_package(OmarchyKit 0.1 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+  if(NOT OmarchyKit_FOUND)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit/CMakeLists.txt")
+      get_filename_component(_omarchykit_src_dir "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit" ABSOLUTE)
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../omarchy-kit/CMakeLists.txt")
+      get_filename_component(_omarchykit_src_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../omarchy-kit" ABSOLUTE)
+    endif()
+  endif()
+endif()
+
+if(_omarchykit_src_dir)
   set(OMARCHYKIT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(OMARCHYKIT_BUILD_MESHD OFF CACHE BOOL "" FORCE)
-  string(TOLOWER "${CMAKE_CXX_FLAGS}" _cxx_flags_lower)
-  if(_cxx_flags_lower MATCHES "fsanitize")
+  set(OMARCHYKIT_ALLOW_SQLITE3_DEV_FALLBACK OFF CACHE BOOL "" FORCE)
+  if(_omarchy_sanitizers)
     set(OMARCHYKIT_SANITIZERS ON CACHE BOOL "" FORCE)
   else()
     set(OMARCHYKIT_SANITIZERS OFF CACHE BOOL "" FORCE)
   endif()
-  add_subdirectory("${OMARCHYKIT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/omarchy-kit-build" EXCLUDE_FROM_ALL)
-else()
-  find_package(OmarchyKit 0.1 REQUIRED CONFIG)
+  add_subdirectory("${_omarchykit_src_dir}" "${CMAKE_CURRENT_BINARY_DIR}/omarchy-kit-build" EXCLUDE_FROM_ALL)
+elseif(NOT OmarchyKit_FOUND)
+  find_package(OmarchyKit 0.1 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
 endif()
 
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
+
+function(omarchy_rocks_apply_hardening target_name)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(${target_name} PRIVATE
+      -fstack-protector-strong
+      -fstack-clash-protection
+      -D_GLIBCXX_ASSERTIONS
+      -Werror=format-security
+    )
+    if(NOT _omarchy_sanitizers AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+      target_compile_options(${target_name} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3)
+    endif()
+    get_target_property(_target_type ${target_name} TYPE)
+    if(_target_type STREQUAL "EXECUTABLE" OR _target_type STREQUAL "SHARED_LIBRARY" OR _target_type STREQUAL "MODULE_LIBRARY")
+      target_link_options(${target_name} PRIVATE
+        -Wl,-z,relro
+        -Wl,-z,now
+        -Wl,-z,noexecstack
+      )
+    endif()
+  endif()
+endfunction()
 
 # Layer 1 — Reusable Omarchy OS Platform Library (backed by OmarchyKit).
 add_library(omarchy_platform STATIC
@@ -74,6 +119,7 @@ target_link_libraries(omarchy_platform PUBLIC
   OpenSSL::Crypto
 )
 target_compile_options(omarchy_platform PUBLIC ${OMARCHY_WARN_FLAGS})
+omarchy_rocks_apply_hardening(omarchy_platform)
 
 # Layer 2 — Reusable Omarchy Agent OS SDK (backed by OmarchyKit::AgentMesh).
 add_library(omarchy_agent_os STATIC
@@ -92,6 +138,7 @@ target_link_libraries(omarchy_agent_os PUBLIC
   Qt6::Network
 )
 target_compile_options(omarchy_agent_os PUBLIC ${OMARCHY_WARN_FLAGS})
+omarchy_rocks_apply_hardening(omarchy_agent_os)
 
 # Layer 3 — Omarchy Rocks Domain Core (Channels, Connectors, Cast, Bezz, Single-Owner Daemon).
 add_library(omarchy_rocks_core STATIC
@@ -151,14 +198,17 @@ target_link_libraries(omarchy_rocks_core PUBLIC
   Qt6::QuickControls2
 )
 target_compile_options(omarchy_rocks_core PUBLIC ${OMARCHY_WARN_FLAGS})
+omarchy_rocks_apply_hardening(omarchy_rocks_core)
 
 add_executable(omarchy-rocks src/main.cpp src/resources.qrc)
 target_link_libraries(omarchy-rocks PRIVATE omarchy_rocks_core)
+omarchy_rocks_apply_hardening(omarchy-rocks)
 
 enable_testing()
 add_executable(omarchy_rocks_tests tests/aimvc_tests.cpp src/resources.qrc)
 target_compile_definitions(omarchy_rocks_tests PRIVATE OMARCHY_ROCKS_TEST_BIN="$<TARGET_FILE:omarchy-rocks>")
 target_link_libraries(omarchy_rocks_tests PRIVATE omarchy_rocks_core Qt6::Test)
+omarchy_rocks_apply_hardening(omarchy_rocks_tests)
 add_test(NAME omarchy_rocks_tests COMMAND omarchy_rocks_tests)
 set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none")
 
@@ -190,10 +240,20 @@ configure_file(
   ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-rocks.service
   @ONLY
 )
+if(OMARCHY_ROCKS_SYSTEMD_USER_DIR)
+  set(_omarchy_rocks_systemd_user_dir "${OMARCHY_ROCKS_SYSTEMD_USER_DIR}")
+else()
+  string(REGEX REPLACE "/+$" "" _omarchy_rocks_clean_prefix "${CMAKE_INSTALL_PREFIX}")
+  if(_omarchy_rocks_clean_prefix MATCHES "/\\.local$")
+    set(_omarchy_rocks_systemd_user_dir "${CMAKE_INSTALL_DATADIR}/systemd/user")
+  else()
+    set(_omarchy_rocks_systemd_user_dir "${CMAKE_INSTALL_LIBDIR}/systemd/user")
+  endif()
+endif()
 install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-rocks.service
   ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks-acp.socket
   ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks-mcp.socket
   ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks-control.socket
-  DESTINATION lib/systemd/user
+  DESTINATION "${_omarchy_rocks_systemd_user_dir}"
 )

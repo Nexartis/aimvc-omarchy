@@ -1,5 +1,7 @@
 #pragma once
 
+#include "platform/app_identity.h"
+
 #include <QByteArray>
 #include <QList>
 #include <QString>
@@ -56,5 +58,16 @@ LegacyMigrationReport migrateLegacyFiles(const QString &oldDir,
                                          const QString &newDir,
                                          const QList<LegacyMigrationEntry> &entries,
                                          const QString &markerPath = {});
+
+// Safely removes a stale user-owned legacy `$XDG_DATA_HOME/applications/aimvc.desktop`
+// regular file (never following symlinks, verifying `!S_ISLNK && S_ISREG && st_uid == geteuid()`).
+// Returns true if removed, false if absent or skipped.
+bool removeStaleLegacyDesktopEntry();
+
+// Non-destructive one-time per-file XDG migration from legacy `aimvc` directories
+// (config, data, state) into `identity` directories, plus safe cleanup of stale
+// user-owned `aimvc.desktop`. Fails closed (returns false) if the migration marker
+// is invalid or if legacy `device.key` / data migration fails.
+bool migrateLegacyAimvcData(const AppIdentity &identity);
 
 } // namespace omarchy::fs

@@ -116,9 +116,9 @@
 				<div class="container">
 					<div class="section__head">
 						<div>
-							<h2 class="section__title">Live Declarative Skins &amp; Real Captures</h2>
+							<h2 class="section__title">Live Declarative Skins &amp; Architecture</h2>
 							<p class="section__lead">
-								Swap visual skins live via Settings (<code>S</code>), Command Palette (<code>Ctrl+K</code>), or Bezz MCP — or drop your own <code>skin.json</code> into <code>~/.local/share/omarchy-rocks/skins/</code>.
+								Swap visual skins live via <code>T</code> (cycle skins), Settings (<code>S</code>), Command Palette (<code>Ctrl+K</code>), or Bezz MCP — or drop your own <code>skin.json</code> into <code>~/.local/share/omarchy-rocks/skins/</code>.
 							</p>
 						</div>
 					</div>
@@ -131,7 +131,7 @@
 							Solunaria · Anunnaki Archive
 						</button>
 						<button type="button" class="tab" role="tab" aria-selected="false" data-skin="console">
-							v2 Architecture Stage
+							v2.1 Architecture Overview
 						</button>
 					</div>
 
@@ -180,7 +180,7 @@
 							<h3 class="card__title">Multi-Channel OCME, Skins &amp; Local VoD</h3>
 							<ul class="bullet-list">
 								<li>Unified multi-channel OCME discovery across <code>prod.ocmeregistry.com</code>, Show Wheel deck switching, &amp; live EPG schedule grid</li>
-								<li>Liquid Glass edge-to-edge canvas with 5-tier flowing right dock, desktop-anchored Minimize UI (<code>X</code>), and loopback RFC 8216 live-edge HLS proxy</li>
+								<li>Liquid Glass edge-to-edge canvas with 5-tier flowing right dock, Zen cinema focus (<code>X</code>), floating mini player (<code>P</code>), and loopback RFC 8216 live-edge HLS proxy</li>
 								<li>Declarative skin engine (AIMVC Lunar, Solunaria, user drop-ins) &amp; instant 30fps local Bezz pre-roll bumpers</li>
 								<li>100% local VoD archive: YouTube (<code>yt-dlp</code>), PeerTube, Internet Archive, NASA 4K, media.ccc.de, iptv-org, M3U, and <code>~/Videos</code></li>
 								<li>7 starter playlists (119 tracks), 20-step Undo, multi-protocol LAN casting (<code>C</code>), and OCME Creator Upload Studio (<code>U</code>)</li>
@@ -198,13 +198,15 @@
 							Auto-detects Arch / Omarchy, Ubuntu, Debian, or Fedora (<code>x86_64</code> &amp; ARM64 <code>aarch64</code>), verifies release <code>SHA256SUMS</code>, and installs <code>omarchy-rocks</code> (plus <code>aimvc</code> compat symlinks &amp; systemd user sockets) to <code>~/.local/bin</code> — with native Arch <code>PKGBUILD</code> support.
 						</p>
 						<div class="shortcuts">
-							<span><code>X</code> Minimize floating</span>
+							<span><code>X</code> Zen cinema focus</span>
+							<span><code>P</code> Floating mini player</span>
+							<span><code>T</code> Cycle skins</span>
 							<span><code>J</code> Bezz AI curator</span>
 							<span><code>Shift+J</code> Privacy Shield &amp; Trust</span>
 							<span><code>G</code> Channel guide</span>
 							<span><code>C</code> LAN / TV cast</span>
 							<span><code>U</code> Upload to OCME</span>
-							<span><code>S</code> Skin picker</span>
+							<span><code>S</code> Settings &amp; skins</span>
 						</div>
 					</div>
 
@@ -215,14 +217,15 @@
 						</div>
 						<pre id="omarchy-install"><code>curl -fsSL https://omarchyrocks.com/install.sh | bash</code></pre>
 						<div class="code-card__head" style="border-top: 1px solid var(--border);">
-							<span>Build &amp; run 48 tests from source (with OmarchyKit)</span>
+							<span>Build &amp; run 49 tests from source (with OmarchyKit)</span>
 							<button type="button" class="text-btn" data-copy-target="omarchy-build">Copy</button>
 						</div>
 						<pre id="omarchy-build"><code>git clone https://github.com/Nexartis/omarchy-kit.git
 git clone https://github.com/Nexartis/omarchy-rocks.git
 cd omarchy-rocks
 ./bin/test -V
-cmake --install build --prefix ~/.local</code></pre>
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=~/.local
+cmake --install build</code></pre>
 					</div>
 				</div>
 			</section>
@@ -231,13 +234,13 @@ cmake --install build --prefix ~/.local</code></pre>
 		<footer class="footer">
 			<div class="container footer__inner">
 				<p>
-					Omarchy Rocks (<code>Nexartis/omarchy-rocks</code>) — MIT open source by <a href="https://nexartis.com" target="_blank" rel="noopener noreferrer">Nexartis LLC</a>.
+					Omarchy Rocks (<code>Nexartis/omarchy-rocks</code>) — MIT open source by <a href="https://nexartis.com" target="_blank" rel="noopener noreferrer">Nexartis LLC</a>. Desktop theme, translation, and Qt 6 app lineage follows the MIT-licensed <a href="https://omarchy.org" target="_blank" rel="noopener noreferrer">Omarchy</a> / Omacut baseline by David Heinemeier Hansson.
 				</p>
 				<div class="footer__links">
 					<a href="https://github.com/Nexartis/omarchy-rocks" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
 					<a href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit ↗</a>
 					<a href="https://omarchyrocks.com" target="_blank" rel="noopener noreferrer">omarchyrocks.com ↗</a>
-					<a href="https://nexartis.ai/network" target="_blank" rel="noopener noreferrer">OCME Network ↗</a>
+					<a href="https://ocmeco.org" target="_blank" rel="noopener noreferrer">OCME Network ↗</a>
 					<a href="https://nexartis.github.io/" target="_blank" rel="noopener noreferrer">Nexartis OSS ↗</a>
 				</div>
 			</div>

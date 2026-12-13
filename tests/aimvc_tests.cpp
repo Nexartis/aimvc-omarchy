@@ -5420,6 +5420,185 @@ private slots:
             QVERIFY(checkedPlain >= 10);
         }
     }
+
+    void daemonFirstLaunchLegacyAimvcMigrationAndDesktopCleanup() {
+        using namespace OmarchyKit::Core;
+
+        // 1. Direct helper test: migrates config/data/state, removes regular user-owned aimvc.desktop,
+        //    refuses to remove symlinked aimvc.desktop, and fails closed on symlinked legacy device.key.
+        {
+            QTemporaryDir root;
+            QVERIFY(root.isValid());
+            const QString xdgCfg = root.filePath("xdg-cfg");
+            const QString xdgData = root.filePath("xdg-data");
+            const QString xdgState = root.filePath("xdg-state");
+            QVERIFY(QDir().mkpath(xdgCfg + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgData + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgData + "/applications"));
+            QVERIFY(QDir().mkpath(xdgState + "/aimvc"));
+
+            const QByteArray oldCfgEnv = qgetenv("XDG_CONFIG_HOME");
+            const QByteArray oldDataEnv = qgetenv("XDG_DATA_HOME");
+            const QByteArray oldStateEnv = qgetenv("XDG_STATE_HOME");
+            struct XdgGuard {
+                QByteArray c, d, s;
+                ~XdgGuard() {
+                    if (c.isEmpty()) qunsetenv("XDG_CONFIG_HOME"); else qputenv("XDG_CONFIG_HOME", c);
+                    if (d.isEmpty()) qunsetenv("XDG_DATA_HOME"); else qputenv("XDG_DATA_HOME", d);
+                    if (s.isEmpty()) qunsetenv("XDG_STATE_HOME"); else qputenv("XDG_STATE_HOME", s);
+                }
+            } guard{oldCfgEnv, oldDataEnv, oldStateEnv};
+            qputenv("XDG_CONFIG_HOME", QFile::encodeName(xdgCfg));
+            qputenv("XDG_DATA_HOME", QFile::encodeName(xdgData));
+            qputenv("XDG_STATE_HOME", QFile::encodeName(xdgState));
+
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgCfg + "/aimvc/config.json", R"({"volume":0.73})", false));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgCfg + "/aimvc/enrollment.json", R"({"deviceId":"dev_legacy"})", true));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgData + "/aimvc/device.key", "LEGACY-PRIVATE-KEY-BYTES", true));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgState + "/aimvc/runtime.json", R"({"pid":123})", true));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgData + "/applications/aimvc.desktop", "[Desktop Entry]\nName=AIMVC\n", false));
+
+            const ::AppIdentity identity;
+            QVERIFY(omarchy::fs::migrateLegacyAimvcData(identity));
+
+            QFile migratedCfg(xdgCfg + "/omarchy-rocks/config.json");
+            QVERIFY(migratedCfg.open(QIODevice::ReadOnly));
+            QCOMPARE(migratedCfg.readAll(), QByteArray(R"({"volume":0.73})"));
+
+            QFile migratedKey(xdgData + "/omarchy-rocks/device.key");
+            QVERIFY(migratedKey.open(QIODevice::ReadOnly));
+            QCOMPARE(migratedKey.readAll(), QByteArray("LEGACY-PRIVATE-KEY-BYTES"));
+            struct stat keySt {};
+            QCOMPARE(::lstat(QFile::encodeName(xdgData + "/omarchy-rocks/device.key").constData(), &keySt), 0);
+            QCOMPARE(static_cast<int>(keySt.st_mode & 0777), 0600);
+
+            QVERIFY(QFileInfo::exists(xdgState + "/omarchy-rocks/runtime.json"));
+            QVERIFY(QFileInfo::exists(xdgCfg + "/omarchy-rocks/.migrated-from-aimvc"));
+            // Stale user-owned aimvc.desktop MUST be removed.
+            QVERIFY(!QFileInfo::exists(xdgData + "/applications/aimvc.desktop"));
+
+            // Symlinked aimvc.desktop MUST NOT be unlinked!
+            const QString targetFile = root.filePath("keep-target.desktop");
+            QVERIFY(omarchy::fs::writeAtomicFile(targetFile, "KEEP", false));
+            const QString symDesktop = xdgData + "/applications/aimvc.desktop";
+            QVERIFY(QFile::link(targetFile, symDesktop));
+            QVERIFY(omarchy::fs::migrateLegacyAimvcData(identity));
+            struct stat symSt {};
+            QCOMPARE(::lstat(QFile::encodeName(symDesktop).constData(), &symSt), 0);
+            QVERIFY(S_ISLNK(symSt.st_mode));
+            QVERIFY(QFileInfo::exists(targetFile));
+        }
+
+        // 2. End-to-end headless `omarchy-rocks --daemon` first launch migrates legacy XDG files & removes aimvc.desktop.
+        {
+            QTemporaryDir root;
+            QVERIFY(root.isValid());
+            const QString xdgCfg = root.filePath("xdg-cfg");
+            const QString xdgData = root.filePath("xdg-data");
+            const QString xdgState = root.filePath("xdg-state");
+            const QString xdgRt = root.filePath("xdg-rt");
+            const QString agentsDir = root.filePath("agents.d");
+            QVERIFY(QDir().mkpath(xdgCfg + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgData + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgData + "/applications"));
+            QVERIFY(QDir().mkpath(xdgState + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgRt));
+
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgCfg + "/aimvc/config.json", R"({"volume":0.61})", false));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgData + "/aimvc/device.key", "DAEMON-LEGACY-KEY", true));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgState + "/aimvc/runtime.json", R"({"legacy":true})", true));
+            QVERIFY(omarchy::fs::writeAtomicFile(xdgData + "/applications/aimvc.desktop", "[Desktop Entry]\nName=Legacy\n", false));
+
+            const QString binPath = QString::fromUtf8(OMARCHY_ROCKS_TEST_BIN);
+            QVERIFY(QFileInfo::exists(binPath));
+
+            auto makeEnv = [&] {
+                QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+                env.remove(QStringLiteral("DISPLAY"));
+                env.remove(QStringLiteral("QT_QPA_PLATFORM"));
+                env.remove(QStringLiteral("LISTEN_PID"));
+                env.remove(QStringLiteral("LISTEN_FDS"));
+                env.remove(QStringLiteral("LISTEN_FDNAMES"));
+                env.insert(QStringLiteral("OMARCHY_ROCKS_MOCK_OMARCHY"), QStringLiteral("1"));
+                env.insert(QStringLiteral("XDG_CONFIG_HOME"), xdgCfg);
+                env.insert(QStringLiteral("XDG_DATA_HOME"), xdgData);
+                env.insert(QStringLiteral("XDG_STATE_HOME"), xdgState);
+                env.insert(QStringLiteral("XDG_RUNTIME_DIR"), xdgRt);
+                env.insert(QStringLiteral("OMARCHY_ROCKS_AGENTS_DIR"), agentsDir);
+                return env;
+            };
+
+            QProcess proc;
+            proc.setProcessEnvironment(makeEnv());
+            proc.start(binPath, {QStringLiteral("--daemon")});
+            QVERIFY2(proc.waitForStarted(5000), qPrintable(proc.errorString()));
+
+            const QString ctlSock = xdgRt + QStringLiteral("/omarchy-rocks/control.sock");
+            QJsonObject health;
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                if (proc.state() != QProcess::Running)
+                    return false;
+                if (!QFileInfo::exists(ctlSock))
+                    return false;
+                const QJsonObject resp = UnixJsonRpcClient::call(ctlSock, QStringLiteral("health.v2"), QJsonObject{}, 300);
+                health = resp.value(QStringLiteral("result")).toObject();
+                return !health.isEmpty();
+            }()), 10000);
+
+            // Verify legacy data migrated BEFORE daemon served health.v2.
+            QVERIFY(QFileInfo::exists(xdgCfg + "/omarchy-rocks/.migrated-from-aimvc"));
+            QFile cfgFile(xdgCfg + "/omarchy-rocks/config.json");
+            QVERIFY(cfgFile.open(QIODevice::ReadOnly));
+            QVERIFY(cfgFile.readAll().contains("0.61"));
+            QFile keyFile(xdgData + "/omarchy-rocks/device.key");
+            QVERIFY(keyFile.open(QIODevice::ReadOnly));
+            QCOMPARE(keyFile.readAll(), QByteArray("DAEMON-LEGACY-KEY"));
+            QVERIFY(QFileInfo::exists(xdgState + "/omarchy-rocks/runtime.json"));
+            QVERIFY(!QFileInfo::exists(xdgData + "/applications/aimvc.desktop"));
+
+            proc.terminate();
+            if (!proc.waitForFinished(5000)) {
+                proc.kill();
+                proc.waitForFinished(2000);
+            }
+        }
+
+        // 3. Headless `omarchy-rocks --daemon` MUST fail closed (non-zero exit) when legacy device.key is a symlink!
+        {
+            QTemporaryDir root;
+            QVERIFY(root.isValid());
+            const QString xdgCfg = root.filePath("xdg-cfg");
+            const QString xdgData = root.filePath("xdg-data");
+            const QString xdgState = root.filePath("xdg-state");
+            const QString xdgRt = root.filePath("xdg-rt");
+            QVERIFY(QDir().mkpath(xdgCfg + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgData + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgState + "/aimvc"));
+            QVERIFY(QDir().mkpath(xdgRt));
+            const QString secretTarget = root.filePath("outside-secret");
+            QVERIFY(omarchy::fs::writeAtomicFile(secretTarget, "DO-NOT-FOLLOW", true));
+            QVERIFY(QFile::link(secretTarget, xdgData + "/aimvc/device.key"));
+
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+            env.remove(QStringLiteral("DISPLAY"));
+            env.remove(QStringLiteral("QT_QPA_PLATFORM"));
+            env.insert(QStringLiteral("OMARCHY_ROCKS_MOCK_OMARCHY"), QStringLiteral("1"));
+            env.insert(QStringLiteral("XDG_CONFIG_HOME"), xdgCfg);
+            env.insert(QStringLiteral("XDG_DATA_HOME"), xdgData);
+            env.insert(QStringLiteral("XDG_STATE_HOME"), xdgState);
+            env.insert(QStringLiteral("XDG_RUNTIME_DIR"), xdgRt);
+
+            QProcess badProc;
+            badProc.setProcessEnvironment(env);
+            badProc.start(QString::fromUtf8(OMARCHY_ROCKS_TEST_BIN), {QStringLiteral("--daemon")});
+            QVERIFY(badProc.waitForFinished(5000));
+            QVERIFY(badProc.exitCode() != 0);
+            QVERIFY(!QFileInfo::exists(xdgData + "/omarchy-rocks/device.key"));
+            QVERIFY(!QFileInfo::exists(xdgCfg + "/omarchy-rocks/.migrated-from-aimvc"));
+        }
+    }
 };
 
 QTEST_MAIN(AimvcTests)

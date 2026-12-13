@@ -13,6 +13,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <iostream>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -515,6 +516,110 @@ LegacyMigrationReport migrateLegacyFiles(const QString &oldDir,
             ++report.errors;
     }
     return report;
+}
+
+bool removeStaleLegacyDesktopEntry() {
+    const QString appsDir = xdgDataDir(QStringLiteral("applications"));
+    if (appsDir.isEmpty())
+        return false;
+
+    const QByteArray dirBytes = QFile::encodeName(appsDir);
+    struct stat dirSt {};
+    if (::lstat(dirBytes.constData(), &dirSt) != 0 || S_ISLNK(dirSt.st_mode) || !S_ISDIR(dirSt.st_mode)
+        || dirSt.st_uid != ::geteuid()) {
+        return false;
+    }
+
+    const int rawDirFd = ::open(dirBytes.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (rawDirFd < 0)
+        return false;
+    FdGuard dirFd{rawDirFd};
+
+    struct stat entrySt {};
+    if (::fstatat(dirFd.fd, "aimvc.desktop", &entrySt, AT_SYMLINK_NOFOLLOW) != 0)
+        return false;
+    if (S_ISLNK(entrySt.st_mode) || !S_ISREG(entrySt.st_mode) || entrySt.st_uid != ::geteuid())
+        return false;
+
+    return ::unlinkat(dirFd.fd, "aimvc.desktop", 0) == 0;
+}
+
+bool migrateLegacyAimvcData(const AppIdentity &identity) {
+    const QString newConfigDir = xdgConfigDir(identity.configFolder);
+    const QString markerPath = newConfigDir + QStringLiteral("/.migrated-from-aimvc");
+    {
+        struct stat mSt {};
+        const QByteArray mBytes = QFile::encodeName(markerPath);
+        if (::lstat(mBytes.constData(), &mSt) == 0) {
+            if (S_ISLNK(mSt.st_mode) || !S_ISREG(mSt.st_mode)) {
+                std::cerr << "omarchy-rocks: refusing to start — migration marker is not a regular file: "
+                          << markerPath.toStdString() << '\n';
+                return false;
+            }
+            (void)removeStaleLegacyDesktopEntry();
+            return true;
+        }
+        if (errno != ENOENT) {
+            std::cerr << "omarchy-rocks: refusing to start — unable to stat migration marker: "
+                      << markerPath.toStdString() << '\n';
+            return false;
+        }
+    }
+
+    const QList<LegacyMigrationEntry> configEntries{
+        {QStringLiteral("config.json"), false, false},
+        {QStringLiteral("smart-channels.json"), false, false},
+        {QStringLiteral("watch-history.json"), false, false},
+        {QStringLiteral("enrollment.json"), false, true},
+        {QStringLiteral("device.json"), false, true},
+        {QStringLiteral("agent-os-consent.json"), false, true},
+    };
+    const QList<LegacyMigrationEntry> dataEntries{
+        {QStringLiteral("device.key"), false, true},
+        {QStringLiteral("agent-os-token"), false, true},
+        {QStringLiteral("agent-workspace"), true, false},
+        {QStringLiteral("skins"), true, false},
+        {QStringLiteral("preroll"), true, false},
+    };
+    const QList<LegacyMigrationEntry> stateEntries{
+        {QStringLiteral("runtime.json"), false, true},
+    };
+
+    const QString oldDataDir = xdgDataDir(QStringLiteral("aimvc"));
+    const QString newDataDir = xdgDataDir(identity.appId);
+
+    const auto cfgRep = migrateLegacyFiles(
+        xdgConfigDir(QStringLiteral("aimvc")), newConfigDir, configEntries);
+    const auto dataRep = migrateLegacyFiles(oldDataDir, newDataDir, dataEntries);
+    const auto stateRep = migrateLegacyFiles(
+        xdgStateDir(QStringLiteral("aimvc")), xdgStateDir(identity.appId), stateEntries);
+
+    // Fail closed before DeviceIdentity/Backend startup if legacy device.key migration failed
+    // or left old device.key unmigrated, so a fresh Ed25519 key never strands enrollment.json.
+    struct stat oldKeySt {};
+    struct stat newKeySt {};
+    const QByteArray oldKeyBytes = QFile::encodeName(oldDataDir + QStringLiteral("/device.key"));
+    const QByteArray newKeyBytes = QFile::encodeName(newDataDir + QStringLiteral("/device.key"));
+    const bool oldKeyPresent = (::lstat(oldKeyBytes.constData(), &oldKeySt) == 0) || (errno != ENOENT);
+    const bool newKeyRegular = (::lstat(newKeyBytes.constData(), &newKeySt) == 0 && S_ISREG(newKeySt.st_mode));
+    if (dataRep.errors > 0 || (oldKeyPresent && !newKeyRegular)) {
+        std::cerr << "omarchy-rocks: refusing to start — legacy device.key/data migration failed ("
+                  << dataRep.errors << " error(s)). Fix permissions or symlinks in "
+                  << oldDataDir.toStdString() << " and retry.\n";
+        return false;
+    }
+
+    (void)removeStaleLegacyDesktopEntry();
+
+    if (cfgRep.errors == 0 && dataRep.errors == 0 && stateRep.errors == 0) {
+        const QByteArray markerBody =
+            QStringLiteral("migratedAt=%1\ncopied=%2\n")
+                .arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate))
+                .arg(cfgRep.copiedFiles + dataRep.copiedFiles + stateRep.copiedFiles)
+                .toUtf8();
+        writeAtomicFile(markerPath, markerBody, /*ownerOnly=*/true);
+    }
+    return true;
 }
 
 } // namespace omarchy::fs

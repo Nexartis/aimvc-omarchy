@@ -17,8 +17,8 @@ An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD ar
 - **Declarative Skin Engine (`AIMVC Lunar` + `Solunaria` + User Drop-Ins):**
   - **AIMVC Lunar** *(default)*: Cyber-lunar astronaut watching a real-time waving **AI Music Video** flag over a living Mandelbrot micro-detail night sky, electric cyan/indigo obsidian palette, and bespoke Teenage Engineering broadcast iconography (47 original geometric SVGs).
   - **Solunaria · Anunnaki Archive**: Observatory terrace featuring the eight-pointed Star of Inanna (Dingir), Sharru ziggurats, Gaia-BH21 black hole, hammered-gold/lapis/Eridu-teal palette, 7 sacred-geometry icon overrides, and 3 matching Solunaria Bezz bumpers.
-  - Switch live via the top-right **Skin** button, **Settings (`S`)**, **Command Palette (`Ctrl+K`)**, or **Bezz MCP** (`bezz_set_skin`). Drop custom skin folders into `~/.local/share/omarchy-rocks/skins/<id>/skin.json` and hit **Reload skins** (existing `~/.local/share/aimvc/` data migrates non-destructively on first launch).
-- **Desktop-Anchored Minimize UI (`X`):** Collapses the outer desktop shell down to just the floating video player at its exact desktop coordinates on Hyprland — drag it anywhere on screen, then expand the shell contextually around wherever you placed it.
+  - Switch live via `T` (cycle skins), the top-right **Skin** button, **Settings (`S`)**, **Command Palette (`Ctrl+K`)**, or **Bezz MCP** (`bezz_set_skin`). Drop custom skin folders into `~/.local/share/omarchy-rocks/skins/<id>/skin.json` and hit **Reload skins** (existing `~/.local/share/aimvc/` data migrates non-destructively on first launch).
+- **Zen Cinema Focus (`X`) & Floating Mini Player (`P`):** Press `X` for distraction-free Zen cinema focus (hides HUD and drawers during playback), or `P` to collapse the outer desktop shell down to the desktop-anchored floating mini player at its exact desktop coordinates on Hyprland — drag it anywhere on screen, then expand the shell contextually around wherever you placed it.
 - **Instant Local Bezz Pre-Roll Bumpers:** Seamless 30fps H.264 looping Bezz broadcast bumpers play instantly while tuning or buffering (zero generic spinning loaders). Drop extra `.mp4`/`.webm` clips into `~/.local/share/omarchy-rocks/preroll/` to expand the rotation automatically.
 - **Bezz — Native Omarchy Agent OS Curator (`J`):** Clean conversation & interactive crate rail connected to your Omarchy OS agent (`agy`, `opencode`, `claude`, `codex`, `pi`, or deterministic Local Curator) with zero API keys, **27 `bezz_*` MCP tools** (crate inspection, metadata/tag editing, track reordering/sorting/creator-interleaving, in-place shuffling, crate reordering, track jumping, and undo), plus `Observe` / `Co-Drive` / `Autopilot` authority & harness/model settings in **Settings (`S`)** / **`Shift+J`**.
 - **Featured & Community Playlist Hub (Cloudflare D1 + Remote MCP):** Browse featured launch playlists and community drops right inside the Guide's **Discover** tab or at `https://omarchyrocks.com/#playlists` with full-text search, genre/mood metadata, 1–5★ ratings, and comments. Publishing, rating, and commenting are secured for authorized enrolled Omarchy machines & Sentinel members.
@@ -39,10 +39,11 @@ An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD ar
 | --- | --- |
 | `Enter` | Watch selected channel |
 | `Space` | Play or pause |
-| `X` | Minimize UI to floating player / expand shell around player |
+| `X` | Toggle Zen cinema focus (hides HUD & drawers during playback) |
 | `H` | Back to Home (keeps video playing in the floating stage) |
 | `F` | Toggle fullscreen |
-| `P` | Toggle mini / PiP player |
+| `P` | Toggle floating mini player (desktop-anchored compact shell) |
+| `T` | Cycle visual skins |
 | `Z` | Toggle full-bleed Fill / Aspect Fit |
 | `↑` / `↓` or `PgUp` / `PgDn` | Previous / next channel |
 | `G` | Toggle Guide & Weekly Schedule |
@@ -92,13 +93,18 @@ sudo pacman -S --needed base-devel cmake openssl sqlcipher zlib \
   qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
   qt6-svg qt6-wayland yt-dlp
 
-# Build (automatically resolves sibling ../omarchy-kit or installed OmarchyKit)
-# & run all 48 unit, QML, i18n, daemon, ACP/MCP, security, HLS, preroll, upload, and skin QtTest checks
+# Build (automatically resolves installed OmarchyKit or sibling ../omarchy-kit)
+# & run all 49 unit, QML, i18n, daemon, ACP/MCP, security, HLS, preroll, upload, and skin QtTest checks
 ./bin/test -V
 
-# Install locally to ~/.local/bin/omarchy-rocks (plus aimvc/aimvc-omarchy symlinks,
-# systemd user units, skins, bumpers, desktop entry & icon)
-cmake --install build --prefix ~/.local
+# Configure & install locally to ~/.local/bin/omarchy-rocks (plus aimvc/aimvc-omarchy symlinks,
+# ~/.local/share/systemd/user units, skins, bumpers, desktop entry & icon)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=~/.local
+cmake --build build -j"$(nproc)"
+cmake --install build
+
+# Clean uninstall (preserves user config/keys/custom drop-ins)
+./scripts/uninstall.sh
 ```
 
 Or package natively with Arch `makepkg` using [packaging/PKGBUILD](packaging/PKGBUILD).
