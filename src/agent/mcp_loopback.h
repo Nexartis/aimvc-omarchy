@@ -35,6 +35,13 @@ public:
     OmarchyKit::AgentMesh::McpServer &rawServer() { return m_server; }
     const OmarchyKit::AgentMesh::McpServer &rawServer() const { return m_server; }
 
+    void handleJsonRpcAsync(
+        const QJsonObject &request,
+        const OmarchyKit::AgentMesh::McpRequestContext &ctx,
+        std::function<void(const QJsonObject &resp)> respond,
+        std::function<void(const QString &method, const QJsonObject &params)> notify = {}
+    );
+
     bool start();
     void stop();
 

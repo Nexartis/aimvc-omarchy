@@ -77,6 +77,7 @@ struct RocksDaemonOptions {
     bool enableMldsa65 = true;
     bool allowFallbackInTests = false;
     bool startLoopbackHttp = true;
+    bool requireRuntimeGrant = false;
 };
 
 // Single-owner headless Omarchy Rocks daemon (`omarchy-rocks --daemon`).
@@ -144,6 +145,15 @@ public:
         const QString &protocolHeader = {},
         const QString &sessionHeader = {}
     );
+    void dispatchMcpRpcAsync(
+        const QJsonObject &request,
+        const OmarchyKit::Core::PeerProvenance &peer,
+        std::function<void(const QJsonObject &resp)> respond,
+        std::function<void(const QString &method, const QJsonObject &params)> notify = {},
+        const QString &protocolHeader = {},
+        const QString &sessionHeader = {}
+    );
+    static OmarchyKit::Core::PeerProvenance makeLoopbackHttpPeer();
     QJsonObject dispatchControlRpc(
         const QString &method,
         const QJsonValue &params,
