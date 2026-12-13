@@ -3,9 +3,13 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QThread>
 #include <QVariantList>
 #include <QVariantMap>
+#include <memory>
+#include <mutex>
 
 #include "agent/acp_client.h"
 #include "agent/cli_agent_client.h"
@@ -56,9 +60,10 @@ public:
     explicit BezzController(Backend *backend, const QString &stateDir = {}, const QString &dataDir = {},
                             bool mockHost = false, bool startServer = true, const QString &omarchyDefaultsDir = {},
                             QObject *parent = nullptr);
+    ~BezzController() override;
 
-    void setCastManager(CastManager *castManager) { m_cast = castManager; }
-    void setSkinManager(SkinManager *skinManager) { m_skin = skinManager; }
+    void setCastManager(CastManager *castManager);
+    void setSkinManager(SkinManager *skinManager);
 
     QVariantMap hostInfo() const { return m_hostInfo.toVariantMap(); }
     QVariantMap consent() const { return m_consent.toVariantMap(); }
@@ -99,6 +104,7 @@ public:
     void setDrivingMode(const QString &mode);
 
     Q_INVOKABLE void refreshHost();
+    Q_INVOKABLE void ensureAgentReady();
     Q_INVOKABLE void setPreferredHarness(const QString &harnessId);
     Q_INVOKABLE void setPreferredModel(const QString &modelId);
     Q_INVOKABLE void grantOsAgent(const QString &defaultMode, bool scopeAcp, bool scopeMcp,
@@ -145,13 +151,23 @@ private:
     QString buildSystemContext() const;
     bool allowSafeWrite() const;
 
+    struct ProbeLifecycle {
+        std::mutex mu;
+        bool destroyed = false;
+        BezzController *owner = nullptr;
+    };
+
     AppIdentity m_identity;
-    Backend *m_backend = nullptr;
-    CastManager *m_cast = nullptr;
-    SkinManager *m_skin = nullptr;
+    QPointer<Backend> m_backend;
+    QPointer<CastManager> m_cast;
+    QPointer<SkinManager> m_skin;
     QString m_dataDir;
     bool m_mockHost = false;
     bool m_startServer = true;
+    int m_hostGen = 0;
+    bool m_agentRequested = false;
+    std::shared_ptr<ProbeLifecycle> m_probeLifecycle;
+    QPointer<QThread> m_probeThread;
     OmarchyHostInfo m_hostInfo;
     OmarchyAgentWatcher m_osAgentWatcher;
     ConsentStore m_consentStore;

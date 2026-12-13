@@ -78,6 +78,8 @@ add_library(aimvc_core STATIC
   src/playlist_items_model.cpp
   src/preroll_catalog.h
   src/preroll_catalog.cpp
+  src/hls_live_edge_proxy.h
+  src/hls_live_edge_proxy.cpp
   src/backend.h
   src/backend.cpp
   src/connectors/content_connector.h

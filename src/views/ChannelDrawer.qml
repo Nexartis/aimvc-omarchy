@@ -524,6 +524,22 @@ Item {
                             HoverHandler {
                                 id: rowHoverHandler
                                 blocking: false
+                                onHoveredChanged: {
+                                    if (hovered && rowWrap.isSmart)
+                                        hoverWarmTimer.restart()
+                                    else
+                                        hoverWarmTimer.stop()
+                                }
+                            }
+
+                            Timer {
+                                id: hoverWarmTimer
+                                interval: 180
+                                repeat: false
+                                onTriggered: {
+                                    if (rowHoverHandler.hovered && rowWrap.isSmart)
+                                        backend.warmChannel(rowWrap.channelId)
+                                }
                             }
 
                             MouseArea {

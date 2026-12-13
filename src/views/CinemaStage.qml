@@ -23,14 +23,70 @@ Item {
     property bool tiledBottomOpen: false
     property bool isPlaying: false
     property bool isBuffering: false
+    property bool prolongedBuffering: false
     property bool mainVideoReady: false
+    property bool prerollKeepAlive: false
     property int subtitleCount: 0
     property int activeSubtitleIndex: -1
     readonly property Item activeVideoFrame: videoFrame
 
     readonly property bool showPrerollLoop: backend.playbackRequested
                                             && backend.currentPrerollUrl.toString().length > 0
-                                            && (!root.mainVideoReady || backend.loading || root.isBuffering || backend.errorText.length > 0)
+                                            && (!root.mainVideoReady || backend.loading || root.prolongedBuffering || backend.errorText.length > 0)
+
+    onIsBufferingChanged: {
+        backend.buffering = isBuffering
+        if (isBuffering && mainVideoReady) {
+            prolongedBufferTimer.restart()
+        } else {
+            prolongedBufferTimer.stop()
+            prolongedBuffering = false
+        }
+    }
+    onMainVideoReadyChanged: backend.mainVideoReady = mainVideoReady
+    onShowPrerollLoopChanged: {
+        if (showPrerollLoop) {
+            prerollReleaseTimer.stop()
+            prerollKeepAlive = true
+        } else {
+            prerollReleaseTimer.restart()
+        }
+    }
+    Component.onCompleted: prerollKeepAlive = showPrerollLoop
+
+    Connections {
+        target: backend
+        function onStreamChanged() {
+            if (!backend.playbackRequested) {
+                prerollReleaseTimer.stop()
+                prolongedBufferTimer.stop()
+                root.prolongedBuffering = false
+                root.prerollKeepAlive = false
+            }
+        }
+    }
+
+    Timer {
+        id: prolongedBufferTimer
+        interval: 2500
+        repeat: false
+        onTriggered: {
+            if (root.isBuffering && root.mainVideoReady)
+                root.prolongedBuffering = true
+        }
+    }
+
+    // Release the secondary preroll MediaPlayer cleanly after its fade-out completes so
+    // hardware video decoders (e.g. VA-API / V4L2 Request API) stay 100% dedicated to live playback.
+    Timer {
+        id: prerollReleaseTimer
+        interval: 450
+        repeat: false
+        onTriggered: {
+            if (!root.showPrerollLoop)
+                root.prerollKeepAlive = false
+        }
+    }
 
     signal watchFirstRequested()
     signal toggleCompactShellRequested()
@@ -466,7 +522,7 @@ Item {
         Loader {
             id: playerLoader
             anchors.fill: parent
-            active: backend.playbackRequested && backend.activeStreamUrl.toString().length > 0
+            active: backend.playbackRequested
 
             sourceComponent: Item {
                 id: videoLayer
@@ -474,7 +530,7 @@ Item {
 
                 MediaPlayer {
                     id: mediaPlayer
-                    source: backend.activeStreamUrl
+                    source: backend.localPlaybackUrl
                     playbackRate: backend.currentLive ? 1.0 : backend.playbackRate
                     audioOutput: AudioOutput {
                         volume: backend.volume
@@ -501,24 +557,39 @@ Item {
                     }
 
                     onSourceChanged: {
+                        stallWatchdog.stop()
                         root.mainVideoReady = false
+                        root.isBuffering = false
                         root.subtitleCount = 0
                         root.activeSubtitleIndex = -1
                         backend.updateMediaTimeline(0, 0, false, false)
-                        if (source.toString().length > 0)
+                        if (source.toString().length > 0) {
                             play()
+                            stallWatchdog.arm()
+                        } else {
+                            stop()
+                        }
                     }
                     onPlaybackStateChanged: {
                         const playingNow = (playbackState === MediaPlayer.PlayingState)
                         root.isPlaying = playingNow
                         backend.playing = playingNow
-                        if (playingNow) {
+                        if (!playingNow) {
                             stallWatchdog.stop()
-                            if (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia)
-                                root.mainVideoReady = true
+                        } else if (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia) {
+                            stallWatchdog.stop()
+                            root.mainVideoReady = true
+                            root.isBuffering = false
+                        } else if (source.toString().length > 0 && !backend.loading) {
+                            stallWatchdog.arm()
                         }
                     }
                     onPositionChanged: function(pos) {
+                        if (pos > 0 && !root.mainVideoReady && playbackState === MediaPlayer.PlayingState) {
+                            stallWatchdog.stop()
+                            root.mainVideoReady = true
+                            root.isBuffering = false
+                        }
                         backend.updateMediaTimeline(pos, duration, seekable, false)
                     }
                     onDurationChanged: function(dur) {
@@ -535,21 +606,25 @@ Item {
                         root.activeSubtitleIndex = activeSubtitleTrack
                     }
                     onMediaStatusChanged: {
-                        const stalled = (mediaStatus === MediaPlayer.StalledMedia)
-                        const bufferingNow = (mediaStatus === MediaPlayer.BufferingMedia
-                                              || mediaStatus === MediaPlayer.StalledMedia
-                                              || mediaStatus === MediaPlayer.LoadingMedia)
-                        root.isBuffering = bufferingNow && !backend.loading && backend.errorText.length === 0
+                        const hasSource = source.toString().length > 0
+                        const stalledOrWait = (mediaStatus === MediaPlayer.BufferingMedia
+                                               || mediaStatus === MediaPlayer.StalledMedia
+                                               || mediaStatus === MediaPlayer.LoadingMedia)
+                        root.isBuffering = hasSource && stalledOrWait && !backend.loading && backend.errorText.length === 0
                         if (playbackState === MediaPlayer.PlayingState
                             && (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia)) {
                             root.mainVideoReady = true
-                        } else if (mediaStatus === MediaPlayer.LoadingMedia || mediaStatus === MediaPlayer.NoMedia) {
-                            root.mainVideoReady = false
-                        }
-                        if (stalled && playbackState === MediaPlayer.PlayingState)
-                            stallWatchdog.restart()
-                        else
                             stallWatchdog.stop()
+                        } else if (mediaStatus === MediaPlayer.NoMedia) {
+                            root.mainVideoReady = false
+                            stallWatchdog.stop()
+                        } else if (hasSource && stalledOrWait && !backend.loading
+                                   && playbackState === MediaPlayer.PlayingState) {
+                            if (!stallWatchdog.running)
+                                stallWatchdog.arm()
+                        } else {
+                            stallWatchdog.stop()
+                        }
                         if (mediaStatus === MediaPlayer.EndOfMedia)
                             backend.handleMediaEnded()
                     }
@@ -562,8 +637,10 @@ Item {
                             backend.reportPlaybackError(errStr)
                     }
                     Component.onCompleted: {
-                        if (source.toString().length > 0)
+                        if (source.toString().length > 0) {
                             play()
+                            stallWatchdog.arm()
+                        }
                     }
                     Component.onDestruction: {
                         stallWatchdog.stop()
@@ -578,10 +655,29 @@ Item {
 
                 Timer {
                     id: stallWatchdog
-                    interval: 14000
+                    interval: 16000
                     repeat: false
+                    property real lastBuf: -1
+                    property real lastPos: -1
+                    function arm() {
+                        lastBuf = mediaPlayer.bufferProgress
+                        lastPos = mediaPlayer.position
+                        restart()
+                    }
                     onTriggered: {
-                        if (mediaPlayer.mediaStatus === MediaPlayer.StalledMedia)
+                        if (mediaPlayer.playbackState !== MediaPlayer.PlayingState || backend.loading)
+                            return
+                        // If buffer or playback position made real progress during the window, re-arm instead of false-stalling.
+                        if (mediaPlayer.position > lastPos + 250 || mediaPlayer.bufferProgress > lastBuf + 0.08) {
+                            arm()
+                            return
+                        }
+                        const hung = mediaPlayer.source.toString().length > 0
+                                     && (mediaPlayer.mediaStatus === MediaPlayer.StalledMedia
+                                         || mediaPlayer.mediaStatus === MediaPlayer.BufferingMedia
+                                         || mediaPlayer.mediaStatus === MediaPlayer.LoadingMedia
+                                         || !root.mainVideoReady)
+                        if (hung)
                             backend.reportPlaybackError(qsTr("Stream stalled — reconnecting"))
                     }
                 }
@@ -696,6 +792,7 @@ Item {
             anchors.fill: parent
             z: 2
             active: backend.playbackRequested && backend.currentPrerollUrl.toString().length > 0
+                    && (root.showPrerollLoop || root.prerollKeepAlive)
             opacity: root.showPrerollLoop ? 1.0 : 0.0
             visible: opacity > 0.01
             Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
@@ -718,6 +815,10 @@ Item {
 
                     onSourceChanged: syncPlay()
                     Component.onCompleted: syncPlay()
+                    Component.onDestruction: {
+                        stop()
+                        videoOutput = null
+                    }
                 }
 
                 Connections {

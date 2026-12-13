@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
@@ -87,8 +88,18 @@ public:
     using ResolveCallback = std::function<void(bool ok, const QUrl &playableUrl, const QString &error)>;
     using ProbeCallback = std::function<void(bool ok, int httpStatus, const QString &contentType)>;
 
+    enum class ResolvePriority {
+        Normal = 0,     // Interactive playback / user click
+        Background = 1, // Speculative pre-warming (bounded concurrency, never starves Normal)
+    };
+
     explicit ConnectorManager(QObject *parent = nullptr);
     ~ConnectorManager() override;
+
+    void setCacheDir(const QString &dirPath);
+    QString cacheDir() const { return m_cacheDir; }
+    int cachedUrlCount() const { return static_cast<int>(m_urlCache.size()); }
+    bool hasWarmUrl(const QString &sourceUri) const;
 
     bool youtubeEnabled() const { return m_youtubeEnabled; }
     bool peertubeEnabled() const { return m_peertubeEnabled; }
@@ -115,12 +126,15 @@ public:
     void searchAsync(const QString &query, const QStringList &connectors, int limitPerSource, SearchCallback cb);
     void expandFromSeedsAsync(const QList<MediaItem> &seeds, const QString &fallbackQuery, int targetNewItems,
                               SearchCallback cb);
-    void resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb);
+    void resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb,
+                                 ResolvePriority priority = ResolvePriority::Normal);
     void invalidateCachedUrl(const QString &sourceUri);
     void probeStreamAsync(const QString &url, ProbeCallback cb);
 
     // Pure deterministic parsers exposed for offline unit testing.
     static QStringList youtubeResolveArgs(const QString &sourceUri, int maxResolution, int tier);
+    static qint64 extractStreamExpiryMs(const QUrl &url, qint64 nowMs, qint64 defaultTtlMs);
+    static bool isPermanentYoutubeFailure(const QString &stderrText);
     static QList<MediaItem> parseYtDlpFlatJsonLines(const QByteArray &ndjson);
     static QList<MediaItem> parseYoutubeAtomFeed(const QByteArray &xmlBytes);
     static QList<MediaItem> parseSepiaSearchJson(const QByteArray &jsonBytes);
@@ -151,13 +165,38 @@ private:
     struct CachedUrl {
         QUrl url;
         qint64 expiresAtMs = 0;
+        bool negative = false;
+        QString negativeReason;
+    };
+
+    struct PendingYtDlpJob {
+        QString ytDlpBin;
+        QString sourceUri;
+        ResolvePriority priority = ResolvePriority::Normal;
     };
 
     void searchIptvOrgAsync(const QString &query, int limit, std::function<void(const QList<MediaItem> &)> cb);
-    void resolveYoutubeTierAsync(const QString &ytDlpBin, const QString &sourceUri, int tier, ResolveCallback cb);
+    void resolveYoutubeTierAsync(const QString &ytDlpBin, const QString &sourceUri, int tier);
+    void enqueueYoutubeResolve(const QString &ytDlpBin, const QString &sourceUri, ResolvePriority priority);
+    void pumpYoutubeQueue();
+    void completeInFlight(const QString &key, bool ok, const QUrl &url, const QString &err);
+    void cacheResolvedUrl(const QString &key, const QUrl &url, qint64 defaultTtlMs);
+    void cacheNegativeResult(const QString &key, const QString &reason, qint64 ttlMs);
+    void pruneUrlCache(qint64 nowMs);
+    void loadUrlCache();
+    void scheduleUrlCacheSave();
+    void saveUrlCacheNow() const;
+    QString findYtDlpExecutable() const;
 
     QNetworkAccessManager m_network;
     QHash<QString, CachedUrl> m_urlCache;
+    QHash<QString, QList<ResolveCallback>> m_inFlightResolves;
+    QList<PendingYtDlpJob> m_ytDlpQueue;
+    int m_activeYtDlpCount = 0;
+    QString m_cacheDir;
+    QTimer m_cacheSaveTimer;
+    mutable QString m_cachedYtDlpPath;
+    mutable bool m_ytDlpProbed = false;
     QByteArray m_iptvChannelsCache;
     QByteArray m_iptvStreamsCache;
     qint64 m_iptvCacheLoadedAtMs = 0;
