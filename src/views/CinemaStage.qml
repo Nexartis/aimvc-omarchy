@@ -125,7 +125,9 @@ Item {
     function computeTvRect(w, h) {
         const tight = h < 460
         const portrait = h > w * 1.04 || w < 680
-        const dockReserve = tight ? 92 : (portrait ? 216 : 196)
+        const dockReserve = root.broadcastDeckMode
+                            ? (tight ? 52 : (portrait ? 96 : 86))
+                            : (tight ? 92 : (portrait ? 216 : 196))
         const srcW = Math.max(320, skin.backdropWidth)
         const srcH = Math.max(180, skin.backdropHeight)
         const coverScale = Math.max(w / srcW, h / srcH)
@@ -139,21 +141,24 @@ Item {
             const leftEdgeX = Math.max(24, imgX + imgW * skin.tvLeftLandmark)
             const rightEdgeX = Math.min(w - 28, imgX + imgW * skin.tvRightLandmark)
             const topEdgeY = Math.max(58, imgY + imgH * skin.tvTopLandmark)
-            const availW = Math.max(240, rightEdgeX - leftEdgeX - 18)
+            const availW = Math.max(240, rightEdgeX - leftEdgeX)
             const availH = Math.max(135, h - topEdgeY - dockReserve - 16)
-            const tvW = Math.min(availW, availH * (16.0 / 9.0), w * 0.54)
+            const centeredStage = Math.abs(skin.tvPerspectiveAngle) < 0.5
+            const tvW = Math.min(availW, availH * (16.0 / 9.0), w * (centeredStage ? 0.62 : 0.56))
             const tvH = tvW * (9.0 / 16.0)
-            const tvX = Math.max(24, rightEdgeX - tvW - 18)
-            const tvY = Math.max(topEdgeY + 6,
+            const tvX = centeredStage
+                        ? Math.max(24, leftEdgeX + (availW - tvW) * 0.5)
+                        : Math.max(24, rightEdgeX - tvW - 18)
+            const tvY = Math.max(topEdgeY + 4,
                                  Math.min(h - dockReserve - tvH - 16,
-                                          topEdgeY + Math.max(6, (availH - tvH) * 0.28)))
-            return { x: tvX, y: tvY, width: tvW, height: tvH, angled: true }
+                                          topEdgeY + Math.max(4, (availH - tvH) * (centeredStage ? 0.16 : 0.28))))
+            return { x: tvX, y: tvY, width: tvW, height: tvH, angled: !centeredStage }
         }
 
-        const tvW = Math.max(240, Math.min(w - 40, (h - dockReserve - 104) * (16.0 / 9.0)))
+        const tvW = Math.max(240, Math.min(w - 40, (h - dockReserve - 84) * (16.0 / 9.0)))
         const tvH = tvW * (9.0 / 16.0)
         const tvX = (w - tvW) * 0.5
-        const tvY = Math.max(72, Math.min(h - dockReserve - tvH - 18, (h - dockReserve - tvH) * 0.50))
+        const tvY = Math.max(64, Math.min(h - dockReserve - tvH - 18, (h - dockReserve - tvH) * 0.48))
         return { x: tvX, y: tvY, width: tvW, height: tvH, angled: false }
     }
 
@@ -205,25 +210,126 @@ Item {
         color: theme.canvas
     }
 
-    // Layer 0 + 1: Full-Screen Skin Hero Backdrop with Living Mandelbrot Night Sky
-    // and Real-Time Waving AI Music Video Flag mounted directly on the lunar flagpole!
+    // Layer 0 + 1: Full-Screen Living Skin Hero Backdrop with Mouse-Reactive Depth Parallax,
+    // GPU Atmosphere Motes, Mandelbrot Night Sky, Waving Flag, and Celestial Observatory!
     Item {
         id: lunarScene
         anchors.fill: parent
         visible: root.showHomeScene
         clip: true
 
+        // Silky mouse-reactive depth parallax (non-blocking Wayland-safe HoverHandler)
+        property real normPointerX: 0.0
+        property real normPointerY: 0.0
+        property real parallaxX: backend.ambientMode ? (-normPointerX * 11.0) : 0.0
+        property real parallaxY: backend.ambientMode ? (-normPointerY * 7.0) : 0.0
+        property real breathScale: 1.016
+
+        Behavior on parallaxX { SmoothedAnimation { velocity: 120; duration: 360 } }
+        Behavior on parallaxY { SmoothedAnimation { velocity: 120; duration: 360 } }
+
+        SequentialAnimation on breathScale {
+            running: root.showHomeScene && backend.ambientMode
+            loops: Animation.Infinite
+            NumberAnimation { to: 1.032; duration: 14000; easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1.014; duration: 14000; easing.type: Easing.InOutSine }
+        }
+
+        HoverHandler {
+            blocking: false
+            onPointChanged: {
+                if (lunarScene.width > 1 && lunarScene.height > 1) {
+                    lunarScene.normPointerX = Math.max(-1.0, Math.min(1.0, (point.position.x / lunarScene.width) * 2.0 - 1.0))
+                    lunarScene.normPointerY = Math.max(-1.0, Math.min(1.0, (point.position.y / lunarScene.height) * 2.0 - 1.0))
+                }
+            }
+            onHoveredChanged: {
+                if (!hovered) {
+                    lunarScene.normPointerX = 0.0
+                    lunarScene.normPointerY = 0.0
+                }
+            }
+        }
+
         Image {
             id: moonHeroImg
-            x: root.bgX
-            y: root.bgY
+            x: root.bgX + lunarScene.parallaxX
+            y: root.bgY + lunarScene.parallaxY
             width: root.bgW
             height: root.bgH
+            scale: lunarScene.breathScale
+            transformOrigin: Item.Center
             source: skin.backdropUrl
             fillMode: Image.Stretch
             asynchronous: true
             smooth: true
             opacity: theme.light ? 0.24 : skin.backdropOpacity
+        }
+
+        // Subtle audio-reactive stage wash on MVS & Lunar/Solunaria wings
+        Rectangle {
+            visible: root.showHomeScene && backend.ambientMode
+            anchors.fill: parent
+            opacity: 0.14 + (backend.audioMeter.active ? backend.audioMeter.bassLevel * 0.22 : 0.0)
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.36) }
+                GradientStop { position: 0.35; color: "transparent" }
+                GradientStop { position: 0.65; color: "transparent" }
+                GradientStop { position: 1.0; color: Qt.rgba(skin.secondaryColor.r, skin.secondaryColor.g, skin.secondaryColor.b, 0.32) }
+            }
+        }
+
+        // GPU-composited drifting atmospheric dust / starlight / gold embers / studio bokeh motes (~0% CPU)
+        Item {
+            id: atmosphereMotes
+            width: parent.width
+            height: parent.height
+            visible: root.showHomeScene && backend.ambientMode
+            x: -lunarScene.parallaxX * 0.65
+            y: -lunarScene.parallaxY * 0.65
+
+            Repeater {
+                model: 18
+
+                Rectangle {
+                    id: mote
+                    required property int index
+                    readonly property real seedA: ((index * 37 + 13) % 100) / 100.0
+                    readonly property real seedB: ((index * 61 + 29) % 100) / 100.0
+                    readonly property real moteSize: 2.0 + (index % 4) * 1.4
+                    width: moteSize
+                    height: moteSize
+                    radius: moteSize * 0.5
+                    color: (index % 3 === 0) ? skin.secondaryColor : theme.accentBright
+                    x: seedA * Math.max(1, atmosphereMotes.width)
+                    y: seedB * Math.max(1, atmosphereMotes.height)
+                    opacity: 0.08 + (index % 5) * 0.06
+
+                    SequentialAnimation on y {
+                        running: atmosphereMotes.visible
+                        loops: Animation.Infinite
+                        NumberAnimation {
+                            to: Math.max(0, mote.seedB * Math.max(1, atmosphereMotes.height) - (26 + (mote.index % 5) * 12))
+                            duration: 7000 + (mote.index % 6) * 1900
+                            easing.type: Easing.InOutSine
+                        }
+                        NumberAnimation {
+                            to: mote.seedB * Math.max(1, atmosphereMotes.height) + (14 + (mote.index % 4) * 8)
+                            duration: 7000 + (mote.index % 6) * 1900
+                            easing.type: Easing.InOutSine
+                        }
+                    }
+
+                    SequentialAnimation on opacity {
+                        running: atmosphereMotes.visible
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.38; duration: 2400 + (mote.index % 5) * 700; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 0.06; duration: 2400 + (mote.index % 5) * 700; easing.type: Easing.InOutSine }
+                    }
+                }
+            }
         }
 
         // Living Mandelbrot micro-detail cosmic aurora shimmering subtly right through
@@ -252,8 +358,8 @@ Item {
             visible: root.showHomeScene && skin.flagEnabled
             running: visible && backend.ambientMode
             source: skin.flagArtUrl
-            x: root.bgX + root.bgW * skin.flagX
-            y: root.bgY + root.bgH * skin.flagY
+            x: root.bgX + root.bgW * skin.flagX + lunarScene.parallaxX * 1.15
+            y: root.bgY + root.bgH * skin.flagY + lunarScene.parallaxY * 1.15
             width: root.bgW * skin.flagWidth
             height: root.bgH * skin.flagHeight
             amplitude: skin.flagAmplitude
@@ -509,6 +615,11 @@ Item {
         height: root.videoInHome ? root.tvH : root.height
         z: root.videoInHome ? 6 : 2
 
+        Behavior on x { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
+        Behavior on y { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
+        Behavior on width { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
+        Behavior on height { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
+
         // Subtle 3D Y-axis perspective tilt so the floating TV faces the watcher on wide screens!
         transform: Rotation {
             origin.x: videoFrame.width * 0.5
@@ -742,20 +853,29 @@ Item {
                     id: ambientVideoSource
                     visible: false
                     sourceItem: stageVideoOutput
-                    live: backend.ambientMode && stageVideoOutput.visible
+                    live: !root.compactShell && (backend.ambientMode || backend.aspectMode === 0) && stageVideoOutput.visible
                     textureSize: Qt.size(160, 90)
                 }
 
+                // Ambient Cinema Edge: fills non-16:9 desktop margins (e.g. 3:2, 16:10, ultrawide, tiled)
+                // with a soft, GPU-blurred real-time color bleed from the live video instead of dead black bars!
                 MultiEffect {
                     anchors.fill: parent
-                    anchors.margins: root.videoInHome ? -40 : -32
+                    anchors.margins: root.videoInHome ? -44 : 0
                     source: ambientVideoSource
-                    visible: backend.ambientMode && !root.compactShell
+                    visible: !root.compactShell && (root.videoInHome ? backend.ambientMode : (backend.aspectMode === 0))
                     blurEnabled: true
                     blur: 1.0
-                    blurMax: 32
-                    saturation: root.videoInHome ? 0.55 : 0.35
-                    opacity: root.videoInHome ? 0.65 : 0.42
+                    blurMax: root.videoInHome ? 36 : 64
+                    saturation: root.videoInHome ? 0.55 : 0.38
+                    opacity: root.videoInHome ? 0.65 : 0.58
+                }
+
+                // Subtle dark cinema veil over the Ambient Cinema Edge so the crisp 16:9 frame pops
+                Rectangle {
+                    anchors.fill: parent
+                    visible: !root.compactShell && !root.videoInHome && backend.aspectMode === 0
+                    color: Qt.rgba(theme.chassis.r, theme.chassis.g, theme.chassis.b, 0.42)
                 }
 
                 Item {
@@ -766,7 +886,7 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 12
+                        radius: skin.tvBezelRadius > 0 ? skin.tvBezelRadius : 12
                         color: "#ffffff"
                     }
                 }
@@ -783,7 +903,7 @@ Item {
                     VideoOutput {
                         id: stageVideoOutput
                         anchors.fill: parent
-                        fillMode: (root.videoInHome || root.compactShell || backend.fillScreen)
+                        fillMode: (root.videoInHome || root.compactShell || backend.aspectMode === 1)
                                   ? VideoOutput.PreserveAspectCrop
                                   : VideoOutput.PreserveAspectFit
                     }
@@ -955,7 +1075,7 @@ Item {
                 interval: 2600
                 repeat: false
                 onTriggered: {
-                    if (root.compactShell && !inlineScrubber.pressed && !inlineVolumeCtrl.dragging)
+                    if ((root.compactShell || root.videoInHome) && !inlineScrubber.pressed && !inlineVolumeCtrl.dragging)
                         playerBezel.compactMotionActive = false
                 }
             }
@@ -965,7 +1085,7 @@ Item {
             readonly property bool showPlayerControls: {
                 if (arrivalPulseTimer.running || inlineScrubber.pressed || inlineVolumeCtrl.dragging || pausedVisible)
                     return true
-                if (root.compactShell)
+                if (root.compactShell || root.videoInHome)
                     return (tvHover.hovered || pointerInside || playerHoverGrace.running)
                            && (compactMotionActive || playerHoverGrace.running || !backend.autoHideHud)
                 return tvHover.hovered || pointerInside || playerHoverGrace.running
@@ -995,9 +1115,13 @@ Item {
                 enabled: root.inlinePlayerControls
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: root.compactShell ? Qt.OpenHandCursor : Qt.PointingHandCursor
+                cursorShape: (!playerBezel.showPlayerControls && backend.autoHideHud && root.isPlaying && !root.compactShell)
+                             ? Qt.BlankCursor
+                             : (root.compactShell ? Qt.OpenHandCursor : Qt.PointingHandCursor)
                 onEntered: {
                     playerBezel.pointerInside = true
+                    playerBezel.compactMotionActive = true
+                    playerIdleTimer.restart()
                     playerHoverGrace.stop()
                 }
                 onExited: {
@@ -1013,13 +1137,15 @@ Item {
                     pressX = mouse.x
                     pressY = mouse.y
                     dragStarted = false
-                    if (root.compactShell && mouse.button === Qt.LeftButton) {
+                    if ((root.compactShell || root.videoInHome) && mouse.button === Qt.LeftButton) {
                         playerBezel.pointerInside = true
                         playerBezel.compactMotionActive = true
                         playerIdleTimer.restart()
                     }
                 }
                 onPositionChanged: function(mouse) {
+                    playerBezel.compactMotionActive = true
+                    playerIdleTimer.restart()
                     if (root.compactShell && pressed && !dragStarted && (mouse.buttons & Qt.LeftButton)) {
                         const dx = mouse.x - pressX
                         const dy = mouse.y - pressY
@@ -1461,7 +1587,7 @@ Item {
                         if (hovered) {
                             playerHoverGrace.stop()
                             playerBezel.compactMotionActive = true
-                            if (root.compactShell)
+                            if (root.compactShell || root.videoInHome)
                                 playerIdleTimer.restart()
                         } else {
                             playerIdleTimer.stop()
@@ -1478,7 +1604,7 @@ Item {
                         playerBezel.pointerInside = true
                         playerBezel.compactMotionActive = true
                         playerHoverGrace.stop()
-                        if (root.compactShell)
+                        if (root.compactShell || root.videoInHome)
                             playerIdleTimer.restart()
                     }
                 }

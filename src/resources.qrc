@@ -26,6 +26,9 @@
     <file>views/ViewfinderHud.qml</file>
     <file>views/ControlDeckBar.qml</file>
     <file>views/InspectorPanel.qml</file>
+    <file>views/LiquidNavDock.qml</file>
+    <file>views/PlayerStageHud.qml</file>
+    <file>views/LiquidGlassDrawer.qml</file>
     <file>views/CinemaStage.qml</file>
     <file>views/FloatingHud.qml</file>
     <file>views/ChannelDrawer.qml</file>
@@ -88,6 +91,8 @@
     <file alias="home.svg">../assets/icons/home.svg</file>
     <file alias="eye-off.svg">../assets/icons/eye-off.svg</file>
     <file alias="eye.svg">../assets/icons/eye.svg</file>
+    <file alias="pin.svg">../assets/icons/pin.svg</file>
+    <file alias="compass.svg">../assets/icons/compass.svg</file>
   </qresource>
   <qresource prefix="/brand">
     <file alias="aimvc-moon-hero.jpg">../assets/brand/aimvc-moon-hero.jpg</file>

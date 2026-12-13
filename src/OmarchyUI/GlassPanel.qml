@@ -7,11 +7,15 @@ Item {
     id: root
 
     property Item backdropSource: null
-    property real blurAmount: 0.55
+    property real blurAmount: 0.62
+    property real backdropSaturation: 0.24
+    property int backdropBlurMax: 44
     property color fillColor: theme.glassFill
     property color borderColor: theme.glassBorder
     property int cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 12
     property bool elevated: true
+    property bool liquidRim: true
+    property real rimOpacity: theme.light ? 0.40 : 0.16
 
     default property alias content: innerContainer.data
 
@@ -31,11 +35,11 @@ Item {
         source: shadowSource
         visible: root.elevated
         shadowEnabled: true
-        shadowColor: theme.light ? "#16000000" : "#66000000"
-        shadowBlur: 0.9
-        shadowVerticalOffset: theme.light ? 6 : 8
+        shadowColor: theme.light ? "#16000000" : "#78000000"
+        shadowBlur: 0.95
+        shadowVerticalOffset: theme.light ? 6 : 10
         shadowHorizontalOffset: 0
-        opacity: theme.light ? 0.55 : 0.75
+        opacity: theme.light ? 0.55 : 0.80
     }
 
     Rectangle {
@@ -52,7 +56,7 @@ Item {
             id: capturedBackdrop
             visible: false
             sourceItem: root.backdropSource
-            live: root.visible && root.backdropSource !== null
+            live: root.visible && root.backdropSource !== null && root.opacity > 0.02
             recursive: false
             textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.5)), Math.max(1, Math.round(root.height * 0.5)))
             sourceRect: {
@@ -73,8 +77,8 @@ Item {
             visible: root.backdropSource !== null
             blurEnabled: true
             blur: root.blurAmount
-            blurMax: 32
-            saturation: 0.15
+            blurMax: root.backdropBlurMax
+            saturation: root.backdropSaturation
             maskEnabled: root.cornerRadius > 0
             maskSource: shadowSource
         }
@@ -89,15 +93,29 @@ Item {
             visible: root.backdropSource !== null
         }
 
-        // Subtle top-edge luminous specular highlight.
+        // Liquid Glass specular crown & subtle vertical refraction gradient.
         Rectangle {
+            visible: root.liquidRim
+            anchors.fill: parent
+            radius: root.cornerRadius
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, root.rimOpacity * 0.42) }
+                GradientStop { position: 0.16; color: Qt.rgba(1, 1, 1, 0.0) }
+                GradientStop { position: 0.88; color: Qt.rgba(0, 0, 0, 0.0) }
+                GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, root.rimOpacity * 0.18) }
+            }
+        }
+
+        // Crisp 1px top-edge specular glint.
+        Rectangle {
+            visible: root.liquidRim
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.leftMargin: root.cornerRadius > 0 ? root.cornerRadius * 0.5 : 0
-            anchors.rightMargin: root.cornerRadius > 0 ? root.cornerRadius * 0.5 : 0
+            anchors.leftMargin: root.cornerRadius > 0 ? Math.min(parent.width * 0.35, root.cornerRadius * 0.6) : 0
+            anchors.rightMargin: root.cornerRadius > 0 ? Math.min(parent.width * 0.35, root.cornerRadius * 0.6) : 0
             height: 1
-            color: theme.light ? "#66ffffff" : "#22ffffff"
+            color: Qt.rgba(1, 1, 1, root.rimOpacity)
         }
 
         Item {
