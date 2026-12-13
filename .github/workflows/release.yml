@@ -68,12 +68,12 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    container: fedora:41
+    container: fedora:43
     steps:
       - name: Install Qt 6.8+ & build dependencies
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            git gcc-c++ cmake pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar \
+            git gcc-c++ cmake pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar shadow-utils \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel \
             qt6-qtsvg-devel qt6-qtwayland-devel
 
@@ -86,10 +86,10 @@ jobs:
 
       - name: Build & run full test suite
         run: |
-          cd omarchy-rocks
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit"
-          cmake --build build -j"$(nproc)"
-          dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V
+          useradd -m builder
+          chown -R builder omarchy-rocks omarchy-kit
+          su builder -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
+          su builder -c 'cd omarchy-rocks && dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
 
       - name: Package release tarball
         run: |
