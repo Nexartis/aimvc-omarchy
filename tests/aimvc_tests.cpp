@@ -2931,6 +2931,98 @@ private slots:
         QVERIFY(!okResp.contains("seg-16.ts"));
         QVERIFY(okResp.contains("seg-19.ts"));
 
+        // Rotating a master-playlist slot refreshes active registered variant endpoints automatically.
+        int masterOldHits = 0;
+        int masterNewHits = 0;
+        int renditionOldHits = 0;
+        int renditionNewHits = 0;
+        QTcpServer masterOrigin;
+        QVERIFY(masterOrigin.listen(QHostAddress::LocalHost, 0));
+        QObject::connect(&masterOrigin, &QTcpServer::newConnection, &masterOrigin, [&]() {
+            while (QTcpSocket *s = masterOrigin.nextPendingConnection()) {
+                QObject::connect(s, &QTcpSocket::readyRead, s, [&, s] {
+                    const QByteArray req = s->readAll();
+                    const QByteArray firstLine = req.split('\n').value(0);
+                    const QList<QByteArray> parts = firstLine.split(' ');
+                    const QByteArray reqPath = parts.size() >= 2 ? parts.at(1) : QByteArray();
+                    QByteArray body;
+                    if (reqPath == "/master.m3u8?sid=old") {
+                        ++masterOldHits;
+                        body = "#EXTM3U\n#EXT-X-VERSION:3\n"
+                               "#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720\n"
+                               "/rendition.m3u8?sid=old\n";
+                    } else if (reqPath == "/rendition.m3u8?sid=old") {
+                        ++renditionOldHits;
+                        body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:1\n"
+                               "#EXTINF:3.0,\nseg_old_1.ts\n#EXTINF:3.0,\nseg_old_2.ts\n";
+                    } else if (reqPath == "/master.m3u8?sid=new") {
+                        ++masterNewHits;
+                        body = "#EXTM3U\n#EXT-X-VERSION:3\n"
+                               "#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720\n"
+                               "/rendition.m3u8?sid=new\n";
+                    } else if (reqPath == "/rendition.m3u8?sid=new") {
+                        ++renditionNewHits;
+                        body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:1\n"
+                               "#EXTINF:3.0,\nseg_new_1.ts\n#EXTINF:3.0,\nseg_new_2.ts\n";
+                    }
+                    const int status = body.isEmpty() ? 404 : 200;
+                    const QByteArray resp = "HTTP/1.1 " + QByteArray::number(status)
+                                            + (status == 200 ? " OK" : " Not Found")
+                                            + "\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: "
+                                            + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                    s->write(resp);
+                    s->disconnectFromHost();
+                });
+                QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+
+        const QUrl masterOldUrl(
+            QStringLiteral("http://127.0.0.1:%1/master.m3u8?sid=old").arg(masterOrigin.serverPort()));
+        const QUrl masterNewUrl(
+            QStringLiteral("http://127.0.0.1:%1/master.m3u8?sid=new").arg(masterOrigin.serverPort()));
+        const QUrl rotSlotUrl = proxy.registerStream(QStringLiteral("rot1"), masterOldUrl, /*allowLoopback=*/true);
+        QVERIFY(rotSlotUrl.isValid());
+
+        const QByteArray masterResp = rawReq(
+            "GET " + rotSlotUrl.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(masterResp.startsWith("HTTP/1.1 200"));
+        QRegularExpression varRe(QStringLiteral("(http://127\\.0\\.0\\.1:\\d+(/hls/[^/\\s]+/variant/[^/\\s]+\\.m3u8))"));
+        const QRegularExpressionMatch varMatch = varRe.match(QString::fromUtf8(masterResp));
+        QVERIFY(varMatch.hasMatch());
+        const QByteArray variantPath = varMatch.captured(2).toUtf8();
+
+        const QByteArray varOldResp = rawReq(
+            "GET " + variantPath + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(varOldResp.startsWith("HTTP/1.1 200"));
+        QVERIFY(varOldResp.contains("seg_old_1.ts"));
+        QCOMPARE(masterOldHits, 1);
+        QCOMPARE(renditionOldHits, 1);
+
+        // Rotate the slot session URL without changing the proxy slot ID; reloads on the same variant URL
+        // automatically refresh against the new master playlist once and hit the new rendition directly after.
+        const QUrl rotatedSlotUrl = proxy.registerStream(QStringLiteral("rot1"), masterNewUrl, /*allowLoopback=*/true);
+        QCOMPARE(rotatedSlotUrl, rotSlotUrl);
+
+        const QByteArray varNewResp1 = rawReq(
+            "GET " + variantPath + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(varNewResp1.startsWith("HTTP/1.1 200"));
+        QVERIFY(varNewResp1.contains("seg_new_1.ts"));
+        QVERIFY(!varNewResp1.contains("seg_old_1.ts"));
+        QCOMPARE(masterNewHits, 1);
+        QCOMPARE(renditionNewHits, 1);
+
+        const QByteArray varNewResp2 = rawReq(
+            "GET " + variantPath + " HTTP/1.1\r\nHost: 127.0.0.1:"
+            + QByteArray::number(proxy.port()) + "\r\n\r\n");
+        QVERIFY(varNewResp2.startsWith("HTTP/1.1 200"));
+        QVERIFY(varNewResp2.contains("seg_new_1.ts"));
+        QCOMPARE(masterNewHits, 1);
+        QCOMPARE(renditionNewHits, 2);
+
         // 6. Enriched `bezz_get_state` telemetry & duplicate smart-channel ID deduplication on load.
         QTemporaryDir cfgDir, stDir, dataDir;
         QVERIFY(write(cfgDir.filePath("smart-channels.json"),
