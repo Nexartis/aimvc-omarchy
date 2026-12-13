@@ -307,7 +307,7 @@ code {
 	display: block;
 }
 
-.reduced-motion-img {
+.hero__media-card img.reduced-motion-img {
 	display: none;
 }
 
@@ -315,7 +315,7 @@ code {
 	.hero__media-card video {
 		display: none;
 	}
-	.reduced-motion-img {
+	.hero__media-card img.reduced-motion-img {
 		display: block;
 	}
 }
