@@ -81,7 +81,7 @@ const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
 	'Access-Control-Allow-Headers':
-		'Content-Type, Authorization, X-Seed-Key, X-AIMVC-Device-Id, X-AIMVC-Creator-Did, Mcp-Session-Id',
+		'Content-Type, Authorization, X-Seed-Key, X-Omarchy-Rocks-Device-Id, X-Omarchy-Rocks-Creator-Did, X-AIMVC-Device-Id, X-AIMVC-Creator-Did, Mcp-Session-Id',
 	'Access-Control-Max-Age': '86400'
 };
 
@@ -1129,8 +1129,11 @@ async function handleMcpRequest(request: Request, env: Env, ip: string): Promise
 			ip,
 			authHeader: request.headers.get('Authorization'),
 			seedKey: request.headers.get('X-Seed-Key'),
-			deviceIdHeader: request.headers.get('X-AIMVC-Device-Id'),
-			creatorDidHeader: request.headers.get('X-AIMVC-Creator-Did')
+			deviceIdHeader:
+				request.headers.get('X-Omarchy-Rocks-Device-Id') ?? request.headers.get('X-AIMVC-Device-Id'),
+			creatorDidHeader:
+				request.headers.get('X-Omarchy-Rocks-Creator-Did') ??
+				request.headers.get('X-AIMVC-Creator-Did')
 		};
 
 		let toolResult: unknown;
@@ -1244,8 +1247,11 @@ export default {
 			ip,
 			authHeader: request.headers.get('Authorization'),
 			seedKey: request.headers.get('X-Seed-Key'),
-			deviceIdHeader: request.headers.get('X-AIMVC-Device-Id'),
-			creatorDidHeader: request.headers.get('X-AIMVC-Creator-Did')
+			deviceIdHeader:
+				request.headers.get('X-Omarchy-Rocks-Device-Id') ?? request.headers.get('X-AIMVC-Device-Id'),
+			creatorDidHeader:
+				request.headers.get('X-Omarchy-Rocks-Creator-Did') ??
+				request.headers.get('X-AIMVC-Creator-Did')
 		};
 
 		// Root info card

@@ -175,6 +175,8 @@ int runDaemonCli(int argc, char *argv[]) {
         opts.lockDir = identity.readEnv(QStringLiteral("PRIVACY_LOCK_DIR"));
     if (!parser.value(ctxOpt).trimmed().isEmpty())
         opts.activeContextId = parser.value(ctxOpt).trimmed();
+    if (!opts.extraTrustedUiBinaries.contains(identity.appId))
+        opts.extraTrustedUiBinaries << identity.appId;
 
     RocksDaemon daemon;
     QString err;

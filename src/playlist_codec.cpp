@@ -195,11 +195,12 @@ PlaylistDecodeResult PlaylistCodec::decodeShareUri(const QString &uri) {
     const QUrl parsed(trimmed);
     const QString scheme = parsed.scheme().toLower();
     const bool validScheme = (scheme == QStringLiteral("omarchy-rocks")
+                              || scheme == QStringLiteral("omarchyrocks")
                               || scheme == QStringLiteral("aimvc")
                               || scheme == QStringLiteral("omarchytv"));
     if (!parsed.isValid() || !validScheme
         || parsed.host().compare(QStringLiteral("playlist"), Qt::CaseInsensitive) != 0) {
-        out.error = QStringLiteral("Not a valid omarchy-rocks://, aimvc://, or omarchytv:// playlist link");
+        out.error = QStringLiteral("Not a valid omarchy-rocks://, omarchyrocks://, aimvc://, or omarchytv:// playlist link");
         return out;
     }
 

@@ -6,7 +6,7 @@
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/Nexartis/aimvc-omarchy/master/scripts/install.sh | bash
-#   ./scripts/install.sh [--system] [--from-source] [--version v0.6.0] [--skip-deps] [--skip-checksum]
+#   ./scripts/install.sh [--system] [--from-source] [--version v2.1.0] [--skip-deps] [--skip-checksum]
 
 set -euo pipefail
 
@@ -86,7 +86,7 @@ install_deps_hint() {
   fi
   if [[ "$IS_ARCH" -eq 1 ]] && command -v pacman >/dev/null 2>&1; then
     local missing=()
-    for pkg in openssl qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland yt-dlp; do
+    for pkg in openssl sqlcipher zlib qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland yt-dlp; do
       pacman -Qi "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
     done
     if [[ ${#missing[@]} -gt 0 ]]; then
@@ -114,7 +114,7 @@ build_from_source() {
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
   local src_dir="${TMPDIR_WORK}/src"
   mkdir -p "$src_dir"
-  local tag_try="${REQUESTED_VERSION:-${TAG:-v0.6.0}}"
+  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.1.0}}"
   local ver_try="${tag_try#v}"
   local src_archive="omarchy-rocks-${ver_try}-src.tar.gz"
   if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then

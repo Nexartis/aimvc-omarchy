@@ -80,6 +80,7 @@ class BezzController : public QObject {
     Q_PROPERTY(bool privacyShieldActive READ privacyShieldActive NOTIFY privacyShieldActiveChanged)
     Q_PROPERTY(QString privacyEffectiveTier READ privacyEffectiveTier NOTIFY privacyShieldActiveChanged)
     Q_PROPERTY(QString privacyShieldReason READ privacyShieldReason NOTIFY privacyShieldActiveChanged)
+    Q_PROPERTY(QString privacyShieldError READ privacyShieldError NOTIFY privacyShieldActiveChanged)
     Q_PROPERTY(QVariantList activeGrants READ activeGrants NOTIFY trustStateChanged)
     Q_PROPERTY(QVariantMap agentCardSummary READ agentCardSummary NOTIFY trustStateChanged)
     Q_PROPERTY(QString agentsManifestPath READ agentsManifestPath NOTIFY trustStateChanged)
@@ -142,6 +143,7 @@ public:
     bool privacyShieldActive() const { return m_privacyShieldActive; }
     QString privacyEffectiveTier() const { return m_privacyEffectiveTier; }
     QString privacyShieldReason() const { return m_privacyShieldReason; }
+    QString privacyShieldError() const { return m_privacyShieldError; }
     QVariantList activeGrants() const { return m_activeGrants; }
     QVariantMap agentCardSummary() const { return m_agentCardSummary; }
     QString agentsManifestPath() const { return m_agentsManifestPath; }
@@ -192,6 +194,9 @@ public:
 
     // Trust, Mesh, RuntimeGrant, ExceptionGate & InlineElicitation APIs
     Q_INVOKABLE void refreshTrustState();
+    Q_INVOKABLE void enablePrivacyShield(const QString &tier = QStringLiteral("local_only"),
+                                         const QString &reason = QString());
+    Q_INVOKABLE void disablePrivacyShield();
     Q_INVOKABLE bool mintLocalRuntimeGrant(const QString &subjectId = QStringLiteral("mcp.sock"),
                                            const QString &capabilitiesCsv = QStringLiteral("mcp:read"),
                                            const QString &trustTier = QStringLiteral("T1"),
@@ -307,6 +312,7 @@ private:
     bool m_privacyShieldActive = false;
     QString m_privacyEffectiveTier = QStringLiteral("standard");
     QString m_privacyShieldReason = QStringLiteral("clear");
+    QString m_privacyShieldError;
     QVariantList m_activeGrants;
     QVariantMap m_agentCardSummary;
     QString m_agentsManifestPath;

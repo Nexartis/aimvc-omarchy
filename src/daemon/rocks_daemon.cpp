@@ -182,6 +182,8 @@ bool RocksDaemon::start(const RocksDaemonOptions &options, QString *errorOut) {
         m_options.lockDir = PrivacyShieldLock::defaultLockDir();
     if (m_options.activeContextId.trimmed().isEmpty())
         m_options.activeContextId = QStringLiteral("personal");
+    if (!m_options.extraTrustedUiBinaries.contains(m_identity.appId))
+        m_options.extraTrustedUiBinaries << m_identity.appId;
 
     m_options.runtimeDir = QDir::cleanPath(m_options.runtimeDir);
     if (!acquireSingleOwnerLock(errorOut))

@@ -2871,6 +2871,101 @@ void BezzController::refreshTrustState() {
     emit trustStateChanged();
 }
 
+void BezzController::enablePrivacyShield(const QString &tier, const QString &reason) {
+    using namespace OmarchyKit::AgentMesh;
+    using namespace OmarchyKit::Core;
+
+    const QString sockPath = MeshClient::resolveSocketPath(m_meshSocketPath);
+    if (sockPath.isEmpty() || !QFileInfo::exists(sockPath)) {
+        m_privacyShieldError = tr("Omarchy Mesh daemon is not running");
+        emit privacyShieldActiveChanged();
+        emit trustStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_privacyShieldError, QStringLiteral("warning"));
+        return;
+    }
+
+    const PrivacyTier parsedTier = parsePrivacyTier(tier.trimmed().isEmpty() ? QStringLiteral("local_only") : tier.trimmed());
+    const QString cleanReason = reason.trimmed().left(256);
+
+    QString err;
+    MeshClient client(sockPath);
+    QJsonObject rpcResp;
+    if (cleanReason.isEmpty()) {
+        rpcResp = client.enablePrivacyShield(m_identity.appId, QStringLiteral("personal"), parsedTier, 1000, &err);
+    } else {
+        rpcResp = client.call(
+            QStringLiteral("privacy.shield.enable"),
+            QJsonObject{
+                {QStringLiteral("shield_id"), m_identity.appId},
+                {QStringLiteral("context_id"), QStringLiteral("personal")},
+                {QStringLiteral("tier"), privacyTierToString(parsedTier)},
+                {QStringLiteral("reason"), cleanReason},
+            },
+            1000,
+            &err);
+    }
+
+    if (!err.isEmpty() || rpcResp.isEmpty() || rpcResp.contains(QStringLiteral("error"))) {
+        const QString rpcErr = rpcResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString().trimmed();
+        m_privacyShieldError = !rpcErr.isEmpty()
+                                   ? rpcErr
+                                   : (!err.isEmpty() ? err : tr("Mesh daemon refused Privacy Shield activation"));
+        emit privacyShieldActiveChanged();
+        emit trustStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_privacyShieldError, QStringLiteral("warning"));
+        return;
+    }
+
+    const bool hadError = !m_privacyShieldError.isEmpty();
+    m_privacyShieldError.clear();
+    const bool wasActive = m_privacyShieldActive;
+    refreshTrustState();
+    if (hadError && wasActive == m_privacyShieldActive)
+        emit privacyShieldActiveChanged();
+    if (m_backend)
+        m_backend->showToast(tr("Privacy Shield enabled"), QStringLiteral("success"));
+}
+
+void BezzController::disablePrivacyShield() {
+    using namespace OmarchyKit::AgentMesh;
+
+    const QString sockPath = MeshClient::resolveSocketPath(m_meshSocketPath);
+    if (sockPath.isEmpty() || !QFileInfo::exists(sockPath)) {
+        m_privacyShieldError = tr("Omarchy Mesh daemon is not running");
+        emit privacyShieldActiveChanged();
+        emit trustStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_privacyShieldError, QStringLiteral("warning"));
+        return;
+    }
+
+    QString err;
+    MeshClient client(sockPath);
+    const QJsonObject rpcResp = client.disablePrivacyShield(m_identity.appId, 1000, &err);
+    if (!err.isEmpty() || rpcResp.isEmpty() || rpcResp.contains(QStringLiteral("error"))) {
+        const QString rpcErr = rpcResp.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString().trimmed();
+        m_privacyShieldError = !rpcErr.isEmpty()
+                                   ? rpcErr
+                                   : (!err.isEmpty() ? err : tr("Mesh daemon refused Privacy Shield deactivation"));
+        emit privacyShieldActiveChanged();
+        emit trustStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_privacyShieldError, QStringLiteral("warning"));
+        return;
+    }
+
+    const bool hadError = !m_privacyShieldError.isEmpty();
+    m_privacyShieldError.clear();
+    const bool wasActive = m_privacyShieldActive;
+    refreshTrustState();
+    if (hadError && wasActive == m_privacyShieldActive)
+        emit privacyShieldActiveChanged();
+    if (m_backend)
+        m_backend->showToast(tr("Privacy Shield disabled"), QStringLiteral("success"));
+}
+
 bool BezzController::mintLocalRuntimeGrant(const QString &subjectId, const QString &capabilitiesCsv,
                                            const QString &trustTier, const QString &missionId) {
     QStringList caps;

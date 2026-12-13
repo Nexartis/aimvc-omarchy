@@ -34,8 +34,8 @@ constexpr const char *kEnrollPollPath = "/api/omarchy/v1/enroll/poll";
 constexpr const char *kEnrollRevokePath = "/api/omarchy/v1/enroll/revoke";
 constexpr const char *kNowPlayingPath = "/api/broadcasts/schedule/weekly/now-playing";
 constexpr const char *kWeeklySchedulePath = "/api/broadcasts/schedule/weekly";
-constexpr const char *kUserAgent = "OmarchyRocks/0.6.0";
-constexpr const char *kAppVersion = "0.6.0";
+constexpr const char *kUserAgent = "OmarchyRocks/2.1.0";
+constexpr const char *kAppVersion = "2.1.0";
 constexpr int kRequestTimeoutMs = 8000;
 constexpr qint64 kRebootstrapDebounceMs = 3000;
 constexpr int kMaxMvcRetries = 2;
@@ -2634,6 +2634,7 @@ bool Backend::previewImportFromString(const QString &uriOrPath) {
     QString sourceSummary;
 
     if (input.startsWith(QStringLiteral("omarchy-rocks://"), Qt::CaseInsensitive)
+        || input.startsWith(QStringLiteral("omarchyrocks://"), Qt::CaseInsensitive)
         || input.startsWith(QStringLiteral("omarchytv://"), Qt::CaseInsensitive)
         || input.startsWith(QStringLiteral("aimvc://"), Qt::CaseInsensitive)) {
         decoded = PlaylistCodec::decodeShareUri(input);

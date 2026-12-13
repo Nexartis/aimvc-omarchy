@@ -74,29 +74,42 @@ private:
     struct UpstreamEntry {
         QUrl url;
         bool allowLoopback = false;
+        quint64 revision = 0;        // used by m_slots (slot revision) and m_variants (parent slot revision when resolved)
+        QString parentSlotId;        // non-empty for variants discovered from a registered slot
+        int variantIndex = -1;       // 0-based order in the parent slot's master playlist
     };
 
     struct WarmEntry {
         QByteArray manifest;
+        QUrl effectiveUrl;
         qint64 cachedAtMs = 0;
     };
 
     void handleNewConnection();
     void handleHttpRequest(QTcpSocket *socket, const QByteArray &rawRequest);
     void fetchUpstreamManifest(QPointer<QTcpSocket> sockGuard, const QUrl &targetUrl,
-                               bool allowLoopback, bool headOnly, int redirectsRemaining);
+                               bool allowLoopback, bool headOnly, int redirectsRemaining,
+                               const QString &slotId = QString(), quint64 slotRevision = 0);
+    void refreshSlotAndServeVariant(QPointer<QTcpSocket> sockGuard, const QString &slotId,
+                                    const QString &requestedVarId, int requestedVariantIndex,
+                                    bool headOnly, int redirectsRemaining,
+                                    const QUrl &overrideUrl = QUrl(), bool hasOverrideLoopback = false,
+                                    bool overrideLoopback = false, quint64 expectedSlotRevision = 0);
     void warmManifestHop(const QUrl &targetUrl, const QString &inFlightKey, bool allowLoopback,
                          int redirectsRemaining, bool warmFirstVariant);
-    void putWarmManifest(const QString &key, const QByteArray &manifest);
+    void putWarmManifest(const QString &key, const QByteArray &manifest, const QUrl &effectiveUrl);
     void sendResponse(QTcpSocket *socket, int statusCode, const QByteArray &reason,
                       const QByteArray &contentType, const QByteArray &body, bool headOnly = false);
-    QString registerVariantUrl(const QUrl &variantUrl, bool allowLoopback);
+    QString registerVariantUrl(const QUrl &variantUrl, bool allowLoopback,
+                               const QString &parentSlotId = QString(), int variantIndex = -1,
+                               quint64 slotRevision = 0);
 
     QTcpServer m_server;
     QNetworkAccessManager m_network;
     QByteArray m_token;
     QHash<QString, UpstreamEntry> m_slots;
     QQueue<QString> m_slotOrder;
+    QHash<QString, QList<QString>> m_slotVariants;
     QHash<QString, UpstreamEntry> m_variants;
     QHash<QString, QString> m_variantUrlToId;
     QQueue<QString> m_variantOrder;
@@ -106,4 +119,5 @@ private:
     QSet<QTcpSocket *> m_activeSockets;
     QSet<QNetworkReply *> m_activeReplies;
     int m_nextVariantSeq = 0;
+    quint64 m_nextSlotRevision = 0;
 };

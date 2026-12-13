@@ -1231,7 +1231,8 @@ Basic.ApplicationWindow {
             if (val.length === 0)
                 return
             addSheet.close()
-            if (val.startsWith("omarchy-rocks://") || val.startsWith("omarchytv://") || val.startsWith("aimvc://") || val.endsWith(".json")) {
+            const lowerVal = val.toLowerCase()
+            if (lowerVal.startsWith("omarchy-rocks://") || lowerVal.startsWith("omarchyrocks://") || lowerVal.startsWith("omarchytv://") || lowerVal.startsWith("aimvc://") || lowerVal.endsWith(".json")) {
                 backend.previewImportFromString(val)
             } else {
                 backend.addM3uPlaylist(val)

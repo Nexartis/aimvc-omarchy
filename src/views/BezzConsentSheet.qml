@@ -541,6 +541,21 @@ ModalSheet {
                     }
 
                     KitUI.ActionButton {
+                        objectName: "privacyShieldToggleBtn"
+                        variant: bezz.privacyShieldActive ? "danger" : "primary"
+                        text: bezz.privacyShieldActive ? qsTr("Disable Shield") : qsTr("Enable Shield")
+                        implicitHeight: 26
+                        leftPadding: 10
+                        rightPadding: 10
+                        onClicked: {
+                            if (bezz.privacyShieldActive)
+                                bezz.disablePrivacyShield()
+                            else
+                                bezz.enablePrivacyShield("local_only", "operator_toggle")
+                        }
+                    }
+
+                    KitUI.ActionButton {
                         variant: "subtle"
                         text: qsTr("Refresh")
                         implicitHeight: 26
@@ -548,6 +563,17 @@ ModalSheet {
                         rightPadding: 10
                         onClicked: bezz.refreshTrustState()
                     }
+                }
+
+                Text {
+                    visible: (bezz.privacyShieldError || "").length > 0
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: bezz.privacyShieldError
+                    font.family: KitUI.Tokens.sansFamily
+                    font.pixelSize: KitUI.Tokens.fontCaption
+                    color: KitUI.Tokens.warningColor
+                    wrapMode: Text.WordWrap
                 }
             }
         }

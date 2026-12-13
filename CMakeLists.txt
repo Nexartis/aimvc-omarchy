@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omarchy-rocks VERSION 0.6.0 LANGUAGES CXX)
+project(omarchy-rocks VERSION 2.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -180,6 +180,20 @@ install(CODE "
 install(FILES share/omarchy-rocks.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/omarchy-rocks.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES share/omarchy-rocks.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES LICENSE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omarchy-rocks)
+install(FILES LICENSE NOTICE THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omarchy-rocks)
 install(DIRECTORY assets/preroll DESTINATION ${CMAKE_INSTALL_DATADIR}/omarchy-rocks)
 install(DIRECTORY assets/skins DESTINATION ${CMAKE_INSTALL_DATADIR}/omarchy-rocks)
+
+set(OMARCHY_ROCKS_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/omarchy-rocks")
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks.service.in
+  ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-rocks.service
+  @ONLY
+)
+install(FILES
+  ${CMAKE_CURRENT_BINARY_DIR}/systemd/omarchy-rocks.service
+  ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks-acp.socket
+  ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks-mcp.socket
+  ${CMAKE_CURRENT_SOURCE_DIR}/systemd/omarchy-rocks-control.socket
+  DESTINATION lib/systemd/user
+)

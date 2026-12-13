@@ -37,9 +37,14 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.6.0" date="2026-12-13">
+    <release version="2.1.0" date="2026-12-13">
       <description>
-        <p>Renamed to Omarchy Rocks with automatic non-destructive per-file XDG migration, self-healing MCP server registration, C++20 upgrade, and full backward compatibility for aimvc:// links and binaries.</p>
+        <p>Omarchy Rocks 2.1.0: renamed binary and XDG namespace with zero-breakage aimvc/aimvc-omarchy compatibility, C++20 and OmarchyKit integration, single-owner headless daemon (--daemon, acp, --mcp-bridge) with systemd user socket activation, bidirectional ACP v2 and dual-spec MCP (2025-11-25 and 2026-07-28) across 27 Bezz tools, Agents and Trust UI with Privacy Shield toggle, SQLCipher encrypted state store, and live HLS variant slot-rotation refresh.</p>
+      </description>
+    </release>
+    <release version="2.0.0" date="2026-12-12">
+      <description>
+        <p>Unified OCME multi-channel network discovery, Liquid Glass edge-to-edge cinema UX with 5-tier flowing right dock, Show Wheel deck switching, and loopback RFC 8216 live-edge HLS proxy.</p>
       </description>
     </release>
     <release version="0.5.1" date="2026-12-05">

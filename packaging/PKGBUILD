@@ -1,13 +1,15 @@
 # Maintainer: Tony Rose <tony@nexartis.com>
 pkgname=omarchy-rocks
-pkgver=0.6.0
+pkgver=2.1.0
 pkgrel=1
-pkgdesc="Omarchy Rocks — Native Linux cinema, 24/7 AI Music Video Channel, declarative skins, and Bezz personal VoD archive for Omarchy Linux"
+pkgdesc="Omarchy Rocks — Native Linux cinema, multi-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator for Omarchy Linux"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Nexartis/aimvc-omarchy"
 license=('MIT')
 depends=(
   'openssl'
+  'sqlcipher'
+  'zlib'
   'qt6-base'
   'qt6-declarative'
   'qt6-multimedia'
@@ -32,9 +34,14 @@ source=()
 
 build() {
   local src_root="${startdir}/.."
+  local extra_cmake_args=()
+  if [[ -f "${src_root}/../../omarchy-kit/CMakeLists.txt" ]]; then
+    extra_cmake_args+=("-DOMARCHYKIT_SOURCE_DIR=${src_root}/../../omarchy-kit")
+  fi
   cmake -S "${src_root}" -B "${srcdir}/build" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    "${extra_cmake_args[@]}"
   cmake --build "${srcdir}/build" -j"$(nproc)"
 }
 
@@ -43,5 +50,8 @@ check() {
 }
 
 package() {
+  # Installs omarchy-rocks binary, aimvc/aimvc-omarchy compat symlinks, desktop/metainfo/icon,
+  # licenses (LICENSE, NOTICE, THIRD_PARTY_LICENSES.md), skins/prerolls, and systemd user units
+  # (/usr/lib/systemd/user/omarchy-rocks.{service,-acp.socket,-mcp.socket,-control.socket}).
   DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
 }

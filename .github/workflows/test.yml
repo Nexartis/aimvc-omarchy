@@ -20,45 +20,72 @@ jobs:
       - name: Install build and Qt 6 dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake dbus openssl \
+            git base-devel cmake dbus openssl sqlcipher zlib \
+            desktop-file-utils appstream \
             qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
             qt6-svg qt6-wayland
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: aimvc-omarchy
+
+      # OmarchyKit sibling checkout (resolved automatically by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Nexartis/omarchy-kit
+          path: omarchy-kit
+          token: ${{ secrets.OMARCHY_KIT_TOKEN || github.token }}
 
       - name: Set up unprivileged test user and locale
         run: |
           useradd -m tester
           groupadd other
           usermod -aG other tester
-          chown -R tester .
+          chown -R tester aimvc-omarchy omarchy-kit
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
       - name: Build
-        run: su tester -c bin/build
+        run: |
+          su tester -c 'cd aimvc-omarchy && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
 
       - name: Run unit, security, i18n, and QML tests
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test -V'
+        run: su tester -c 'cd aimvc-omarchy && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
 
-      - name: Headless CLI and DESTDIR install smoke check
+      - name: Headless CLI, SQLCipher link, and DESTDIR install smoke check
         run: |
-          su tester -c './build/aimvc --version'
-          su tester -c './build/aimvc --help >/dev/null'
-          DESTDIR=/tmp/aimvc-stage cmake --install build --prefix /usr
-          test -x /tmp/aimvc-stage/usr/bin/aimvc
-          test -L /tmp/aimvc-stage/usr/bin/aimvc-omarchy
-          test -f /tmp/aimvc-stage/usr/share/applications/aimvc.desktop
-          test -f /tmp/aimvc-stage/usr/share/metainfo/aimvc.metainfo.xml
-          test -f /tmp/aimvc-stage/usr/share/licenses/aimvc/LICENSE
-          test -f /tmp/aimvc-stage/usr/share/licenses/aimvc/THIRD_PARTY_LICENSES.md
-          test -f /tmp/aimvc-stage/usr/share/aimvc/preroll/preroll-catalog.json
-          test -f /tmp/aimvc-stage/usr/share/aimvc/skins/aimvc-lunar/skin.json
-          test -f /tmp/aimvc-stage/usr/share/aimvc/skins/solunaria/skin.json
+          cd aimvc-omarchy
+          su tester -c './build/omarchy-rocks --version'
+          su tester -c './build/omarchy-rocks --help >/dev/null'
+          ldd ./build/omarchy-rocks | grep -q 'libsqlcipher\.so'
+          if ldd ./build/omarchy-rocks | grep -q 'libsqlite3\.so'; then
+            echo "ERROR: libsqlite3.so must not be linked alongside libsqlcipher.so"
+            exit 1
+          fi
+          DESTDIR=/tmp/omarchy-rocks-stage cmake --install build --prefix /usr
+          test -x /tmp/omarchy-rocks-stage/usr/bin/omarchy-rocks
+          test -L /tmp/omarchy-rocks-stage/usr/bin/aimvc
+          test -L /tmp/omarchy-rocks-stage/usr/bin/aimvc-omarchy
+          test -f /tmp/omarchy-rocks-stage/usr/share/applications/omarchy-rocks.desktop
+          test -f /tmp/omarchy-rocks-stage/usr/share/metainfo/omarchy-rocks.metainfo.xml
+          test -f /tmp/omarchy-rocks-stage/usr/share/icons/hicolor/scalable/apps/omarchy-rocks.svg
+          test -f /tmp/omarchy-rocks-stage/usr/share/licenses/omarchy-rocks/LICENSE
+          test -f /tmp/omarchy-rocks-stage/usr/share/licenses/omarchy-rocks/NOTICE
+          test -f /tmp/omarchy-rocks-stage/usr/share/licenses/omarchy-rocks/THIRD_PARTY_LICENSES.md
+          test -f /tmp/omarchy-rocks-stage/usr/share/omarchy-rocks/preroll/preroll-catalog.json
+          test -f /tmp/omarchy-rocks-stage/usr/share/omarchy-rocks/skins/aimvc-lunar/skin.json
+          test -f /tmp/omarchy-rocks-stage/usr/share/omarchy-rocks/skins/solunaria/skin.json
+          test -f /tmp/omarchy-rocks-stage/usr/lib/systemd/user/omarchy-rocks.service
+          test -f /tmp/omarchy-rocks-stage/usr/lib/systemd/user/omarchy-rocks-acp.socket
+          test -f /tmp/omarchy-rocks-stage/usr/lib/systemd/user/omarchy-rocks-mcp.socket
+          test -f /tmp/omarchy-rocks-stage/usr/lib/systemd/user/omarchy-rocks-control.socket
+          desktop-file-validate /tmp/omarchy-rocks-stage/usr/share/applications/omarchy-rocks.desktop
+          appstreamcli validate --no-net /tmp/omarchy-rocks-stage/usr/share/metainfo/omarchy-rocks.metainfo.xml
 
       - name: Static QML lint check
         run: |
-          out="$(/usr/lib/qt6/bin/qmllint -I src --unqualified disable src/Main.qml src/OmarchyUI/*.qml src/views/*.qml 2>&1 || true)"
+          cd aimvc-omarchy
+          out="$(/usr/lib/qt6/bin/qmllint -I src -I build/omarchy-kit-build/qml --unqualified disable src/Main.qml src/OmarchyUI/*.qml src/views/*.qml 2>&1 || true)"
           echo "$out"
           filtered="$(echo "$out" | grep -E '^Warning:' | grep -v 'QQmlApplication' | grep -v 'pragma Singleton' || true)"
           if [ -n "$filtered" ]; then

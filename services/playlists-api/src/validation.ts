@@ -317,8 +317,12 @@ export function validateAndNormalizePlaylist(
 	const coverUrl = isSafeMediaUrl(coverRaw) ? coverRaw : firstThumb;
 
 	const shareUriRaw = typeof root.shareUri === 'string' ? root.shareUri.trim() : '';
+	const shareUriLower = shareUriRaw.toLowerCase();
 	const shareUri =
-		(shareUriRaw.startsWith('aimvc://') || shareUriRaw.startsWith('omarchytv://')) &&
+		(shareUriLower.startsWith('omarchy-rocks://') ||
+			shareUriLower.startsWith('omarchyrocks://') ||
+			shareUriLower.startsWith('aimvc://') ||
+			shareUriLower.startsWith('omarchytv://')) &&
 		shareUriRaw.length <= 131072
 			? shareUriRaw
 			: '';
