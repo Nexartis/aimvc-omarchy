@@ -177,6 +177,7 @@ int runDaemonCli(int argc, char *argv[]) {
         opts.activeContextId = parser.value(ctxOpt).trimmed();
     if (!opts.extraTrustedUiBinaries.contains(identity.appId))
         opts.extraTrustedUiBinaries << identity.appId;
+    opts.requireRuntimeGrant = (identity.readEnv(QStringLiteral("REQUIRE_RUNTIME_GRANT")) == QLatin1String("1"));
 
     RocksDaemon daemon;
     QString err;
@@ -317,6 +318,7 @@ int runMcpBridgeCli(int argc, char *argv[]) {
         std::string line;
         QByteArray readBuf;
         QString currentSessionId;
+        QString currentProtocolVersion = qEnvironmentVariable("MCP_PROTOCOL_VERSION").trimmed();
         while (std::getline(std::cin, line)) {
             const QByteArray raw = QByteArray::fromStdString(line).trimmed();
             if (raw.isEmpty())
@@ -327,11 +329,16 @@ int runMcpBridgeCli(int argc, char *argv[]) {
                 continue;
 
             QJsonObject reqObj = enrichMcpLineWithGrant(doc.object());
-            if (!currentSessionId.isEmpty()) {
+            if (!currentSessionId.isEmpty() || !currentProtocolVersion.isEmpty()) {
                 QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
                 QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-                if (!meta.contains(QStringLiteral("sessionId")))
+                if (!currentSessionId.isEmpty() && !meta.contains(QStringLiteral("sessionId")))
                     meta.insert(QStringLiteral("sessionId"), currentSessionId);
+                if (!currentProtocolVersion.isEmpty()
+                    && !meta.contains(QString::fromLatin1(OmarchyKit::AgentMesh::kMcpMetaProtocolVersion))
+                    && !meta.contains(QStringLiteral("Mcp-Protocol-Version"))) {
+                    meta.insert(QString::fromLatin1(OmarchyKit::AgentMesh::kMcpMetaProtocolVersion), currentProtocolVersion);
+                }
                 params.insert(QStringLiteral("_meta"), meta);
                 reqObj.insert(QStringLiteral("params"), params);
             }
@@ -352,8 +359,14 @@ int runMcpBridgeCli(int argc, char *argv[]) {
                 readBuf.remove(0, nl + 1);
                 if (!resp.isEmpty()) {
                     const QJsonObject respObj = QJsonDocument::fromJson(resp).object();
-                    const QString newSid = respObj.value(QStringLiteral("result")).toObject()
-                                               .value(QStringLiteral("sessionId")).toString();
+                    const QJsonObject resObj = respObj.value(QStringLiteral("result")).toObject();
+                    const QString newProto = resObj.value(QStringLiteral("protocolVersion")).toString().trimmed();
+                    const QString newSid = resObj.value(QStringLiteral("sessionId")).toString().trimmed();
+                    if (!newProto.isEmpty()) {
+                        currentProtocolVersion = newProto;
+                        if (currentProtocolVersion == QLatin1String(OmarchyKit::AgentMesh::kMcpVersion2026) && newSid.isEmpty())
+                            currentSessionId.clear();
+                    }
                     if (!newSid.isEmpty())
                         currentSessionId = newSid;
                     std::cout << resp.toStdString() << '\n' << std::flush;
@@ -387,6 +400,7 @@ int runMcpBridgeCli(int argc, char *argv[]) {
 
     std::string line;
     QByteArray currentSessionId;
+    QString currentProtocolVersion = qEnvironmentVariable("MCP_PROTOCOL_VERSION").trimmed();
     while (std::getline(std::cin, line)) {
         const QByteArray raw = QByteArray::fromStdString(line).trimmed();
         if (raw.isEmpty())
@@ -400,9 +414,17 @@ int runMcpBridgeCli(int argc, char *argv[]) {
 
         OmarchyKit::AgentMesh::McpRequestContext ctx;
         ctx.sessionId = QString::fromUtf8(currentSessionId);
+        ctx.protocolVersion = currentProtocolVersion;
         ctx.callerId = QStringLiteral("stdio-local");
         const QJsonObject resp = bezz.mcpServer().rawServer().handleJsonRpc(reqObj, ctx);
-        const QString newSid = resp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString();
+        const QJsonObject resObj = resp.value(QStringLiteral("result")).toObject();
+        const QString newProto = resObj.value(QStringLiteral("protocolVersion")).toString().trimmed();
+        const QString newSid = resObj.value(QStringLiteral("sessionId")).toString().trimmed();
+        if (!newProto.isEmpty()) {
+            currentProtocolVersion = newProto;
+            if (currentProtocolVersion == QLatin1String(OmarchyKit::AgentMesh::kMcpVersion2026) && newSid.isEmpty())
+                currentSessionId.clear();
+        }
         if (!newSid.isEmpty())
             currentSessionId = newSid.toUtf8();
         if (!isNotification && !resp.isEmpty())

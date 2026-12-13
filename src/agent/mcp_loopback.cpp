@@ -5,14 +5,16 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 
+#include <atomic>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -47,6 +49,17 @@ bool isOpenWorldBezzTool(const QString &name) {
     return kOpenWorld.contains(name);
 }
 
+QJsonObject formatAsyncPayload(const QJsonObject &payload, bool isError) {
+    return QJsonObject{
+        {QStringLiteral("content"),
+         QJsonArray{QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("text")},
+             {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact))},
+         }}},
+        {QStringLiteral("isError"), isError},
+    };
+}
+
 } // namespace
 
 McpLoopbackServer::McpLoopbackServer(const AppIdentity &identity, const QString &stateDir,
@@ -74,7 +87,19 @@ void McpLoopbackServer::setAsyncToolHandler(AsyncToolHandler handler) {
     m_handler = std::move(handler);
 }
 
+void McpLoopbackServer::handleJsonRpcAsync(
+    const QJsonObject &request,
+    const McpRequestContext &ctx,
+    std::function<void(const QJsonObject &resp)> respond,
+    std::function<void(const QString &method, const QJsonObject &params)> notify
+) {
+    m_server.handleJsonRpcAsync(request, ctx, std::move(respond), std::move(notify));
+}
+
 void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
+    QPointer<McpLoopbackServer> self(this);
+    QPointer<McpServer> serverGuard(&m_server);
+
     for (const QJsonValue &val : toolSpecs) {
         const QJsonObject obj = val.toObject();
         const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
@@ -93,123 +118,172 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
                             ? GateTier::ExceptionGate
                             : GateTier::AutoAllow;
 
-        m_server.registerTool(spec, [this](const QString &toolName, const QJsonObject &arguments, const McpRequestContext &ctx) -> McpToolOutcome {
-            if (toolName == QLatin1String("bezz_merge_playlists") && arguments.value(QStringLiteral("removeSource")).toBool(false)) {
-                if (!m_gate) {
-                    return McpServer::makeCompleted({
-                        {QStringLiteral("ok"), false},
-                        {QStringLiteral("error"), QStringLiteral("exception_gate_unavailable")},
-                        {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
-                    }, true);
+        // `bezz_create_smart_channel` is synchronous and uses McpToolOutcome::Kind::InputRequired
+        // for MRTR form elicitation when title is omitted.
+        if (name == QLatin1String("bezz_create_smart_channel")) {
+            m_server.registerTool(spec, [self](const QString &toolName, const QJsonObject &arguments, const McpRequestContext &ctx) -> McpToolOutcome {
+                if (!self) {
+                    return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("server_destroyed")}}, true);
                 }
-                const GateVerdict spoof = m_gate->checkMcpToolCallSpoofGuard(
-                    GateTier::ExceptionGate, toolName, arguments, ctx.provenance);
-                if (!spoof.allowed) {
-                    const GateChallenge ch = m_gate->createChallenge(GateChallengeRequest{
-                        GateTier::ExceptionGate,
-                        toolName,
-                        QStringLiteral("destructive"),
-                        QStringLiteral("personal"),
-                        QStringLiteral("mcp.tool:") + toolName,
-                        QStringLiteral("Trusted UI approval required for destructive merge"),
-                        arguments,
-                    });
-                    emit exceptionGateTriggered(ch.challengeId, toolName, arguments);
-                    return McpServer::makeCompleted({
-                        {QStringLiteral("ok"), false},
-                        {QStringLiteral("error"), QStringLiteral("exception_gate_required")},
-                        {QStringLiteral("challenge_id"), ch.challengeId},
-                        {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
-                    }, true);
+                QJsonObject effectiveArgs = arguments;
+                if (arguments.value(QStringLiteral("title")).toString().trimmed().isEmpty()
+                    && !arguments.value(QStringLiteral("items")).toArray().isEmpty()) {
+                    QString acceptedTitle;
+                    for (const McpInputResponse &resp : ctx.inputResponses) {
+                        if (resp.action == QLatin1String("accept")) {
+                            acceptedTitle = resp.content.value(QStringLiteral("title")).toString().trimmed();
+                            if (!acceptedTitle.isEmpty())
+                                break;
+                        } else if (resp.action == QLatin1String("decline") || resp.action == QLatin1String("cancel")) {
+                            return McpServer::makeCompleted({
+                                {QStringLiteral("ok"), false},
+                                {QStringLiteral("error"), QStringLiteral("operator_declined_elicitation")},
+                            }, true);
+                        }
+                    }
+                    if (acceptedTitle.isEmpty()) {
+                        const QJsonObject schema{
+                            {QStringLiteral("type"), QStringLiteral("object")},
+                            {QStringLiteral("properties"),
+                             QJsonObject{
+                                 {QStringLiteral("title"),
+                                  QJsonObject{
+                                      {QStringLiteral("type"), QStringLiteral("string")},
+                                      {QStringLiteral("title"), QStringLiteral("Channel Title")},
+                                      {QStringLiteral("description"), QStringLiteral("Name for the new Smart Channel")},
+                                  }},
+                             }},
+                            {QStringLiteral("required"), QJsonArray{QStringLiteral("title")}},
+                        };
+                        McpToolOutcome el = McpServer::makeFormElicitation(
+                            QStringLiteral("Provide a title for this Smart Channel"), schema);
+                        emit self->elicitationTriggered(el.elicitation.toJson());
+                        return el;
+                    }
+                    effectiveArgs.insert(QStringLiteral("title"), acceptedTitle);
                 }
-            }
+                if (!self->m_handler) {
+                    return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("no_handler")}}, true);
+                }
+                std::optional<QJsonObject> syncResult;
+                self->m_handler(toolName, effectiveArgs, [&syncResult](const QJsonObject &res) {
+                    syncResult = res;
+                });
+                if (!syncResult.has_value()) {
+                    return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("sync_tool_incomplete")}}, true);
+                }
+                return McpServer::makeCompleted(*syncResult, !syncResult->value(QStringLiteral("ok")).toBool(true));
+            });
+            continue;
+        }
 
-            if (toolName == QLatin1String("bezz_create_smart_channel")
-                && arguments.value(QStringLiteral("title")).toString().trimmed().isEmpty()
-                && !arguments.value(QStringLiteral("items")).toArray().isEmpty()) {
-                QJsonObject mergedArgs = arguments;
-                QString acceptedTitle;
-                for (const McpInputResponse &resp : ctx.inputResponses) {
-                    if (resp.action == QLatin1String("accept")) {
-                        acceptedTitle = resp.content.value(QStringLiteral("title")).toString().trimmed();
-                        if (!acceptedTitle.isEmpty())
-                            break;
-                    } else if (resp.action == QLatin1String("decline") || resp.action == QLatin1String("cancel")) {
-                        return McpServer::makeCompleted({
+        // All other Bezz tools execute via OmarchyKit::AgentMesh::McpServer::registerAsyncTool
+        // so async I/O resolves through continuation callbacks with ZERO nested QEventLoop::exec().
+        m_server.registerAsyncTool(
+            spec,
+            [self, serverGuard, toolName = name](
+                const QJsonObject &arguments,
+                const McpRequestContext &ctx,
+                std::stop_token stopToken,
+                std::function<void(const QJsonObject &result)> complete
+            ) {
+                if (stopToken.stop_requested() || !serverGuard)
+                    return;
+                if (!self) {
+                    complete(formatAsyncPayload({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("server_destroyed")}}, true));
+                    return;
+                }
+                if (toolName == QLatin1String("bezz_merge_playlists") && arguments.value(QStringLiteral("removeSource")).toBool(false)) {
+                    if (!self->m_gate) {
+                        complete(formatAsyncPayload({
                             {QStringLiteral("ok"), false},
-                            {QStringLiteral("error"), QStringLiteral("operator_declined_elicitation")},
-                        }, true);
+                            {QStringLiteral("error"), QStringLiteral("exception_gate_unavailable")},
+                            {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
+                        }, true));
+                        return;
+                    }
+                    const GateVerdict spoof = self->m_gate->checkMcpToolCallSpoofGuard(
+                        GateTier::ExceptionGate, toolName, arguments, ctx.provenance);
+                    if (!spoof.allowed) {
+                        const GateChallenge ch = self->m_gate->createChallenge(GateChallengeRequest{
+                            GateTier::ExceptionGate,
+                            toolName,
+                            QStringLiteral("destructive"),
+                            QStringLiteral("personal"),
+                            QStringLiteral("mcp.tool:") + toolName,
+                            QStringLiteral("Trusted UI approval required for destructive merge"),
+                            arguments,
+                        });
+                        emit self->exceptionGateTriggered(ch.challengeId, toolName, arguments);
+                        complete(formatAsyncPayload({
+                            {QStringLiteral("ok"), false},
+                            {QStringLiteral("error"), QStringLiteral("exception_gate_required")},
+                            {QStringLiteral("challenge_id"), ch.challengeId},
+                            {QStringLiteral("a2a_task_state"), QStringLiteral("TASK_STATE_AUTH_REQUIRED")},
+                        }, true));
+                        return;
                     }
                 }
-                if (acceptedTitle.isEmpty()) {
-                    const QJsonObject schema{
-                        {QStringLiteral("type"), QStringLiteral("object")},
-                        {QStringLiteral("properties"),
-                         QJsonObject{
-                             {QStringLiteral("title"),
-                              QJsonObject{
-                                  {QStringLiteral("type"), QStringLiteral("string")},
-                                  {QStringLiteral("title"), QStringLiteral("Channel Title")},
-                                  {QStringLiteral("description"), QStringLiteral("Name for the new Smart Channel")},
-                              }},
-                         }},
-                        {QStringLiteral("required"), QJsonArray{QStringLiteral("title")}},
-                    };
-                    McpToolOutcome el = McpServer::makeFormElicitation(
-                        QStringLiteral("Provide a title for this Smart Channel"), schema);
-                    emit elicitationTriggered(el.elicitation.toJson());
-                    return el;
-                }
-                mergedArgs.insert(QStringLiteral("title"), acceptedTitle);
-                if (m_handler) {
-                    std::optional<QJsonObject> resultOut;
-                    QEventLoop loop;
-                    QTimer timer;
-                    timer.setSingleShot(true);
-                    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-                    timer.start(15000);
-                    m_handler(toolName, mergedArgs, [&resultOut, &loop](const QJsonObject &res) {
-                        resultOut = res;
-                        loop.quit();
+
+                if (toolName == QLatin1String("bezz_publish_playlist")
+                    && arguments.value(QStringLiteral("elicitUrl")).toBool(false)) {
+                    McpToolOutcome el = McpServer::makeUrlElicitation(
+                        QStringLiteral("Complete Omarchy Rocks Community Hub sign-in to publish playlists"),
+                        QStringLiteral("https://omarchyrocks.com/enroll"));
+                    const QJsonObject elJson = el.elicitation.toJson();
+                    emit self->elicitationTriggered(elJson);
+                    complete(QJsonObject{
+                        {QStringLiteral("content"), QJsonArray{}},
+                        {QStringLiteral("isError"), false},
+                        {QStringLiteral("resultType"), QStringLiteral("input_required")},
+                        {QStringLiteral("_meta"),
+                         QJsonObject{{QString::fromLatin1(kMcpMetaPendingElicitations), QJsonArray{elJson}}}},
                     });
-                    if (!resultOut.has_value())
-                        loop.exec();
-                    if (!resultOut.has_value())
-                        return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("tool_timeout")}}, true);
-                    return McpServer::makeCompleted(*resultOut, !resultOut->value(QStringLiteral("ok")).toBool(true));
+                    return;
                 }
-            }
 
-            if (toolName == QLatin1String("bezz_publish_playlist")
-                && arguments.value(QStringLiteral("elicitUrl")).toBool(false)) {
-                McpToolOutcome el = McpServer::makeUrlElicitation(
-                    QStringLiteral("Complete Omarchy Rocks Community Hub sign-in to publish playlists"),
-                    QStringLiteral("https://omarchyrocks.com/enroll"));
-                emit elicitationTriggered(el.elicitation.toJson());
-                return el;
-            }
+                if (!self->m_handler) {
+                    complete(formatAsyncPayload({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("no_handler")}}, true));
+                    return;
+                }
 
-            if (!m_handler) {
-                return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("no_handler")}}, true);
-            }
+                struct AsyncCallState {
+                    std::atomic<bool> settled{false};
+                    std::function<void(const QJsonObject &)> complete;
+                };
+                auto state = std::make_shared<AsyncCallState>();
+                state->complete = std::move(complete);
+                QPointer<QTimer> timeoutTimer = new QTimer(serverGuard.data());
+                timeoutTimer->setSingleShot(true);
+                QObject::connect(timeoutTimer, &QTimer::timeout, serverGuard.data(), [state, serverGuard, stopToken, timeoutTimer]() {
+                    if (timeoutTimer)
+                        timeoutTimer->deleteLater();
+                    if (state->settled.exchange(true, std::memory_order_acq_rel))
+                        return;
+                    if (!serverGuard || stopToken.stop_requested())
+                        return;
+                    if (state->complete) {
+                        state->complete(formatAsyncPayload(
+                            {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("tool_timeout")}},
+                            true));
+                    }
+                });
+                timeoutTimer->start(15000);
 
-            std::optional<QJsonObject> resultOut;
-            QEventLoop loop;
-            QTimer timer;
-            timer.setSingleShot(true);
-            QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-            timer.start(15000);
-            m_handler(toolName, arguments, [&resultOut, &loop](const QJsonObject &res) {
-                resultOut = res;
-                if (loop.isRunning())
-                    loop.quit();
+                self->m_handler(toolName, arguments, [state, serverGuard, stopToken, timeoutTimer](const QJsonObject &res) {
+                    if (timeoutTimer) {
+                        timeoutTimer->stop();
+                        timeoutTimer->deleteLater();
+                    }
+                    if (state->settled.exchange(true, std::memory_order_acq_rel))
+                        return;
+                    if (!serverGuard || stopToken.stop_requested())
+                        return;
+                    if (state->complete) {
+                        state->complete(formatAsyncPayload(res, !res.value(QStringLiteral("ok")).toBool(true)));
+                    }
+                });
             });
-            if (!resultOut.has_value())
-                loop.exec();
-            if (!resultOut.has_value())
-                return McpServer::makeCompleted({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("tool_timeout")}}, true);
-            return McpServer::makeCompleted(*resultOut, !resultOut->value(QStringLiteral("ok")).toBool(true));
-        });
     }
 }
 
@@ -235,6 +309,8 @@ int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
     QString sockErr;
     if (omarchy::fs::connectVerifiedLocalSocket(sock, sockPath, 1500, &sockExists, &sockErr)) {
         const QString grantToken = qEnvironmentVariable("OMARCHY_RUNTIME_GRANT").trimmed();
+        QString currentSessionId;
+        QString currentProtocolVersion = qEnvironmentVariable("MCP_PROTOCOL_VERSION").trimmed();
 
         std::string line;
         QByteArray readBuf;
@@ -248,14 +324,23 @@ int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
                 continue;
 
             QJsonObject reqObj = doc.object();
-            if (!grantToken.isEmpty()) {
+            if (!grantToken.isEmpty() || !currentSessionId.isEmpty() || !currentProtocolVersion.isEmpty()) {
                 QJsonObject params = reqObj.value(QStringLiteral("params")).toObject();
                 QJsonObject meta = params.value(QStringLiteral("_meta")).toObject();
-                const QJsonDocument gDoc = QJsonDocument::fromJson(grantToken.toUtf8());
-                if (gDoc.isObject())
-                    meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), gDoc.object());
-                else
-                    meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), grantToken);
+                if (!grantToken.isEmpty()) {
+                    const QJsonDocument gDoc = QJsonDocument::fromJson(grantToken.toUtf8());
+                    if (gDoc.isObject())
+                        meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), gDoc.object());
+                    else
+                        meta.insert(QStringLiteral("omarchy.dev/runtimeGrant"), grantToken);
+                }
+                if (!currentSessionId.isEmpty() && !meta.contains(QStringLiteral("sessionId")))
+                    meta.insert(QStringLiteral("sessionId"), currentSessionId);
+                if (!currentProtocolVersion.isEmpty()
+                    && !meta.contains(QString::fromLatin1(kMcpMetaProtocolVersion))
+                    && !meta.contains(QStringLiteral("Mcp-Protocol-Version"))) {
+                    meta.insert(QString::fromLatin1(kMcpMetaProtocolVersion), currentProtocolVersion);
+                }
                 params.insert(QStringLiteral("_meta"), meta);
                 reqObj.insert(QStringLiteral("params"), params);
             }
@@ -275,8 +360,20 @@ int McpLoopbackServer::runStdioBridge(const AppIdentity &identity) {
             if (nl >= 0) {
                 const QByteArray resp = readBuf.left(nl).trimmed();
                 readBuf.remove(0, nl + 1);
-                if (!resp.isEmpty())
+                if (!resp.isEmpty()) {
+                    const QJsonObject respObj = QJsonDocument::fromJson(resp).object();
+                    const QJsonObject resObj = respObj.value(QStringLiteral("result")).toObject();
+                    const QString newProto = resObj.value(QStringLiteral("protocolVersion")).toString().trimmed();
+                    const QString newSid = resObj.value(QStringLiteral("sessionId")).toString().trimmed();
+                    if (!newProto.isEmpty()) {
+                        currentProtocolVersion = newProto;
+                        if (currentProtocolVersion == QLatin1String(kMcpVersion2026) && newSid.isEmpty())
+                            currentSessionId.clear();
+                    }
+                    if (!newSid.isEmpty())
+                        currentSessionId = newSid;
                     std::cout << resp.toStdString() << '\n' << std::flush;
+                }
             }
         }
         return 0;
