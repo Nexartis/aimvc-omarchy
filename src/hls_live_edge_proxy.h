@@ -53,7 +53,9 @@ public:
 
     // Register (or update) a named stream slot and return its loopback proxy URL.
     // `slotId` must match `^[A-Za-z0-9._-]{1,64}$` and not end with `.m3u8`.
-    QUrl registerStream(const QString &slotId, const QUrl &upstreamUrl);
+    // Loopback upstreams are rejected unless `allowLoopback` is explicitly set (local dev/tests).
+    QUrl registerStream(const QString &slotId, const QUrl &upstreamUrl, bool allowLoopback = false);
+    void warmStream(const QString &slotId, const QUrl &upstreamUrl);
     void clearSlot(const QString &slotId);
 
     static bool isValidSlotId(const QString &slotId);
@@ -74,10 +76,18 @@ private:
         bool allowLoopback = false;
     };
 
+    struct WarmEntry {
+        QByteArray manifest;
+        qint64 cachedAtMs = 0;
+    };
+
     void handleNewConnection();
     void handleHttpRequest(QTcpSocket *socket, const QByteArray &rawRequest);
     void fetchUpstreamManifest(QPointer<QTcpSocket> sockGuard, const QUrl &targetUrl,
                                bool allowLoopback, bool headOnly, int redirectsRemaining);
+    void warmManifestHop(const QUrl &targetUrl, const QString &inFlightKey, bool allowLoopback,
+                         int redirectsRemaining, bool warmFirstVariant, quint64 generation);
+    void putWarmManifest(const QString &key, const QByteArray &manifest);
     void sendResponse(QTcpSocket *socket, int statusCode, const QByteArray &reason,
                       const QByteArray &contentType, const QByteArray &body, bool headOnly = false);
     QString registerVariantUrl(const QUrl &variantUrl, bool allowLoopback);
@@ -90,7 +100,11 @@ private:
     QHash<QString, UpstreamEntry> m_variants;
     QHash<QString, QString> m_variantUrlToId;
     QQueue<QString> m_variantOrder;
+    QHash<QString, WarmEntry> m_warmCache;
+    QQueue<QString> m_warmOrder;
+    QSet<QString> m_warmInFlight;
     QSet<QTcpSocket *> m_activeSockets;
     QSet<QNetworkReply *> m_activeReplies;
     int m_nextVariantSeq = 0;
+    quint64 m_generation = 0;
 };

@@ -7,22 +7,22 @@ import "views"
 
 Basic.ApplicationWindow {
     id: win
-    width: 1180
-    height: 700
+    width: 1280
+    height: 760
     minimumWidth: compactShell ? 260 : 440
     minimumHeight: compactShell ? 146 : 340
     visible: true
     title: backend.currentTitle.length > 0
            ? (backend.currentTitle + " — AI Music Video Channel")
            : "AI Music Video Channel"
-    color: theme.canvas
+    color: theme.chassis
     flags: Qt.Window
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property bool compactShell: desktopWin.compactShell
     readonly property bool isFullscreen: win.visibility === Window.FullScreen
     readonly property bool singleDrawerMode: width < 900
-    readonly property real responsiveScale: Math.max(0.84, Math.min(1.30, Math.min(width / 1180.0, height / 700.0)))
+    readonly property real responsiveScale: Math.max(0.86, Math.min(1.25, Math.min(width / 1280.0, height / 760.0)))
 
     Binding {
         target: Tokens
@@ -35,7 +35,24 @@ Basic.ApplicationWindow {
     property bool statsOpen: false
     property bool miniMode: false
     property bool zenMode: false
+    property bool ambientHomeActive: false
+    property bool inspectorOpen: true
+    property string activeInspectorPane: "epg" // "epg" | "ecosystem" | "lineup"
     property bool hudActive: true
+
+    // Direction 1 Zero-Scroll Desktop Broadcast Appliance shell geometry.
+    readonly property bool deckShellVisible: !win.isFullscreen && !win.compactShell && !win.zenMode
+    readonly property bool inspectorDocked: win.deckShellVisible && win.inspectorOpen && !win.bezzOpen && win.width >= 960
+    readonly property real leftRailW: win.deckShellVisible ? Tokens.px(52) : 0
+    readonly property real rightInspectorW: win.inspectorDocked ? Math.min(Tokens.px(396), Math.round(win.width * 0.34)) : 0
+    readonly property real rightSideW: win.bezzTiledRight ? win.bezzReserveW : win.rightInspectorW
+    readonly property real centerPad: win.deckShellVisible ? 14 : 0
+    readonly property real topBarH: win.deckShellVisible ? Tokens.px(34) : 0
+    readonly property real controlDeckH: win.deckShellVisible ? Tokens.px(54) : 0
+    readonly property real centerGap: win.deckShellVisible ? 12 : 0
+
+    onInspectorDockedChanged: backend.setDiscoveryPanelOpen(win.inspectorDocked)
+    Component.onCompleted: backend.setDiscoveryPanelOpen(win.inspectorDocked)
     property bool stagePointerSeen: false
     property bool zapOsdVisible: false
     property bool volOsdVisible: false
@@ -87,9 +104,11 @@ Basic.ApplicationWindow {
                                       || playlistEditorSheet.opened || sharePlaylistSheet.opened
                                       || importPlaylistSheet.opened || enrollSheet.opened
                                       || castSheet.opened || shareVideoSheet.opened
-    readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused
+    readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused || inspectorPanel.searchFocused
     readonly property bool shouldShowHud: {
         if (modalOpen)
+            return false
+        if (win.deckShellVisible)
             return false
         if (!backend.playbackRequested || compactShell)
             return false
@@ -129,10 +148,10 @@ Basic.ApplicationWindow {
                 return
             const wasFullscreen = (win.visibility === Window.FullScreen)
             // Capture the active video rect BEFORE closing Bezz (which triggers a 250ms animation).
-            const collapseX = wasFullscreen ? Math.round(win.width * 0.25) : (stage.x + (stage.videoInHome ? stage.tvX : 0))
-            const collapseY = wasFullscreen ? Math.round(win.height * 0.25) : (stage.y + (stage.videoInHome ? stage.tvY : 0))
-            const collapseW = wasFullscreen ? Math.min(640, Math.max(360, Math.round(win.width * 0.45))) : (stage.videoInHome ? stage.tvW : stage.width)
-            const collapseH = wasFullscreen ? Math.round(collapseW * 9.0 / 16.0) : (stage.videoInHome ? stage.tvH : stage.height)
+            const collapseX = wasFullscreen ? Math.round(win.width * 0.25) : (stageFrame.x + (stage.videoInHome ? stage.tvX : 0))
+            const collapseY = wasFullscreen ? Math.round(win.height * 0.25) : (stageFrame.y + (stage.videoInHome ? stage.tvY : 0))
+            const collapseW = wasFullscreen ? Math.min(640, Math.max(360, Math.round(win.width * 0.45))) : (stage.videoInHome ? stage.tvW : stageFrame.width)
+            const collapseH = wasFullscreen ? Math.round(collapseW * 9.0 / 16.0) : (stage.videoInHome ? stage.tvH : stageFrame.height)
             if (wasFullscreen)
                 win.showNormal()
             zenMode = false
@@ -318,10 +337,10 @@ Basic.ApplicationWindow {
     // never overrides interactive button/input cursors, and keeps cursor visible in Zen mode).
     Item {
         id: stageHoverOverlay
-        x: stage.x
-        y: stage.y
-        width: stage.width
-        height: stage.height
+        x: stageFrame.x
+        y: stageFrame.y
+        width: stageFrame.width
+        height: stageFrame.height
         z: 5
         visible: backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.modalOpen
 
@@ -425,7 +444,22 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
     Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
-    Shortcut { sequence: "H"; enabled: !win.typing && backend.playbackRequested; onActivated: win.returnHome() }
+    Shortcut { sequence: "1"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(1) }
+    Shortcut { sequence: "2"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(2) }
+    Shortcut { sequence: "3"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(3) }
+    Shortcut { sequence: "4"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(4) }
+    Shortcut { sequence: "5"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(5) }
+    Shortcut { sequence: "6"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(6) }
+    Shortcut { sequence: "7"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(7) }
+    Shortcut {
+        sequence: "T"
+        enabled: !win.typing
+        onActivated: {
+            skin.cycleNextSkin()
+            backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
+        }
+    }
+    Shortcut { sequence: "H"; enabled: !win.typing; onActivated: { if (win.deckShellVisible) win.ambientHomeActive = !win.ambientHomeActive; else if (backend.playbackRequested) win.returnHome() } }
     Shortcut { sequence: "X"; enabled: !win.typing && (backend.playbackRequested || win.compactShell); onActivated: win.toggleZenMode() }
     Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
     Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.volOsdVisible = true; volOsdTimer.restart(); win.pokeHud() } }
@@ -486,72 +520,206 @@ Basic.ApplicationWindow {
     }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
-    // 1. Unified Home cinema stage & desktop-anchored floating player (tiles cleanly beside Bezz!).
-    CinemaStage {
-        id: stage
-        x: win.rightToLeft ? win.bezzReserveW : 0
-        y: 0
-        width: Math.max(240, win.width - win.bezzReserveW)
-        height: Math.max(160, win.height - win.bezzReserveH)
-        clip: true
-        rightToLeft: win.rightToLeft
-        compactShell: win.compactShell
-        fullscreenMode: win.isFullscreen
-        tiledSideOpen: win.bezzTiledRight
-        tiledBottomOpen: win.bezzTiledBottom
-        Behavior on x { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
-        Behavior on width { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
-        Behavior on height { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
-        onWatchFirstRequested: win.watchFirst()
-        onToggleCompactShellRequested: win.toggleCompactShell()
-        onToggleFullscreenRequested: win.toggleFullscreen()
-        onStartDragWindowRequested: win.startSystemMove()
-        onOpenGuideRequested: { win.ensureExpandedShell(); win.drawerOpen = true; win.pokeHud() }
-        onOpenBezzRequested: { win.ensureExpandedShell(); win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
-        onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
-        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
-        onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
-        onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
-        onTuneIndexRequested: function(idx) {
-            backend.tuneChannel(idx)
-            win.pokeHud()
+    // 0a. Direction 1 Left Navigation Rail (52px, zero-scroll desktop shell).
+    NavRail {
+        id: navRail
+        z: 8
+        visible: win.deckShellVisible
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.left: win.rightToLeft ? undefined : parent.left
+        anchors.right: win.rightToLeft ? parent.right : undefined
+        width: win.leftRailW
+        activePane: win.activeInspectorPane
+        inspectorVisible: win.inspectorOpen
+        bezzOpen: win.bezzOpen
+        ambientHomeActive: win.ambientHomeActive
+        onPaneSelected: function(pane) {
+            win.bezzOpen = false
+            if (win.inspectorDocked && win.activeInspectorPane === pane) {
+                win.inspectorOpen = false
+            } else {
+                win.activeInspectorPane = pane
+                win.inspectorOpen = true
+                if (win.width < 960)
+                    win.drawerOpen = true
+            }
         }
+        onToggleAmbientHomeRequested: win.ambientHomeActive = !win.ambientHomeActive
+        onToggleBezzRequested: {
+            win.ensureExpandedShell()
+            win.bezzOpen = !win.bezzOpen
+            if (win.bezzOpen)
+                bezzRail.focusPrompt()
+        }
+        onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
+    }
+
+    // 0b. Direction 1 Top Header Bar (AIMVC mark, OCME live pulse, 3-theme switcher, Bezz AI).
+    TopHeaderBar {
+        id: topHeaderBar
+        z: 8
+        visible: win.deckShellVisible
+        x: (win.rightToLeft ? win.rightSideW : win.leftRailW) + win.centerPad
+        y: win.centerPad
+        width: Math.max(240, win.width - win.leftRailW - win.rightSideW - win.centerPad * 2)
+        height: win.topBarH
+        bezzOpen: win.bezzOpen
+        onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
+        onToggleBezzRequested: {
+            win.ensureExpandedShell()
+            win.bezzOpen = !win.bezzOpen
+            if (win.bezzOpen)
+                bezzRail.focusPrompt()
+        }
+        onSkinSelected: function(skinId) {
+            if (skin.setActiveSkinId(skinId))
+                backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
+        }
+    }
+
+    // 0c. Direction 1 Bottom Control Deck (CH 01..07 keypad + transport + volume + ambient/cast/fullscreen).
+    ControlDeckBar {
+        id: controlDeckBar
+        z: 8
+        visible: win.deckShellVisible
+        x: (win.rightToLeft ? win.rightSideW : win.leftRailW) + win.centerPad
+        y: win.height - win.bezzReserveH - win.centerPad - win.controlDeckH
+        width: Math.max(240, win.width - win.leftRailW - win.rightSideW - win.centerPad * 2)
+        height: win.controlDeckH
+        isPlaying: stage.isPlaying
+        ambientHomeActive: win.ambientHomeActive
+        statsOpen: win.statsOpen
+        onTogglePlayPauseRequested: win.togglePlayPause()
+        onToggleAmbientHomeRequested: win.ambientHomeActive = !win.ambientHomeActive
+        onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
+        onToggleStatsRequested: { win.statsOpen = !win.statsOpen; win.pokeHud() }
+        onToggleFullscreenRequested: win.toggleFullscreen()
+    }
+
+    // 0d. Direction 1 Docked Right Discovery Inspector (Channels / Ecosystem / In Broadcast).
+    InspectorPanel {
+        id: inspectorPanel
+        z: 8
+        visible: win.inspectorDocked
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.right: win.rightToLeft ? undefined : parent.right
+        anchors.left: win.rightToLeft ? parent.left : undefined
+        width: win.rightInspectorW
+        activePane: win.activeInspectorPane
+        onPaneChanged: function(pane) { win.activeInspectorPane = pane }
         onEditPlaylistRequested: function(channelId) {
             win.ensureExpandedShell()
             if (backend.openPlaylistEditor(channelId))
                 playlistEditorSheet.open()
         }
-        onVolumeWheelAdjusted: {
-            win.volOsdVisible = true
-            volOsdTimer.restart()
-        }
-        onSeekFeedbackRequested: function(label) {
-            win.seekOsdText = label
-            win.seekOsdVisible = true
-            seekOsdTimer.restart()
-        }
-        onStageClicked: {
-            win.stagePointerSeen = true
-            if (win.zenMode)
+        onOpenAddPlaylistRequested: { win.ensureExpandedShell(); addSheet.open() }
+        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+    }
+
+    // 1. Broadcast Stage Frame & CinemaStage (borders + radius: 8 in zero-scroll mode, full-bleed in Fullscreen/Compact).
+    Rectangle {
+        id: stageFrame
+        x: win.deckShellVisible
+           ? ((win.rightToLeft ? win.rightSideW : win.leftRailW) + win.centerPad)
+           : (win.rightToLeft ? win.bezzReserveW : 0)
+        y: win.deckShellVisible ? (win.centerPad + win.topBarH + win.centerGap) : 0
+        width: win.deckShellVisible
+               ? Math.max(240, win.width - win.leftRailW - win.rightSideW - win.centerPad * 2)
+               : Math.max(240, win.width - win.bezzReserveW)
+        height: win.deckShellVisible
+                ? Math.max(160, win.height - win.bezzReserveH - win.topBarH - win.controlDeckH - win.centerPad * 2 - win.centerGap * 2)
+                : Math.max(160, win.height - win.bezzReserveH)
+        radius: win.deckShellVisible ? Tokens.radiusPanel : 0
+        color: "#040308"
+        border.width: win.deckShellVisible ? 1 : 0
+        border.color: theme.borderPanel
+        clip: true
+
+        Behavior on x { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
+        Behavior on width { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
+        Behavior on height { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
+
+        CinemaStage {
+            id: stage
+            anchors.fill: parent
+            anchors.margins: win.deckShellVisible ? 1 : 0
+            clip: true
+            rightToLeft: win.rightToLeft
+            compactShell: win.compactShell
+            fullscreenMode: win.isFullscreen
+            broadcastDeckMode: win.deckShellVisible
+            ambientHomeActive: win.ambientHomeActive
+            tiledSideOpen: win.bezzTiledRight
+            tiledBottomOpen: win.bezzTiledBottom
+            onWatchFirstRequested: win.watchFirst()
+            onToggleCompactShellRequested: win.toggleCompactShell()
+            onToggleFullscreenRequested: win.toggleFullscreen()
+            onStartDragWindowRequested: win.startSystemMove()
+            onOpenGuideRequested: { win.ensureExpandedShell(); win.drawerOpen = true; win.pokeHud() }
+            onOpenBezzRequested: { win.ensureExpandedShell(); win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
+            onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
+            onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+            onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
+            onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
+            onTuneIndexRequested: function(idx) {
+                backend.tuneChannel(idx)
                 win.pokeHud()
-            else if (win.drawerOpen)
-                win.drawerOpen = false
-            else
-                win.hudActive = !win.hudActive
-            if (win.hudActive && backend.autoHideHud)
-                hudHideTimer.restart()
+            }
+            onEditPlaylistRequested: function(channelId) {
+                win.ensureExpandedShell()
+                if (backend.openPlaylistEditor(channelId))
+                    playlistEditorSheet.open()
+            }
+            onVolumeWheelAdjusted: {
+                win.volOsdVisible = true
+                volOsdTimer.restart()
+            }
+            onSeekFeedbackRequested: function(label) {
+                win.seekOsdText = label
+                win.seekOsdVisible = true
+                seekOsdTimer.restart()
+            }
+            onStageClicked: {
+                win.stagePointerSeen = true
+                if (win.zenMode)
+                    win.pokeHud()
+                else if (win.drawerOpen)
+                    win.drawerOpen = false
+                else
+                    win.hudActive = !win.hudActive
+                if (win.hudActive && backend.autoHideHud)
+                    hudHideTimer.restart()
+            }
+            onStageDoubleClicked: win.toggleFullscreen()
         }
-        onStageDoubleClicked: win.toggleFullscreen()
+
+        // 1b. Direction 1 Broadcast Viewfinder HUD inside stageFrame
+        ViewfinderHud {
+            id: viewfinderHud
+            anchors.fill: parent
+            z: 7
+            visible: win.deckShellVisible && !win.ambientHomeActive
+            hudVisible: win.deckShellVisible && !win.ambientHomeActive
+            isPlaying: stage.isPlaying
+            onOpenEcosystemRequested: {
+                win.bezzOpen = false
+                win.activeInspectorPane = "ecosystem"
+                win.inspectorOpen = true
+            }
+            onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs) }
+        }
     }
 
     // 2. Auto-hiding floating glass HUD (bounded strictly to the tiled stage pane).
     FloatingHud {
         id: hud
         z: 10
-        x: stage.x
-        y: stage.y
-        width: stage.width
-        height: stage.height
+        x: stageFrame.x
+        y: stageFrame.y
+        width: stageFrame.width
+        height: stageFrame.height
         backdropSource: stage
         hudVisible: win.shouldShowHud
         isPlaying: stage.isPlaying
@@ -640,6 +808,7 @@ Basic.ApplicationWindow {
 
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: backend.currentTitle
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBody
@@ -650,6 +819,7 @@ Basic.ApplicationWindow {
 
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
                           ? (backend.currentSmartTrackPosition + " · " + backend.currentSmartTrackTitle)
                           : backend.currentSubtitle
@@ -677,12 +847,12 @@ Basic.ApplicationWindow {
         backdropSource: stage
         implicitWidth: Math.min(256, Math.max(180, (stage.videoInHome ? stage.tvW : parent.width) - 24))
         implicitHeight: 58
-        x: Math.round(stage.x + (stage.videoInHome
+        x: Math.round(stageFrame.x + (stage.videoInHome
                       ? (stage.tvX + (stage.tvW - width) * 0.5)
-                      : ((stage.width - width) * 0.5)))
-        y: Math.round(stage.y + (stage.videoInHome
+                      : ((stageFrame.width - width) * 0.5)))
+        y: Math.round(stageFrame.y + (stage.videoInHome
                       ? (stage.tvY + (stage.tvH - height) * 0.5)
-                      : ((stage.height - height) * 0.5)))
+                      : ((stageFrame.height - height) * 0.5)))
         fillColor: theme.glassFillStrong
         borderColor: backend.muted ? theme.liveColor : (isUnity ? theme.glassBorder : theme.accentGlow)
         cornerRadius: 14
@@ -861,9 +1031,9 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 3. Minimal global utility pill on Home canvas (zero duplication with Home action dock).
+    // 3. Minimal global utility pill on Home canvas (zero duplication with Direction 1 TopHeaderBar).
     GlassPanel {
-        visible: stage.showHomeScene && !win.drawerOpen && !win.bezzOpen
+        visible: stage.showHomeScene && !win.deckShellVisible && !win.drawerOpen && !win.bezzOpen
         anchors.top: parent.top
         anchors.right: win.rightToLeft ? undefined : parent.right
         anchors.left: win.rightToLeft ? parent.left : undefined
@@ -1275,6 +1445,7 @@ Basic.ApplicationWindow {
                                  ? backend.enrolledEmail + " · " + backend.enrolledCreatorDid
                                  : backend.enrolledEmail)
                               : qsTr("Optional — only needed for the 24/7 AI Music Video Channel broadcast & OCME uploads. Bezz, playlists, and open streams never require an account.")
+                        textFormat: Text.PlainText
                         font.family: backend.enrolled ? Tokens.monoFamily : Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: backend.enrolled ? theme.accent : theme.mutedText
@@ -1413,6 +1584,7 @@ Basic.ApplicationWindow {
 
                                 Text {
                                     text: modelData.name || modelData.id
+                                    textFormat: Text.PlainText
                                     font.family: Tokens.sansFamily
                                     font.pixelSize: Tokens.fontBody
                                     font.weight: isCurrent ? Font.DemiBold : Font.Medium
@@ -1424,6 +1596,7 @@ Basic.ApplicationWindow {
                                 Text {
                                     visible: (modelData.subtitle || "").length > 0
                                     text: modelData.subtitle || ""
+                                    textFormat: Text.PlainText
                                     font.family: Tokens.sansFamily
                                     font.pixelSize: Tokens.fontCaption
                                     color: theme.mutedText

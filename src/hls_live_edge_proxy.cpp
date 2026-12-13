@@ -1,6 +1,8 @@
 #include "hls_live_edge_proxy.h"
 
+#include <QDateTime>
 #include <QHostAddress>
+#include <QHostInfo>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRandomGenerator>
@@ -8,7 +10,9 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <limits>
+#include <memory>
 
+#include "ocme_directory_client.h"
 #include "platform/fs_util.h"
 
 namespace {
@@ -21,6 +25,9 @@ constexpr int kMaxConcurrentSockets = 32;
 constexpr int kMaxRegisteredSlots = 64;
 constexpr int kMaxRegisteredVariants = 512;
 constexpr int kMaxVariantsPerManifest = 64;
+constexpr int kMaxWarmCacheEntries = 16;
+constexpr qint64 kWarmManifestTtlMs = 4500;
+constexpr int kWarmTimeoutMs = 5000;
 constexpr int kMaxRedirects = 3;
 constexpr const char *kProxyUserAgent = "aimvc/0.5.1 (Omarchy Linux; +https://musicvideochannel.ai)";
 
@@ -139,6 +146,7 @@ bool HlsLiveEdgeProxy::ensureStarted() {
 }
 
 void HlsLiveEdgeProxy::stop() {
+    ++m_generation;
     if (m_server.isListening())
         m_server.close();
     const QList<QNetworkReply *> replies = m_activeReplies.values();
@@ -164,6 +172,9 @@ void HlsLiveEdgeProxy::stop() {
     m_variants.clear();
     m_variantUrlToId.clear();
     m_variantOrder.clear();
+    m_warmCache.clear();
+    m_warmOrder.clear();
+    m_warmInFlight.clear();
 }
 
 bool HlsLiveEdgeProxy::isRunning() const {
@@ -191,78 +202,56 @@ bool HlsLiveEdgeProxy::isPrivateOrLoopbackHost(const QString &host) {
         h = h.mid(1, h.size() - 2);
     if (const qsizetype pct = h.indexOf(QLatin1Char('%')); pct >= 0)
         h = h.left(pct);
-    if (h.isEmpty() || h == QStringLiteral("localhost") || h.endsWith(QStringLiteral(".localhost"))
-        || h.endsWith(QStringLiteral(".local")) || h.endsWith(QStringLiteral(".internal"))
-        || h.endsWith(QStringLiteral(".localdomain")) || h.endsWith(QStringLiteral(".arpa"))
-        || h == QStringLiteral("metadata.goog") || h.endsWith(QStringLiteral(".metadata.goog"))
-        || h == QStringLiteral("instance-data") || h.endsWith(QStringLiteral(".instance-data"))) {
+    if (h.isEmpty())
+        return true;
+
+    // Canonicalize to ACE ASCII first so IDNA dot equivalents cannot bypass suffix/IP checks.
+    const QByteArray ace = QUrl::toAce(h);
+    if (ace.isEmpty())
+        return true;
+    QString canonical = QString::fromLatin1(ace).toLower();
+    while (canonical.endsWith(QLatin1Char('.')))
+        canonical.chop(1);
+    if (canonical.isEmpty() || !canonical.contains(QLatin1Char('.')) || canonical == QStringLiteral("localhost")
+        || canonical.endsWith(QStringLiteral(".localhost")) || canonical.endsWith(QStringLiteral(".local"))
+        || canonical.endsWith(QStringLiteral(".internal")) || canonical.endsWith(QStringLiteral(".localdomain"))
+        || canonical.endsWith(QStringLiteral(".arpa")) || canonical == QStringLiteral("metadata.goog")
+        || canonical.endsWith(QStringLiteral(".metadata.goog")) || canonical == QStringLiteral("instance-data")
+        || canonical.endsWith(QStringLiteral(".instance-data")) || canonical.endsWith(QStringLiteral(".nip.io"))
+        || canonical.endsWith(QStringLiteral(".sslip.io")) || canonical.endsWith(QStringLiteral(".localtest.me"))) {
         return true;
     }
 
     QHostAddress addr;
-    if (addr.setAddress(h)) {
-        if (addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() || addr.isNull()
-            || addr.isUniqueLocalUnicast() || addr.isSiteLocal() || !addr.isGlobal()) {
-            return true;
-        }
-        bool okV4 = false;
-        const quint32 ip4 = addr.toIPv4Address(&okV4);
-        if (okV4) {
-            const quint8 a = (ip4 >> 24) & 0xFF;
-            const quint8 b = (ip4 >> 16) & 0xFF;
-            if (a == 0 || a == 10 || a == 127 || (a == 100 && (b & 0xC0) == 64)
-                || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
-                || (a == 192 && b == 168)) {
-                return true;
-            }
-            return false;
-        }
-        if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
-            const Q_IPV6ADDR v6 = addr.toIPv6Address();
-            const bool isAllZero96 = v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0
-                                     && v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0
-                                     && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0;
-            if (isAllZero96) // ::/96 deprecated IPv4-compatible IPv6
-                return true;
-            if (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0 && v6[3] == 0 && v6[4] == 0
-                && v6[5] == 0 && v6[6] == 0 && v6[7] == 0) // 100::/64 Discard-Only
-                return true;
-            if (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b) {
-                if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0
-                    && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) // 64:ff9b::/96 NAT64
-                    return true;
-                if (v6[4] == 0 && v6[5] == 1) // 64:ff9b:1::/48 Local-Use NAT64
-                    return true;
-            }
-            if (v6[0] == 0x20 && v6[1] == 0x02) // 2002::/16 6to4
-                return true;
-            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00) // 2001::/32 Teredo
-                return true;
-            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x02
-                && v6[4] == 0 && v6[5] == 0) // 2001:2::/48 Benchmarking
-                return true;
-            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8) // 2001:db8::/32 Docs
-                return true;
-        }
-        return false;
+    if (addr.setAddress(canonical) || addr.setAddress(h)) {
+        return !OcmeDirectoryClient::isGlobalIpAddress(addr);
     }
 
-    if (isShorthandOrNumericIpv4Host(h))
+    if (isShorthandOrNumericIpv4Host(canonical))
         return true;
+
+    const QStringList labels = canonical.split(QLatin1Char('.'));
+    for (const QString &label : labels) {
+        if (label.isEmpty() || label.startsWith(QStringLiteral("xn--")))
+            return true;
+    }
     return false;
 }
 
 bool HlsLiveEdgeProxy::isAllowedUpstreamUrl(const QUrl &url, bool allowLoopback) {
-    if (!url.isValid() || url.isRelative() || !url.userInfo().isEmpty())
+    if (!url.isValid() || url.isRelative() || !url.userInfo().isEmpty() || !url.userName().isEmpty()
+        || !url.password().isEmpty() || url.authority().contains(QLatin1Char('@'))) {
         return false;
+    }
     const QString host = url.host();
     if (host.isEmpty())
         return false;
     const QString scheme = url.scheme().toLower();
     if (scheme == QStringLiteral("https")) {
+        const int port = url.port(-1);
         if (isPrivateOrLoopbackHost(host))
             return allowLoopback && isLoopbackLiteralHost(host);
-        return true;
+        return port == -1 || port == 443;
     }
     if (allowLoopback && scheme == QStringLiteral("http") && isLoopbackLiteralHost(host))
         return true;
@@ -288,14 +277,14 @@ bool HlsLiveEdgeProxy::isLikelyHlsUrl(const QUrl &url) {
            || path.contains(QStringLiteral("master.m3u8"));
 }
 
-QUrl HlsLiveEdgeProxy::registerStream(const QString &slotId, const QUrl &upstreamUrl) {
+QUrl HlsLiveEdgeProxy::registerStream(const QString &slotId, const QUrl &upstreamUrl, bool allowLoopback) {
     const QString cleanSlot = slotId.trimmed();
-    if (!isValidSlotId(cleanSlot) || !isAllowedUpstreamUrl(upstreamUrl, /*allowLoopback=*/true))
-        return upstreamUrl;
+    if (!isValidSlotId(cleanSlot) || !isAllowedUpstreamUrl(upstreamUrl, allowLoopback))
+        return QUrl();
     if (!ensureStarted())
-        return upstreamUrl;
+        return QUrl();
 
-    const bool allowLoopback = isLoopbackLiteralHost(upstreamUrl.host());
+    const bool loopbackEntry = allowLoopback && isLoopbackLiteralHost(upstreamUrl.host());
     if (!m_slots.contains(cleanSlot)) {
         while (m_slots.size() >= kMaxRegisteredSlots && !m_slotOrder.isEmpty()) {
             const QString evict = m_slotOrder.dequeue();
@@ -303,7 +292,7 @@ QUrl HlsLiveEdgeProxy::registerStream(const QString &slotId, const QUrl &upstrea
         }
         m_slotOrder.enqueue(cleanSlot);
     }
-    m_slots.insert(cleanSlot, UpstreamEntry{upstreamUrl, allowLoopback});
+    m_slots.insert(cleanSlot, UpstreamEntry{upstreamUrl, loopbackEntry});
     return QUrl(QStringLiteral("http://127.0.0.1:%1/hls/%2/slot/%3.m3u8")
                     .arg(m_server.serverPort())
                     .arg(QString::fromLatin1(m_token), cleanSlot));
@@ -396,7 +385,10 @@ QByteArray HlsLiveEdgeProxy::rewritePlaylist(const QByteArray &rawManifest, cons
                     out.append(rewritten);
             } else if (ln.startsWith(QLatin1Char('#'))) {
                 pendingStreamInf.clear();
-                out.append(ln);
+                const QString rewritten = rewriteUriAttributeSafe(
+                    ln, upstreamUrl, allowLoopbackTargets, [](const QUrl &u) { return u; });
+                if (!rewritten.isEmpty())
+                    out.append(rewritten);
             } else if (!pendingStreamInf.isEmpty()) {
                 const QUrl resolved = upstreamUrl.resolved(QUrl(ln));
                 if (isAllowedUpstreamUrl(resolved, allowLoopbackTargets)) {
@@ -495,10 +487,14 @@ QByteArray HlsLiveEdgeProxy::rewritePlaylist(const QByteArray &rawManifest, cons
             continue;
         }
         if (ln.startsWith(QLatin1Char('#'))) {
+            const QString safeTag = rewriteUriAttributeSafe(
+                ln, upstreamUrl, allowLoopbackTargets, [](const QUrl &u) { return u; });
+            if (safeTag.isEmpty())
+                continue;
             if (!seenSegment)
-                headerLines.append(ln);
+                headerLines.append(safeTag);
             else
-                pendingSegTags.append(ln);
+                pendingSegTags.append(safeTag);
             continue;
         }
 
@@ -725,63 +721,285 @@ void HlsLiveEdgeProxy::handleHttpRequest(QTcpSocket *socket, const QByteArray &r
     fetchUpstreamManifest(QPointer<QTcpSocket>(socket), entry.url, entry.allowLoopback, headOnly, kMaxRedirects);
 }
 
+void HlsLiveEdgeProxy::warmStream(const QString &slotId, const QUrl &upstreamUrl) {
+    if (!isValidSlotId(slotId) || !isAllowedUpstreamUrl(upstreamUrl, /*allowLoopback=*/false))
+        return;
+    if (!ensureStarted())
+        return;
+    const QString key = upstreamUrl.toString(QUrl::FullyEncoded);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (const auto it = m_warmCache.constFind(key); it != m_warmCache.constEnd() && (now - it->cachedAtMs) < 2500)
+        return;
+    if (m_warmInFlight.contains(key))
+        return;
+    m_warmInFlight.insert(key);
+    warmManifestHop(upstreamUrl, key, /*allowLoopback=*/false, kMaxRedirects, /*warmFirstVariant=*/true,
+                    m_generation);
+}
+
+void HlsLiveEdgeProxy::putWarmManifest(const QString &key, const QByteArray &manifest) {
+    if (key.isEmpty() || manifest.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!m_warmCache.contains(key)) {
+        while (m_warmOrder.size() >= kMaxWarmCacheEntries) {
+            const QString evict = m_warmOrder.dequeue();
+            m_warmCache.remove(evict);
+        }
+        m_warmOrder.enqueue(key);
+    }
+    m_warmCache.insert(key, WarmEntry{manifest, now});
+}
+
+void HlsLiveEdgeProxy::warmManifestHop(const QUrl &targetUrl, const QString &inFlightKey, bool allowLoopback,
+                                       int redirectsRemaining, bool warmFirstVariant, quint64 generation) {
+    if (generation != m_generation || !isRunning())
+        return;
+    auto startGet = [this, targetUrl, inFlightKey, allowLoopback, redirectsRemaining, warmFirstVariant, generation]() {
+        if (generation != m_generation || !isRunning())
+            return;
+        const QString key = targetUrl.toString(QUrl::FullyEncoded);
+        QNetworkRequest req(targetUrl);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kProxyUserAgent));
+        req.setRawHeader("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, */*");
+        req.setTransferTimeout(kWarmTimeoutMs);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+
+        QNetworkReply *reply = m_network.get(req);
+        m_activeReplies.insert(reply);
+        auto buf = std::make_shared<QByteArray>();
+        auto oversized = std::make_shared<bool>(false);
+        connect(reply, &QNetworkReply::downloadProgress, this, [reply, oversized](qint64 rec, qint64 total) {
+            if (rec > kMaxManifestBytes || total > kMaxManifestBytes) {
+                *oversized = true;
+                reply->abort();
+            }
+        });
+        connect(reply, &QNetworkReply::readyRead, this, [reply, buf, oversized]() {
+            if (*oversized)
+                return;
+            const QByteArray chunk = reply->readAll();
+            if (buf->size() + chunk.size() > kMaxManifestBytes) {
+                *oversized = true;
+                reply->abort();
+                return;
+            }
+            buf->append(chunk);
+        });
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, targetUrl, key, inFlightKey, allowLoopback, redirectsRemaining, warmFirstVariant,
+                 generation, buf, oversized] {
+                    m_activeReplies.remove(reply);
+                    reply->deleteLater();
+                    if (generation != m_generation || !isRunning())
+                        return;
+
+                    const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                        && redirectsRemaining > 0) {
+                        const QUrl nextUrl =
+                            targetUrl.resolved(reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
+                        if (isAllowedUpstreamUrl(nextUrl, allowLoopback)) {
+                            warmManifestHop(nextUrl, inFlightKey, allowLoopback, redirectsRemaining - 1,
+                                            warmFirstVariant, generation);
+                            return;
+                        }
+                        m_warmInFlight.remove(inFlightKey);
+                        return;
+                    }
+
+                    m_warmInFlight.remove(inFlightKey);
+                    if (*oversized || reply->error() != QNetworkReply::NoError || code < 200 || code >= 300)
+                        return;
+                    const QByteArray tail = reply->readAll();
+                    if (buf->size() + tail.size() > kMaxManifestBytes)
+                        return;
+                    buf->append(tail);
+                    if (buf->isEmpty())
+                        return;
+
+                    const QUrl effectiveUrl = reply->url().isValid() ? reply->url() : targetUrl;
+                    QUrl firstVariantUpstream;
+                    const QByteArray rewritten = rewritePlaylist(
+                        *buf, effectiveUrl,
+                        [this, allowLoopback, &firstVariantUpstream](const QUrl &variantUrl) -> QUrl {
+                            if (firstVariantUpstream.isEmpty())
+                                firstVariantUpstream = variantUrl;
+                            const QString varId = registerVariantUrl(variantUrl, allowLoopback);
+                            return QUrl(QStringLiteral("http://127.0.0.1:%1/hls/%2/variant/%3.m3u8")
+                                            .arg(m_server.serverPort())
+                                            .arg(QString::fromLatin1(m_token), varId));
+                        },
+                        kDefaultLiveEdgeSegments, allowLoopback);
+
+                    putWarmManifest(inFlightKey, rewritten);
+                    if (key != inFlightKey)
+                        putWarmManifest(key, rewritten);
+                    const QString effKey = effectiveUrl.toString(QUrl::FullyEncoded);
+                    if (effKey != key && effKey != inFlightKey)
+                        putWarmManifest(effKey, rewritten);
+
+                    if (warmFirstVariant && firstVariantUpstream.isValid()
+                        && isAllowedUpstreamUrl(firstVariantUpstream, allowLoopback)) {
+                        const QString varKey = firstVariantUpstream.toString(QUrl::FullyEncoded);
+                        if (!m_warmInFlight.contains(varKey)) {
+                            m_warmInFlight.insert(varKey);
+                            warmManifestHop(firstVariantUpstream, varKey, allowLoopback, kMaxRedirects, false,
+                                            generation);
+                        }
+                    }
+                });
+    };
+
+    if (allowLoopback && isLoopbackLiteralHost(targetUrl.host())) {
+        startGet();
+        return;
+    }
+    QPointer<HlsLiveEdgeProxy> guard(this);
+    QHostInfo::lookupHost(targetUrl.host(), this, [guard, inFlightKey, startGet, generation](const QHostInfo &info) {
+        if (!guard || generation != guard->m_generation || !guard->isRunning())
+            return;
+        const QList<QHostAddress> addrs = info.addresses();
+        bool allGlobal = (info.error() == QHostInfo::NoError && !addrs.isEmpty());
+        for (const QHostAddress &a : addrs) {
+            if (!OcmeDirectoryClient::isGlobalIpAddress(a)) {
+                allGlobal = false;
+                break;
+            }
+        }
+        if (!allGlobal) {
+            guard->m_warmInFlight.remove(inFlightKey);
+            return;
+        }
+        startGet();
+    });
+}
+
 void HlsLiveEdgeProxy::fetchUpstreamManifest(QPointer<QTcpSocket> sockGuard, const QUrl &targetUrl,
                                              bool allowLoopback, bool headOnly, int redirectsRemaining) {
     if (!sockGuard || sockGuard->state() != QAbstractSocket::ConnectedState)
         return;
 
-    QNetworkRequest req(targetUrl);
-    req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kProxyUserAgent));
-    req.setRawHeader("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, */*");
-    req.setTransferTimeout(kUpstreamTimeoutMs);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    const QString cacheKey = targetUrl.toString(QUrl::FullyEncoded);
+    if (const auto warmIt = m_warmCache.constFind(cacheKey); warmIt != m_warmCache.constEnd()) {
+        const qint64 ageMs = QDateTime::currentMSecsSinceEpoch() - warmIt->cachedAtMs;
+        if (ageMs >= 0 && ageMs < kWarmManifestTtlMs) {
+            const QByteArray cached = warmIt->manifest;
+            m_warmCache.remove(cacheKey);
+            m_warmOrder.removeAll(cacheKey);
+            sendResponse(sockGuard, 200, "OK", "application/vnd.apple.mpegurl", cached, headOnly);
+            return;
+        }
+        m_warmCache.remove(cacheKey);
+        m_warmOrder.removeAll(cacheKey);
+    }
 
-    QNetworkReply *reply = m_network.get(req);
-    m_activeReplies.insert(reply);
-    connect(reply, &QNetworkReply::finished, this,
-            [this, reply, sockGuard, targetUrl, allowLoopback, headOnly, redirectsRemaining] {
-                m_activeReplies.remove(reply);
-                reply->deleteLater();
-                if (!sockGuard || sockGuard->state() != QAbstractSocket::ConnectedState)
-                    return;
+    auto startGet = [this, sockGuard, targetUrl, allowLoopback, headOnly, redirectsRemaining]() {
+        if (!sockGuard || sockGuard->state() != QAbstractSocket::ConnectedState)
+            return;
+        QNetworkRequest req(targetUrl);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kProxyUserAgent));
+        req.setRawHeader("Accept", "application/vnd.apple.mpegurl, application/x-mpegURL, */*");
+        req.setTransferTimeout(kUpstreamTimeoutMs);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
-                const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
-                    && redirectsRemaining > 0) {
-                    const QUrl redirTarget = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-                    const QUrl nextUrl = targetUrl.resolved(redirTarget);
-                    if (isAllowedUpstreamUrl(nextUrl, allowLoopback)) {
-                        fetchUpstreamManifest(sockGuard, nextUrl, allowLoopback, headOnly, redirectsRemaining - 1);
+        QNetworkReply *reply = m_network.get(req);
+        m_activeReplies.insert(reply);
+        auto buf = std::make_shared<QByteArray>();
+        auto oversized = std::make_shared<bool>(false);
+        connect(reply, &QNetworkReply::downloadProgress, this, [reply, oversized](qint64 rec, qint64 total) {
+            if (rec > kMaxManifestBytes || total > kMaxManifestBytes) {
+                *oversized = true;
+                reply->abort();
+            }
+        });
+        connect(reply, &QNetworkReply::readyRead, this, [reply, buf, oversized]() {
+            if (*oversized)
+                return;
+            const QByteArray chunk = reply->readAll();
+            if (buf->size() + chunk.size() > kMaxManifestBytes) {
+                *oversized = true;
+                reply->abort();
+                return;
+            }
+            buf->append(chunk);
+        });
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, sockGuard, targetUrl, allowLoopback, headOnly, redirectsRemaining, buf, oversized] {
+                    m_activeReplies.remove(reply);
+                    reply->deleteLater();
+                    if (!sockGuard || sockGuard->state() != QAbstractSocket::ConnectedState)
+                        return;
+
+                    const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                        && redirectsRemaining > 0) {
+                        const QUrl redirTarget = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+                        const QUrl nextUrl = targetUrl.resolved(redirTarget);
+                        if (isAllowedUpstreamUrl(nextUrl, allowLoopback)) {
+                            fetchUpstreamManifest(sockGuard, nextUrl, allowLoopback, headOnly, redirectsRemaining - 1);
+                            return;
+                        }
+                        sendResponse(sockGuard, 502, "Bad Gateway", "text/plain", "blocked redirect target\n",
+                                     headOnly);
                         return;
                     }
-                    sendResponse(sockGuard, 502, "Bad Gateway", "text/plain", "blocked redirect target\n", headOnly);
-                    return;
-                }
 
-                const QByteArray body = reply->read(kMaxManifestBytes + 1);
-                if (body.size() > kMaxManifestBytes) {
-                    sendResponse(sockGuard, 502, "Bad Gateway", "text/plain", "upstream manifest too large\n", headOnly);
-                    return;
-                }
-                if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
-                    const int outCode = (code >= 400 && code < 600) ? code : 502;
-                    sendResponse(sockGuard, outCode, "Upstream Error", "text/plain", "upstream error\n", headOnly);
-                    return;
-                }
+                    if (*oversized) {
+                        sendResponse(sockGuard, 502, "Bad Gateway", "text/plain", "upstream manifest too large\n",
+                                     headOnly);
+                        return;
+                    }
+                    if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+                        const int outCode = (code >= 400 && code < 600) ? code : 502;
+                        sendResponse(sockGuard, outCode, "Upstream Error", "text/plain", "upstream error\n", headOnly);
+                        return;
+                    }
+                    const QByteArray tail = reply->readAll();
+                    if (buf->size() + tail.size() > kMaxManifestBytes) {
+                        sendResponse(sockGuard, 502, "Bad Gateway", "text/plain", "upstream manifest too large\n",
+                                     headOnly);
+                        return;
+                    }
+                    buf->append(tail);
 
-                const QUrl effectiveUrl = reply->url().isValid() ? reply->url() : targetUrl;
-                const QByteArray rewritten = rewritePlaylist(
-                    body, effectiveUrl,
-                    [this, allowLoopback](const QUrl &variantUrl) -> QUrl {
-                        const QString varId = registerVariantUrl(variantUrl, allowLoopback);
-                        return QUrl(QStringLiteral("http://127.0.0.1:%1/hls/%2/variant/%3.m3u8")
-                                        .arg(m_server.serverPort())
-                                        .arg(QString::fromLatin1(m_token), varId));
-                    },
-                    kDefaultLiveEdgeSegments, allowLoopback);
+                    const QUrl effectiveUrl = reply->url().isValid() ? reply->url() : targetUrl;
+                    const QByteArray rewritten = rewritePlaylist(
+                        *buf, effectiveUrl,
+                        [this, allowLoopback](const QUrl &variantUrl) -> QUrl {
+                            const QString varId = registerVariantUrl(variantUrl, allowLoopback);
+                            return QUrl(QStringLiteral("http://127.0.0.1:%1/hls/%2/variant/%3.m3u8")
+                                            .arg(m_server.serverPort())
+                                            .arg(QString::fromLatin1(m_token), varId));
+                        },
+                        kDefaultLiveEdgeSegments, allowLoopback);
 
-                sendResponse(sockGuard, 200, "OK", "application/vnd.apple.mpegurl", rewritten, headOnly);
-            });
+                    sendResponse(sockGuard, 200, "OK", "application/vnd.apple.mpegurl", rewritten, headOnly);
+                });
+    };
+
+    if (allowLoopback && isLoopbackLiteralHost(targetUrl.host())) {
+        startGet();
+        return;
+    }
+    QPointer<HlsLiveEdgeProxy> guard(this);
+    QHostInfo::lookupHost(targetUrl.host(), this, [guard, sockGuard, headOnly, startGet](const QHostInfo &info) {
+        if (!guard || !sockGuard || sockGuard->state() != QAbstractSocket::ConnectedState)
+            return;
+        const QList<QHostAddress> addrs = info.addresses();
+        bool allGlobal = (info.error() == QHostInfo::NoError && !addrs.isEmpty());
+        for (const QHostAddress &a : addrs) {
+            if (!OcmeDirectoryClient::isGlobalIpAddress(a)) {
+                allGlobal = false;
+                break;
+            }
+        }
+        if (!allGlobal) {
+            guard->sendResponse(sockGuard, 502, "Bad Gateway", "text/plain", "blocked upstream dns target\n", headOnly);
+            return;
+        }
+        startGet();
+    });
 }
 
 void HlsLiveEdgeProxy::sendResponse(QTcpSocket *socket, int statusCode, const QByteArray &reason,

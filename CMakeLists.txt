@@ -80,6 +80,12 @@ add_library(aimvc_core STATIC
   src/preroll_catalog.cpp
   src/hls_live_edge_proxy.h
   src/hls_live_edge_proxy.cpp
+  src/ocme_directory_client.h
+  src/ocme_directory_client.cpp
+  src/ocme_guide_poller.h
+  src/ocme_guide_poller.cpp
+  src/platform/audio_meter.h
+  src/platform/audio_meter.cpp
   src/backend.h
   src/backend.cpp
   src/connectors/content_connector.h

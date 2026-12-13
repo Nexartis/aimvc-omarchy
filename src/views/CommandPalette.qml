@@ -254,6 +254,7 @@ Basic.Popup {
 
                     Text {
                         text: modelData.title
+                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontBody
                         font.weight: selected ? Font.DemiBold : Font.Normal
@@ -266,6 +267,7 @@ Basic.Popup {
                         visible: root.width >= 440
                         Layout.maximumWidth: 130
                         text: modelData.subtitle
+                        textFormat: Text.PlainText
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
                         color: theme.mutedText

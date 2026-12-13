@@ -47,13 +47,14 @@ Item {
         border.color: root.borderColor
         clip: true
 
-        // Optional real-time blurred sampling of the item behind this panel.
+        // Optional real-time blurred sampling of the item behind this panel (half-res for 4x GPU savings on HiDPI).
         ShaderEffectSource {
             id: capturedBackdrop
             visible: false
             sourceItem: root.backdropSource
             live: root.visible && root.backdropSource !== null
             recursive: false
+            textureSize: Qt.size(Math.max(1, Math.round(root.width * 0.5)), Math.max(1, Math.round(root.height * 0.5)))
             sourceRect: {
                 if (!root.backdropSource)
                     return Qt.rect(0, 0, 1, 1)

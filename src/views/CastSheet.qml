@@ -56,6 +56,7 @@ ModalSheet {
 
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: castManager.activeDeviceName
                             font.family: Tokens.sansFamily
                             font.pixelSize: Tokens.fontBody
@@ -76,6 +77,7 @@ ModalSheet {
                     Text {
                         visible: castManager.statusMessage.length > 0
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: castManager.statusMessage
                         font.family: Tokens.sansFamily
                         font.pixelSize: Tokens.fontCaption
@@ -215,6 +217,7 @@ ModalSheet {
 
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: modelData.name
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: Tokens.fontBody
@@ -225,6 +228,7 @@ ModalSheet {
 
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: {
                                     const parts = []
                                     if (modelData.model && modelData.model.length > 0)

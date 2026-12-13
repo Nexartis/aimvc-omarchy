@@ -90,6 +90,7 @@ Basic.Popup {
                 Text {
                     Layout.fillWidth: true
                     text: root.title
+                    textFormat: Text.PlainText
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontTitle
                     font.weight: Font.DemiBold
@@ -101,6 +102,7 @@ Basic.Popup {
                     visible: root.subtitle.length > 0
                     Layout.fillWidth: true
                     text: root.subtitle
+                    textFormat: Text.PlainText
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontBodySmall
                     color: theme.mutedText

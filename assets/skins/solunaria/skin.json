@@ -16,7 +16,19 @@
     "yellow": "#e8c068",
     "blue": "#2c5ea8",
     "magenta": "#c84b8a",
-    "cyan": "#2fa89c"
+    "cyan": "#2fa89c",
+    "chassis": "#080a0e",
+    "railBg": "#0a0d12",
+    "panelBg": "#0f1218",
+    "surfaceHover": "#161b24",
+    "surfacePressed": "#1e2430",
+    "borderPanel": "#212733",
+    "borderIdle": "#313a4a",
+    "inkTitle": "#e6decb",
+    "inkMeta": "#62616d",
+    "inkDomain": "#514e5e",
+    "accentBright": "#2fa89c",
+    "accentDeep": "#b88c32"
   },
   "typography": {
     "displayFamily": "Poppins",
