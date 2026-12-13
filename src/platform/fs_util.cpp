@@ -5,8 +5,11 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <cerrno>
+#include <cstdlib>
 #include <fcntl.h>
 #include <openssl/crypto.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace omarchy::fs {
@@ -31,14 +34,61 @@ bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool owner
     const QString dirPath = QFileInfo(filePath).absolutePath();
     if (!QDir().mkpath(dirPath))
         return false;
+
+    if (ownerOnly) {
+        // Use mkostemp so the staging file is created atomically with 0600 permissions
+        // (zero pre-fchmod umask window) and renamed over the target after fsync.
+        const QByteArray dstEncoded = QFile::encodeName(filePath);
+        QByteArray tmpl = dstEncoded + ".tmp.XXXXXX";
+        const int fd = ::mkostemp(tmpl.data(), O_CLOEXEC);
+        if (fd < 0)
+            return false;
+        ::fchmod(fd, S_IRUSR | S_IWUSR);
+
+        const char *ptr = data.constData();
+        qsizetype remaining = data.size();
+        bool writeOk = true;
+        while (remaining > 0) {
+            const ssize_t n = ::write(fd, ptr, static_cast<size_t>(remaining));
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                writeOk = false;
+                break;
+            }
+            if (n == 0) {
+                writeOk = false;
+                break;
+            }
+            ptr += n;
+            remaining -= n;
+        }
+
+        if (!writeOk || ::fsync(fd) != 0) {
+            ::close(fd);
+            ::unlink(tmpl.constData());
+            return false;
+        }
+        if (::close(fd) != 0) {
+            ::unlink(tmpl.constData());
+            return false;
+        }
+        if (::rename(tmpl.constData(), dstEncoded.constData()) != 0) {
+            ::unlink(tmpl.constData());
+            return false;
+        }
+        const int dirFd = ::open(QFile::encodeName(dirPath).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dirFd >= 0) {
+            ::fsync(dirFd);
+            ::close(dirFd);
+        }
+        return true;
+    }
+
     QSaveFile out(filePath);
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly))
         return false;
-    if (ownerOnly && !out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
-        out.cancelWriting();
-        return false;
-    }
     if (out.write(data) != data.size() || !out.flush()) {
         out.cancelWriting();
         return false;
@@ -46,18 +96,7 @@ bool writeAtomicFile(const QString &filePath, const QByteArray &data, bool owner
     const int fd = out.handle();
     if (fd >= 0)
         ::fsync(fd);
-    if (!out.commit())
-        return false;
-    if (ownerOnly) {
-        if (!QFile::setPermissions(filePath, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-            return false;
-        const int dirFd = ::open(dirPath.toLocal8Bit().constData(), O_RDONLY | O_DIRECTORY);
-        if (dirFd >= 0) {
-            ::fsync(dirFd);
-            ::close(dirFd);
-        }
-    }
-    return true;
+    return out.commit();
 }
 
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {

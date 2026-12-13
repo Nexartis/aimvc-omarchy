@@ -64,21 +64,43 @@ bool isShorthandOrNumericIpv4Host(const QString &host) {
     return allNumLabels.match(host).hasMatch();
 }
 
-// Rewrites `URI="..."` inside an HLS tag. Returns empty string if the tag contains an
-// unsafe URI that fails `isAllowedUpstreamUrl(..., allowLoopbackTargets)`.
+// Rewrites ALL `*URI="..."` attributes inside an HLS tag (e.g. `URI=`, `SERVER-URI=`,
+// `KEY-URI=`). Returns empty string if the tag contains any unsafe, unquoted, empty, or
+// whitespace-only URI attribute.
 QString rewriteUriAttributeSafe(const QString &tagLine, const QUrl &baseUrl, bool allowLoopbackTargets,
                                 const std::function<QUrl(const QUrl &)> &mapUrl) {
-    static const QRegularExpression uriAttrRe(QStringLiteral(R"re(URI="([^"]+)")re"));
-    const QRegularExpressionMatch m = uriAttrRe.match(tagLine);
-    if (!m.hasMatch())
-        return tagLine;
-    const QUrl resolved = baseUrl.resolved(QUrl(m.captured(1).trimmed()));
-    if (!HlsLiveEdgeProxy::isAllowedUpstreamUrl(resolved, allowLoopbackTargets))
+    static const QRegularExpression badUriRe(
+        QStringLiteral(R"re((?:^|[:, \t])[A-Z0-9-]*URI\s*=\s*(?:""|"\s*"|[^"\s]))re"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (badUriRe.match(tagLine).hasMatch())
         return {};
-    const QUrl mapped = mapUrl ? mapUrl(resolved) : resolved;
-    const QString replacement = QStringLiteral("URI=\"%1\"").arg(mapped.toString(QUrl::FullyEncoded));
-    QString out = tagLine;
-    out.replace(m.capturedStart(0), m.capturedLength(0), replacement);
+
+    static const QRegularExpression uriAttrRe(
+        QStringLiteral(R"re((^|[:, \t])([A-Z0-9-]*URI)\s*=\s*"([^"]+)")re"),
+        QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatchIterator it = uriAttrRe.globalMatch(tagLine);
+    if (!it.hasNext())
+        return tagLine;
+
+    QString out;
+    out.reserve(tagLine.size() + 64);
+    qsizetype lastPos = 0;
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        const QString rawVal = m.captured(3).trimmed();
+        if (rawVal.isEmpty())
+            return {};
+        const QUrl resolved = baseUrl.resolved(QUrl(rawVal));
+        if (!HlsLiveEdgeProxy::isAllowedUpstreamUrl(resolved, allowLoopbackTargets))
+            return {};
+        const QUrl mapped = mapUrl ? mapUrl(resolved) : resolved;
+        out.append(tagLine.mid(lastPos, m.capturedStart(0) - lastPos));
+        out.append(m.captured(1));
+        out.append(m.captured(2));
+        out.append(QStringLiteral("=\"%1\"").arg(mapped.toString(QUrl::FullyEncoded)));
+        lastPos = m.capturedEnd(0);
+    }
+    out.append(tagLine.mid(lastPos));
     return out;
 }
 
@@ -180,7 +202,7 @@ bool HlsLiveEdgeProxy::isPrivateOrLoopbackHost(const QString &host) {
     QHostAddress addr;
     if (addr.setAddress(h)) {
         if (addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() || addr.isNull()
-            || addr.isUniqueLocalUnicast() || !addr.isGlobal()) {
+            || addr.isUniqueLocalUnicast() || addr.isSiteLocal() || !addr.isGlobal()) {
             return true;
         }
         bool okV4 = false;
@@ -193,6 +215,34 @@ bool HlsLiveEdgeProxy::isPrivateOrLoopbackHost(const QString &host) {
                 || (a == 192 && b == 168)) {
                 return true;
             }
+            return false;
+        }
+        if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
+            const Q_IPV6ADDR v6 = addr.toIPv6Address();
+            const bool isAllZero96 = v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0
+                                     && v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0
+                                     && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0;
+            if (isAllZero96) // ::/96 deprecated IPv4-compatible IPv6
+                return true;
+            if (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0 && v6[3] == 0 && v6[4] == 0
+                && v6[5] == 0 && v6[6] == 0 && v6[7] == 0) // 100::/64 Discard-Only
+                return true;
+            if (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b) {
+                if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0
+                    && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) // 64:ff9b::/96 NAT64
+                    return true;
+                if (v6[4] == 0 && v6[5] == 1) // 64:ff9b:1::/48 Local-Use NAT64
+                    return true;
+            }
+            if (v6[0] == 0x20 && v6[1] == 0x02) // 2002::/16 6to4
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00) // 2001::/32 Teredo
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x02
+                && v6[4] == 0 && v6[5] == 0) // 2001:2::/48 Benchmarking
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8) // 2001:db8::/32 Docs
+                return true;
         }
         return false;
     }

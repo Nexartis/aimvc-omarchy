@@ -18,8 +18,11 @@
 #include <QUrlQuery>
 #include <QXmlStreamReader>
 #include <algorithm>
+#include <fcntl.h>
 #include <limits>
 #include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "platform/fs_util.h"
 
@@ -238,16 +241,13 @@ bool isPrivateOrLoopbackHost(const QString &host) {
         h = h.mid(1, h.size() - 2);
     if (const qsizetype pct = h.indexOf(QLatin1Char('%')); pct >= 0)
         h = h.left(pct);
-    if (h.isEmpty() || h == QStringLiteral("localhost") || h.endsWith(QStringLiteral(".localhost"))
-        || h.endsWith(QStringLiteral(".local")) || h.endsWith(QStringLiteral(".internal"))
-        || h.endsWith(QStringLiteral(".localdomain")) || h.endsWith(QStringLiteral(".arpa"))
-        || h == QStringLiteral("metadata.goog") || h.endsWith(QStringLiteral(".metadata.goog"))
-        || h == QStringLiteral("instance-data") || h.endsWith(QStringLiteral(".instance-data")))
+    if (h.isEmpty())
         return true;
+
     QHostAddress addr;
     if (addr.setAddress(h)) {
         if (addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() || addr.isNull()
-            || addr.isUniqueLocalUnicast() || !addr.isGlobal())
+            || addr.isUniqueLocalUnicast() || addr.isSiteLocal() || !addr.isGlobal())
             return true;
         bool okV4 = false;
         const quint32 ip = addr.toIPv4Address(&okV4);
@@ -260,14 +260,67 @@ bool isPrivateOrLoopbackHost(const QString &host) {
                 || (ip & 0xFFC00000u) == 0x64400000u    // 100.64.0.0/10 (CGNAT)
                 || (ip & 0xFF000000u) == 0x00000000u)   // 0.0.0.0/8
                 return true;
+            return false;
+        }
+        if (addr.protocol() == QAbstractSocket::IPv6Protocol) {
+            const Q_IPV6ADDR v6 = addr.toIPv6Address();
+            const bool isAllZero96 = v6[0] == 0 && v6[1] == 0 && v6[2] == 0 && v6[3] == 0
+                                     && v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0
+                                     && v6[8] == 0 && v6[9] == 0 && v6[10] == 0 && v6[11] == 0;
+            if (isAllZero96) // ::/96 deprecated IPv4-compatible IPv6
+                return true;
+            if (v6[0] == 0x01 && v6[1] == 0x00 && v6[2] == 0 && v6[3] == 0 && v6[4] == 0
+                && v6[5] == 0 && v6[6] == 0 && v6[7] == 0) // 100::/64 Discard-Only
+                return true;
+            if (v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b) {
+                if (v6[4] == 0 && v6[5] == 0 && v6[6] == 0 && v6[7] == 0 && v6[8] == 0
+                    && v6[9] == 0 && v6[10] == 0 && v6[11] == 0) // 64:ff9b::/96 NAT64
+                    return true;
+                if (v6[4] == 0 && v6[5] == 1) // 64:ff9b:1::/48 Local-Use NAT64
+                    return true;
+            }
+            if (v6[0] == 0x20 && v6[1] == 0x02) // 2002::/16 6to4
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00) // 2001::/32 Teredo
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x02
+                && v6[4] == 0 && v6[5] == 0) // 2001:2::/48 Benchmarking
+                return true;
+            if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8) // 2001:db8::/32 Docs
+                return true;
         }
         return false;
     }
+
+    const QByteArray ace = QUrl::toAce(h);
+    if (ace.isEmpty())
+        return true;
+    QString canonical = QString::fromLatin1(ace).toLower();
+    while (canonical.endsWith(QLatin1Char('.')))
+        canonical.chop(1);
+    if (canonical.isEmpty() || canonical == QStringLiteral("localhost")
+        || canonical.endsWith(QStringLiteral(".localhost")) || canonical.endsWith(QStringLiteral(".local"))
+        || canonical.endsWith(QStringLiteral(".internal")) || canonical.endsWith(QStringLiteral(".localdomain"))
+        || canonical.endsWith(QStringLiteral(".arpa")) || canonical == QStringLiteral("metadata.goog")
+        || canonical.endsWith(QStringLiteral(".metadata.goog")) || canonical == QStringLiteral("instance-data")
+        || canonical.endsWith(QStringLiteral(".instance-data")) || canonical.endsWith(QStringLiteral(".nip.io"))
+        || canonical.endsWith(QStringLiteral(".sslip.io")) || canonical.endsWith(QStringLiteral(".localtest.me"))) {
+        return true;
+    }
+
     static const QRegularExpression allNumLabels(
         QStringLiteral(R"(^(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|[0-9]+)){0,3}$)"),
         QRegularExpression::CaseInsensitiveOption);
-    if (allNumLabels.match(h).hasMatch())
+    if (allNumLabels.match(canonical).hasMatch())
         return true;
+
+    const QStringList labels = canonical.split(QLatin1Char('.'));
+    if (labels.size() < 2)
+        return true;
+    for (const QString &label : labels) {
+        if (label.isEmpty() || label.startsWith(QStringLiteral("xn--")))
+            return true;
+    }
     return false;
 }
 
@@ -1943,20 +1996,28 @@ void ConnectorManager::loadUrlCache() {
     static constexpr qint64 kMaxLoadedTtlMs = 6LL * 60 * 60 * 1000;
     static constexpr int kMaxLoadedEntries = 512;
     const QString path = m_cacheDir + QStringLiteral("/url-cache.json");
-    const QFileInfo fi(path);
-    if (!fi.exists() || !fi.isFile() || fi.isSymLink())
+    const QByteArray encodedPath = QFile::encodeName(path);
+    const int fd = ::open(encodedPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
         return;
-    // Enforce 0600 owner-only permissions on pre-existing cache file before trusting it.
-    const QFileDevice::Permissions perms = fi.permissions();
-    const QFileDevice::Permissions groupOther =
-        QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
-        | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
-    if (perms & groupOther)
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+        ::close(fd);
         return;
+    }
+    if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+        if (::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
+            ::close(fd);
+            return;
+        }
+    }
+
+    QFile f;
+    if (!f.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return;
+    }
     const QJsonDocument doc = QJsonDocument::fromJson(f.read(2 * 1024 * 1024));
     f.close();
     if (!doc.isObject())

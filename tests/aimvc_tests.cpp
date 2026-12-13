@@ -2677,6 +2677,11 @@ private slots:
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://localhost./live.m3u8")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://127.1/live.m3u8")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://2130706433/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[100::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[64:ff9b:1::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[2001:2::1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[::127.0.0.1]/live.m3u8")));
+        QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://[2001:db8::1]/live.m3u8")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("http://example.com/live.m3u8")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("file:///etc/passwd")));
         QVERIFY(!HlsLiveEdgeProxy::isAllowedUpstreamUrl(QUrl("https://user:pass@example.com/live.m3u8")));
@@ -2773,6 +2778,7 @@ private slots:
             "#EXTM3U\n"
             "#EXT-X-MEDIA-SEQUENCE:9223372036854775807\n"
             "#EXT-X-KEY:METHOD=AES-128,URI=\"file:///etc/passwd\"\n"
+            "#EXT-X-MAP:URI=\"   \"\n"
             "#EXTINF:3.0,\n"
             "file:///etc/shadow\n"
             "#EXTINF:3.0,\n"
@@ -2786,6 +2792,7 @@ private slots:
         const QByteArray sanitizedMedia = HlsLiveEdgeProxy::rewritePlaylist(
             evilMedia, QUrl("https://evil.example/live.m3u8"), {}, 3, /*allowLoopbackTargets=*/false);
         QVERIFY(!sanitizedMedia.contains("file://"));
+        QVERIFY(!sanitizedMedia.contains("#EXT-X-MAP:"));
         QVERIFY(sanitizedMedia.contains("#EXT-X-MEDIA-SEQUENCE:9223372036854775807"));
         QVERIFY(sanitizedMedia.contains("seg4.ts"));
 
@@ -2988,6 +2995,29 @@ private slots:
         // 5. Invalidating a cached URL removes it and marks it not warm.
         cm.invalidateCachedUrl("https://www.youtube.com/watch?v=warm1234567");
         QVERIFY(!cm.hasWarmUrl("https://www.youtube.com/watch?v=warm1234567"));
+
+        // 6. writeAtomicFile enforces 0600 permissions & loadUrlCache rejects symlinks + IPv6 special ranges.
+        QTemporaryDir secCacheDir;
+        const QString atomicTarget = secCacheDir.filePath("secret.json");
+        QVERIFY(omarchy::fs::writeAtomicFile(atomicTarget, "{\"k\":\"v\"}", /*ownerOnly=*/true));
+        const QFileDevice::Permissions p = QFileInfo(atomicTarget).permissions();
+        QVERIFY((p & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                      | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther))
+                == 0);
+
+        const QString symTarget = secCacheDir.filePath("outside.json");
+        QVERIFY(write(symTarget, QJsonDocument(seed).toJson(QJsonDocument::Compact)));
+        const QString symCachePath = secCacheDir.filePath("url-cache.json");
+        QVERIFY(QFile::link(symTarget, symCachePath));
+        ConnectorManager symCm;
+        symCm.setCacheDir(secCacheDir.path());
+        QCOMPARE(symCm.cachedUrlCount(), 0);
+
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[100::1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[64:ff9b:1::1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[2001:2::1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://[::127.0.0.1]/v.mp4")));
+        QVERIFY(!ConnectorManager::isSafePublicHttpsUrl(QUrl("https://test.nip.io/v.mp4")));
     }
 };
 
