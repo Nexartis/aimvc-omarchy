@@ -1,8 +1,10 @@
-# AI Music Video Channel (`aimvc-omarchy`)
+# The Omarchy Rocks Player (`aimvc-omarchy`)
+
+> **v0.5.1 live today** · **v2 revamp underway** for full 7-channel OCME network discovery & Show Wheel switching (`Nexartis/aimvc-omarchy`, showcase at [nexartis.github.io/aimvc-omarchy](https://nexartis.github.io/aimvc-omarchy/)).
 
 ![AIMVC Lunar](docs/screenshot.png)
 
-An open-source native **C++17 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** — pairing the 24/7 **AI Music Video Channel** (`musicvideochannel.ai`) with **Bezz**, an Omarchy Agent OS AI curator for building, organizing, and sharing playlists from open internet video sources.
+An open-source native **C++17 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast playback (`musicvideochannel.ai`, expanding to all 7 OCME channels in v2) with **Bezz**, an Omarchy Agent OS AI curator for building, organizing, and sharing playlists from open internet video sources.
 
 ## Highlights
 
