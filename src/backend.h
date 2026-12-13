@@ -59,6 +59,8 @@ class Backend : public QObject {
     Q_PROPERTY(AudioMeter *audioMeter READ audioMeter CONSTANT)
     Q_PROPERTY(QString currentSmartTrackTitle READ currentSmartTrackTitle NOTIFY smartTrackChanged)
     Q_PROPERTY(QString currentSmartTrackPosition READ currentSmartTrackPosition NOTIFY smartTrackChanged)
+    Q_PROPERTY(QVariantList currentSmartTracks READ currentSmartTracks NOTIFY smartTrackChanged)
+    Q_PROPERTY(int currentSmartTrackIndex READ currentSmartTrackIndex NOTIFY smartTrackChanged)
     Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(QUrl localPlaybackUrl READ localPlaybackUrl NOTIFY localPlaybackUrlChanged)
@@ -149,6 +151,7 @@ class Backend : public QObject {
     Q_PROPERTY(double uiZoom READ uiZoom WRITE setUiZoom NOTIFY settingsChanged)
     Q_PROPERTY(bool ambientMode READ ambientMode WRITE setAmbientMode NOTIFY settingsChanged)
     Q_PROPERTY(bool fillScreen READ fillScreen WRITE setFillScreen NOTIFY settingsChanged)
+    Q_PROPERTY(int aspectMode READ aspectMode WRITE setAspectMode NOTIFY settingsChanged)
     Q_PROPERTY(bool autoHideHud READ autoHideHud WRITE setAutoHideHud NOTIFY settingsChanged)
     Q_PROPERTY(bool wheelVolumeEnabled READ wheelVolumeEnabled WRITE setWheelVolumeEnabled NOTIFY settingsChanged)
     Q_PROPERTY(double volume READ volume WRITE setVolume NOTIFY audioChanged)
@@ -220,6 +223,8 @@ public:
     AudioMeter *audioMeter() { return &m_audioMeter; }
     QString currentSmartTrackTitle() const;
     QString currentSmartTrackPosition() const;
+    QVariantList currentSmartTracks() const;
+    int currentSmartTrackIndex() const;
     QString currentArtworkUrl() const;
     QUrl activeStreamUrl() const { return m_activeStreamUrl; }
     QUrl localPlaybackUrl() const { return m_localPlaybackUrl; }
@@ -304,6 +309,7 @@ public:
     double uiZoom() const { return m_uiZoom; }
     bool ambientMode() const { return m_ambientMode; }
     bool fillScreen() const { return m_fillScreen; }
+    int aspectMode() const { return m_aspectMode; }
     bool autoHideHud() const { return m_autoHideHud; }
     bool wheelVolumeEnabled() const { return m_wheelVolumeEnabled; }
     double volume() const { return m_volume; }
@@ -353,6 +359,8 @@ public:
     void setUiZoom(double zoom);
     void setAmbientMode(bool enabled);
     void setFillScreen(bool enabled);
+    void setAspectMode(int mode);
+    Q_INVOKABLE void cycleAspectMode();
     void setAutoHideHud(bool enabled);
     void setWheelVolumeEnabled(bool enabled);
     void setVolume(double volume);
@@ -461,6 +469,7 @@ public:
     Q_INVOKABLE void refreshOcmeDirectory(bool includeComingSoon = true);
     Q_INVOKABLE void setDiscoveryPanelOpen(bool open);
     Q_INVOKABLE QVariantMap channelDetails(const QString &channelId) const;
+    Q_INVOKABLE void prefetchChannelSchedule(const QString &channelId);
     Q_INVOKABLE bool openExternalEcosystemUrl(const QString &url);
     Q_INVOKABLE bool tuneOcmeNumber(int channelNumber);
     Q_INVOKABLE void startEnrollment(const QString &email);
@@ -627,7 +636,8 @@ private:
     bool m_autoTuneOnLaunch = true;
     double m_uiZoom = 1.0;
     bool m_ambientMode = true;
-    bool m_fillScreen = true;
+    bool m_fillScreen = false;
+    int m_aspectMode = 0; // 0 = Ambient Fit, 1 = Cinema Fill, 2 = Studio Matte
 
     QTimer m_guideTimer;
     QElapsedTimer m_lastWeeklyFetchTimer;

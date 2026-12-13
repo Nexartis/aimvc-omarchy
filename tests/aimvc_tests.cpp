@@ -1215,10 +1215,17 @@ private slots:
         QCOMPARE(port.size(), QSize(90, 160));
         QVERIFY(port.pixel(0, 0) != port.pixel(45, 80));
 
-        // 6. Full-bleed Fill defaults true for non-standard/vertical tiles and toggles cleanly.
-        QVERIFY(be.fillScreen());
-        be.setFillScreen(false);
+        // 6. Smart Ambient Cinema Fit defaults (aspectMode=0, fillScreen=false) and cycles cleanly.
+        QCOMPARE(be.aspectMode(), 0);
         QVERIFY(!be.fillScreen());
+        be.setFillScreen(true);
+        QVERIFY(be.fillScreen());
+        QCOMPARE(be.aspectMode(), 1);
+        be.cycleAspectMode();
+        QCOMPARE(be.aspectMode(), 2);
+        QVERIFY(!be.fillScreen());
+        be.cycleAspectMode();
+        QCOMPARE(be.aspectMode(), 0);
     }
 
     void themeFallsBack() {
@@ -1612,29 +1619,34 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!castSheet->property("visible").toBool());
 
-        // Tall vertical split / mobile portrait check (460x900) + Fill/Fit (Z) + Zen Mode (X) + Return Home (H).
+        // Tall vertical split / mobile portrait check (460x900) + Fill/Fit (Z) + Zen Mode (X) + Launch Stage (H).
         window->resize(460, 900);
         QTRY_COMPARE(window->width(), 460);
         QTRY_COMPARE(window->height(), 900);
-        QVERIFY(backend.fillScreen());
-        QTest::keyClick(window, Qt::Key_Z);
-        QTRY_VERIFY(!backend.fillScreen());
+        QVERIFY(!backend.fillScreen());
         QTest::keyClick(window, Qt::Key_Z);
         QTRY_VERIFY(backend.fillScreen());
+        QTest::keyClick(window, Qt::Key_Z);
+        QTRY_VERIFY(!backend.fillScreen());
 
-        // Direction 1 Zero-Scroll Broadcast Appliance + Ambient Home Mode + Compact Floating Player:
-        // Tuning starts cleanly inside the bordered broadcast stage; pressing H enters Ambient Home
-        // Mode (floating player over the Astronaut / Solunaria Observatory); X collapses to Compact PiP.
+        // Living Launch Screen (default at startup) + Edge-to-Edge Cinema morph (H) + 5-Tier LiquidNavDock + Compact PiP:
         QVERIFY(backend.tuneChannelById(plId));
         QTRY_VERIFY(backend.playbackRequested());
         QVERIFY(backend.homeMode());
         QVERIFY(!desktopWin.compactShell());
         QVERIFY(window->property("deckShellVisible").toBool());
+        QVERIFY(window->property("ambientHomeActive").toBool());
         auto *lunarTv = window->findChild<QQuickItem *>("lunarVideoFrame");
         QVERIFY(lunarTv);
         QTRY_VERIFY(lunarTv->width() < window->width());
 
-        // Press H -> enters Ambient Home Stage (Astronaut + floating perspective TV with inline bezel controls).
+        // Verify LiquidNavDock 5-tier continuum is present and starts clean.
+        auto *liquidDock = window->findChild<QQuickItem *>("liquidNavDock");
+        QVERIFY(liquidDock);
+
+        // Press H -> morphs to Edge-to-Edge Cinema, press H again -> glides back to Living Launch Screen!
+        QTest::keyClick(window, Qt::Key_H);
+        QTRY_VERIFY(!window->property("ambientHomeActive").toBool());
         QTest::keyClick(window, Qt::Key_H);
         QTRY_VERIFY(window->property("ambientHomeActive").toBool());
         auto *playerBezel = window->findChild<QQuickItem *>("playerBezel");

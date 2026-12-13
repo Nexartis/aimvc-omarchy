@@ -185,6 +185,7 @@ Backend::Backend(const QString &configDir, QObject *parent)
         const QString curId = currentChannelId();
         if (localId == curId || (curId.isEmpty() && localId == QStringLiteral("mvc-live")))
             syncActiveChannelGuideFromPoller();
+        emit ocmeDirectoryChanged();
     });
     connect(&m_guidePoller, &OcmeGuidePoller::networkStatsChanged, this, &Backend::ocmeNetworkStatsChanged);
     m_guideTimer.setInterval(45000);
@@ -515,6 +516,10 @@ QVariantMap Backend::channelDetails(const QString &channelId) const {
         {QStringLiteral("goLiveTitle"), entry->goLiveTitle},
         {QStringLiteral("goLiveHost"), entry->goLiveHost},
         {QStringLiteral("goLive"), st ? st->goLive.toVariantMap() : QVariantMap{}},
+        {QStringLiteral("originAliases"), oc ? QVariant(oc->branding.originAliases) : QVariant(QStringList{})},
+        {QStringLiteral("scheduleSlots"),
+         (st && st->channelMode == QStringLiteral("test")) ? QVariantList{}
+                                                           : m_guidePoller.scheduleSlotsFor(entry->id)},
     };
     if (st) {
         QVariantList prog;
@@ -524,6 +529,12 @@ QVariantMap Backend::channelDetails(const QString &channelId) const {
         map.insert(QStringLiteral("programItems"), prog);
     }
     return map;
+}
+
+void Backend::prefetchChannelSchedule(const QString &channelId) {
+    const QString clean = channelId.trimmed();
+    if (!clean.isEmpty())
+        m_guidePoller.ensureWeeklySchedule(clean, false);
 }
 
 bool Backend::tuneOcmeNumber(int channelNumber) {
@@ -800,6 +811,38 @@ QString Backend::currentSmartTrackPosition() const {
     return QString();
 }
 
+QVariantList Backend::currentSmartTracks() const {
+    QVariantList out;
+    const QString id = currentChannelId();
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.id != id)
+            continue;
+        const int limit = qMin<int>(sc.items.size(), 200);
+        out.reserve(limit);
+        for (int i = 0; i < limit; ++i) {
+            const MediaItem &it = sc.items.at(i);
+            out.append(QVariantMap{
+                {QStringLiteral("id"), it.id},
+                {QStringLiteral("title"), it.title},
+                {QStringLiteral("creator"), it.creator},
+                {QStringLiteral("durationSec"), it.durationSec},
+                {QStringLiteral("connector"), it.connector},
+            });
+        }
+        break;
+    }
+    return out;
+}
+
+int Backend::currentSmartTrackIndex() const {
+    const QString id = currentChannelId();
+    for (const SmartChannel &sc : m_smartChannels) {
+        if (sc.id == id && !sc.items.isEmpty())
+            return qBound(0, sc.cursor, static_cast<int>(sc.items.size()) - 1);
+    }
+    return -1;
+}
+
 QString Backend::currentArtworkUrl() const {
     const QString id = currentChannelId();
     for (const SmartChannel &sc : m_smartChannels) {
@@ -1016,12 +1059,28 @@ void Backend::setAmbientMode(bool enabled) {
 }
 
 void Backend::setFillScreen(bool enabled) {
-    if (m_fillScreen == enabled)
+    setAspectMode(enabled ? 1 : 0);
+}
+
+void Backend::setAspectMode(int mode) {
+    const int clamped = qBound(0, mode, 2);
+    const bool nextFill = (clamped == 1);
+    if (m_aspectMode == clamped && m_fillScreen == nextFill)
         return;
-    m_fillScreen = enabled;
+    m_aspectMode = clamped;
+    m_fillScreen = nextFill;
     saveConfig();
     emit settingsChanged();
-    showToast(enabled ? tr("Video: Full-bleed fill") : tr("Video: Original aspect fit"));
+    if (clamped == 0)
+        showToast(tr("Video: Ambient Cinema Fit"));
+    else if (clamped == 1)
+        showToast(tr("Video: Full-bleed Cinema Fill"));
+    else
+        showToast(tr("Video: Studio Matte Fit"));
+}
+
+void Backend::cycleAspectMode() {
+    setAspectMode((m_aspectMode + 1) % 3);
 }
 
 void Backend::setAutoHideHud(bool enabled) {
@@ -4109,8 +4168,13 @@ void Backend::loadConfig() {
         m_uiZoom = qBound(0.80, obj.value("uiZoom").toDouble(1.0), 1.45);
     if (obj.contains("ambientMode"))
         m_ambientMode = obj.value("ambientMode").toBool(true);
-    if (obj.contains("fillScreen"))
-        m_fillScreen = obj.value("fillScreen").toBool(true);
+    if (obj.contains("aspectMode")) {
+        m_aspectMode = qBound(0, obj.value("aspectMode").toInt(0), 2);
+        m_fillScreen = (m_aspectMode == 1);
+    } else if (obj.contains("fillScreen")) {
+        m_fillScreen = obj.value("fillScreen").toBool(false);
+        m_aspectMode = m_fillScreen ? 1 : 0;
+    }
     if (obj.contains("autoHideHud"))
         m_autoHideHud = obj.value("autoHideHud").toBool(true);
     if (obj.contains("wheelVolumeEnabled"))
@@ -4163,6 +4227,7 @@ void Backend::saveConfig() const {
     obj.insert("uiZoom", m_uiZoom);
     obj.insert("ambientMode", m_ambientMode);
     obj.insert("fillScreen", m_fillScreen);
+    obj.insert("aspectMode", m_aspectMode);
     obj.insert("autoHideHud", m_autoHideHud);
     obj.insert("wheelVolumeEnabled", m_wheelVolumeEnabled);
     obj.insert("volume", m_volume);

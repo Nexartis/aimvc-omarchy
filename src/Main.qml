@@ -35,24 +35,12 @@ Basic.ApplicationWindow {
     property bool statsOpen: false
     property bool miniMode: false
     property bool zenMode: false
-    property bool ambientHomeActive: false
-    property bool inspectorOpen: true
-    property string activeInspectorPane: "epg" // "epg" | "ecosystem" | "lineup"
+    // Opens directly on the Living Launch Screen (centered floating player over living themed backdrop).
+    property bool ambientHomeActive: true
     property bool hudActive: true
 
-    // Direction 1 Zero-Scroll Desktop Broadcast Appliance shell geometry.
+    // Edge-to-Edge Liquid Glass Cinema shell (zero top/left/bottom chrome; all nav lives in LiquidNavDock).
     readonly property bool deckShellVisible: !win.isFullscreen && !win.compactShell && !win.zenMode
-    readonly property bool inspectorDocked: win.deckShellVisible && win.inspectorOpen && !win.bezzOpen && win.width >= 960
-    readonly property real leftRailW: win.deckShellVisible ? Tokens.px(52) : 0
-    readonly property real rightInspectorW: win.inspectorDocked ? Math.min(Tokens.px(396), Math.round(win.width * 0.34)) : 0
-    readonly property real rightSideW: win.bezzTiledRight ? win.bezzReserveW : win.rightInspectorW
-    readonly property real centerPad: win.deckShellVisible ? 14 : 0
-    readonly property real topBarH: win.deckShellVisible ? Tokens.px(34) : 0
-    readonly property real controlDeckH: win.deckShellVisible ? Tokens.px(54) : 0
-    readonly property real centerGap: win.deckShellVisible ? 12 : 0
-
-    onInspectorDockedChanged: backend.setDiscoveryPanelOpen(win.inspectorDocked)
-    Component.onCompleted: backend.setDiscoveryPanelOpen(win.inspectorDocked)
     property bool stagePointerSeen: false
     property bool zapOsdVisible: false
     property bool volOsdVisible: false
@@ -60,43 +48,40 @@ Basic.ApplicationWindow {
     property string seekOsdText: ""
     property int savedWidth: 1180
     property int savedHeight: 700
-    property real bezzPreferredWidth: 388
-
-    // Reactive non-overlapping Bezz tiling geometry:
-    // - Wide screens (>= 760px): horizontal split (Video Stage left | Bezz right, draggable divider)
-    // - Narrow / portrait tiles (< 760px): vertical split (Video Stage top | Bezz bottom)
-    // Zero overlay collision with the floating video player at every aspect ratio!
     readonly property bool bezzActive: win.bezzOpen && !win.compactShell
-    readonly property bool bezzTiledRight: bezzActive && !win.isFullscreen && win.width >= 760
-    readonly property bool bezzTiledBottom: bezzActive && !win.isFullscreen && win.width < 760
-    readonly property real bezzReserveW: bezzTiledRight
-                                         ? Math.round(Math.max(300, Math.min(Tokens.px(win.bezzPreferredWidth), win.width * 0.44)))
-                                         : 0
-    readonly property real bezzReserveH: bezzTiledBottom
-                                         ? Math.round(Math.max(0, Math.min(win.height - 160,
-                                                                           Math.max(180, Math.min(win.height * 0.50,
-                                                                                                  win.height - Math.max(180, Math.round(win.width * 9.0 / 16.0)))))))
-                                         : 0
 
     onIsFullscreenChanged: {
         if (!isFullscreen)
             zenMode = false
     }
 
+    property bool _syncingDock: false
+
     onDrawerOpenChanged: {
-        if (drawerOpen && singleDrawerMode)
+        if (_syncingDock)
+            return
+        _syncingDock = true
+        if (drawerOpen) {
             bezzOpen = false
+            if (!liquidDock.drawerOpen || liquidDock.activeDrawerTab === "bezz")
+                liquidDock.openToDrawer(liquidDock.activeDrawerTab === "explorer" ? "explorer" : "channels")
+        } else if (!bezzOpen && liquidDock.drawerOpen) {
+            liquidDock.collapseFromDrawer()
+        }
+        _syncingDock = false
     }
     onBezzOpenChanged: {
+        if (_syncingDock)
+            return
+        _syncingDock = true
         if (bezzOpen) {
             bezz.ensureAgentReady()
-            if (singleDrawerMode)
-                drawerOpen = false
-        }
-    }
-    onSingleDrawerModeChanged: {
-        if (singleDrawerMode && drawerOpen && bezzOpen)
             drawerOpen = false
+            liquidDock.openToDrawer("bezz")
+        } else if (!drawerOpen && liquidDock.drawerOpen && liquidDock.activeDrawerTab === "bezz") {
+            liquidDock.collapseFromDrawer()
+        }
+        _syncingDock = false
     }
 
     readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened
@@ -104,25 +89,20 @@ Basic.ApplicationWindow {
                                       || playlistEditorSheet.opened || sharePlaylistSheet.opened
                                       || importPlaylistSheet.opened || enrollSheet.opened
                                       || castSheet.opened || shareVideoSheet.opened
-    readonly property bool typing: modalOpen || drawer.searchFocused || bezzRail.inputFocused || inspectorPanel.searchFocused
+    readonly property bool typing: modalOpen || glassDrawer.typingActive
     readonly property bool shouldShowHud: {
-        if (modalOpen)
+        if (modalOpen || compactShell || zenMode)
             return false
-        if (win.deckShellVisible)
+        if (!backend.playbackRequested)
             return false
-        if (!backend.playbackRequested || compactShell)
+        // In Living Launch Stage, playerBezel handles floating-TV hover controls so there's zero overlap!
+        if (stage.videoInHome)
             return false
-        if (backend.homeMode && !isFullscreen)
-            return false
-        if (zenMode)
-            return false
-        if (drawerOpen)
-            return true
         if (!stage.isPlaying && stage.mainVideoReady && !backend.loading)
             return true
         return !backend.autoHideHud
-               || ((stageHover.hovered || stagePointerSeen || hud.controlsHovered)
-                   && (hudActive || hud.controlsHovered))
+               || ((stageHover.hovered || stagePointerSeen || playerHud.controlsHovered)
+                   && (hudActive || playerHud.controlsHovered))
     }
 
     function ensureExpandedShell() {
@@ -196,7 +176,8 @@ Basic.ApplicationWindow {
 
     function pokeHud() {
         hudActive = true
-        if (backend.playbackRequested && (isFullscreen || !backend.homeMode) && backend.autoHideHud)
+        liquidDock.wakeFromActivity()
+        if (backend.playbackRequested && backend.autoHideHud)
             hudHideTimer.restart()
     }
 
@@ -252,13 +233,11 @@ Basic.ApplicationWindow {
             backend.tuneChannel(parseInt(payload, 10))
             drawerOpen = false
         } else if (actionId === "guide") {
-            drawerOpen = !drawerOpen
+            liquidDock.toggleDrawerTab("channels")
         } else if (actionId === "bezz") {
-            bezzOpen = !bezzOpen
-            if (bezzOpen)
-                bezzRail.focusPrompt()
+            liquidDock.toggleDrawerTab("bezz")
         } else if (actionId === "bezzSurprise") {
-            bezzOpen = true
+            liquidDock.openToDrawer("bezz")
             bezz.surpriseMe()
         } else if (actionId === "bezzGrant") {
             bezzConsentSheet.open()
@@ -277,8 +256,7 @@ Basic.ApplicationWindow {
         } else if (actionId === "shareVideo") {
             shareVideoSheet.open()
         } else if (actionId === "askBezz") {
-            bezzOpen = true
-            bezzRail.focusPrompt()
+            liquidDock.openToDrawer("bezz")
             bezz.sendMessage(payload)
         } else if (actionId === "newPlaylist") {
             const newId = backend.createPlaylist(qsTr("My Playlist"))
@@ -325,24 +303,21 @@ Basic.ApplicationWindow {
 
     Timer {
         id: hudHideTimer
-        interval: 2800
+        interval: 2600
         onTriggered: {
-            if (backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && backend.autoHideHud
-                    && !win.drawerOpen && !win.modalOpen && !hud.controlsHovered && !zenPillHover.hovered)
+            if (backend.playbackRequested && backend.autoHideHud
+                    && !win.modalOpen && !playerHud.controlsHovered && !zenPillHover.hovered && !liquidDock.hovered)
                 win.hudActive = false
         }
     }
 
-    // Stage-bounded pointer tracking for Fullscreen / Cinema HUD (sits below HUD at z: 5 so it
-    // never overrides interactive button/input cursors, and keeps cursor visible in Zen mode).
+    // Unified edge-to-edge pointer & cursor-hide tracker across Windowed Cinema, Fullscreen, and Zen!
+    // Auto-hides both PlayerStageHud AND mouse cursor (Qt.BlankCursor) after 2.6s of watching idle.
     Item {
         id: stageHoverOverlay
-        x: stageFrame.x
-        y: stageFrame.y
-        width: stageFrame.width
-        height: stageFrame.height
+        anchors.fill: stageFrame
         z: 5
-        visible: backend.playbackRequested && !win.compactShell && (win.isFullscreen || !backend.homeMode) && !win.modalOpen
+        visible: backend.playbackRequested && !win.compactShell && !stage.videoInHome && !win.modalOpen
 
         HoverHandler {
             id: stageHover
@@ -352,7 +327,7 @@ Basic.ApplicationWindow {
                 win.stagePointerSeen = hovered
                 if (hovered) {
                     win.pokeHud()
-                } else if (!hud.controlsHovered && !zenPillHover.hovered) {
+                } else if (!playerHud.controlsHovered && !zenPillHover.hovered) {
                     hudHideTimer.stop()
                     win.hudActive = false
                 }
@@ -361,12 +336,11 @@ Basic.ApplicationWindow {
                 const p = point.position
                 if (!hovered && (p.x <= 0 || p.y <= 0 || p.x >= stageHoverOverlay.width || p.y >= stageHoverOverlay.height))
                     return
-                // Wayland/Hyprland safeguard: wake HUD on first pixel of mouse movement even
-                // if HoverEnter was not delivered after entering Fullscreen.
                 win.stagePointerSeen = true
                 win.pokeHud()
             }
-            cursorShape: (!win.shouldShowHud && !win.zenMode && !win.hudActive && !win.modalOpen && !hud.controlsHovered)
+            cursorShape: (!win.shouldShowHud && !win.hudActive && !win.modalOpen
+                          && !playerHud.controlsHovered && !liquidDock.hovered && backend.autoHideHud && stage.isPlaying)
                          ? Qt.BlankCursor : Qt.ArrowCursor
         }
     }
@@ -419,27 +393,29 @@ Basic.ApplicationWindow {
 
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
     Shortcut { sequence: "Ctrl+K"; enabled: !win.modalOpen || commandPalette.opened; onActivated: { if (!commandPalette.opened) win.ensureExpandedShell(); commandPalette.opened ? commandPalette.close() : commandPalette.open() } }
-    Shortcut { sequence: "Ctrl+J"; enabled: !win.modalOpen; onActivated: { win.ensureExpandedShell(); win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "Ctrl+J"; enabled: !win.modalOpen; onActivated: { win.ensureExpandedShell(); liquidDock.toggleDrawerTab("bezz"); win.pokeHud() } }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing && backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
     Shortcut { sequence: "Ctrl++"; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+="; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+-"; onActivated: backend.zoomOut() }
     Shortcut { sequence: "Ctrl+0"; onActivated: backend.resetZoom() }
     Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); bezzConsentSheet.open() } }
-    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() } }
+    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); liquidDock.toggleDrawerTab("bezz"); win.pokeHud() } }
     Shortcut {
         sequence: "E"
-        enabled: !win.typing && backend.currentIsSmart
+        enabled: !win.typing
         onActivated: {
             win.ensureExpandedShell()
-            if (backend.openPlaylistEditor(backend.currentChannelId))
+            if (backend.currentIsSmart && backend.openPlaylistEditor(backend.currentChannelId))
                 playlistEditorSheet.open()
+            else
+                liquidDock.toggleDrawerTab("explorer")
         }
     }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
     Shortcut { sequence: "Shift+P"; enabled: !win.typing; onActivated: backend.previousSmartTrack() }
-    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.drawerOpen = true; drawer.focusSearch() } }
-    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); win.drawerOpen = !win.drawerOpen; win.pokeHud() } }
+    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); liquidDock.openToDrawer("channels"); glassDrawer.focusChannelsSearch() } }
+    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); liquidDock.toggleDrawerTab("channels"); win.pokeHud() } }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
     Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
@@ -502,10 +478,8 @@ Basic.ApplicationWindow {
         sequence: "Escape"
         enabled: !win.modalOpen
         onActivated: {
-            if (win.drawerOpen && drawer.searchFocused)
-                win.drawerOpen = false
-            else if (win.bezzOpen && bezzRail.inputFocused)
-                win.bezzOpen = false
+            if (liquidDock.drawerOpen)
+                liquidDock.collapseFromDrawer()
             else if (win.drawerOpen)
                 win.drawerOpen = false
             else if (win.bezzOpen)
@@ -520,145 +494,32 @@ Basic.ApplicationWindow {
     }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
-    // 0a. Direction 1 Left Navigation Rail (52px, zero-scroll desktop shell).
-    NavRail {
-        id: navRail
-        z: 8
-        visible: win.deckShellVisible
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.left: win.rightToLeft ? undefined : parent.left
-        anchors.right: win.rightToLeft ? parent.right : undefined
-        width: win.leftRailW
-        activePane: win.activeInspectorPane
-        inspectorVisible: win.inspectorOpen
-        bezzOpen: win.bezzOpen
-        ambientHomeActive: win.ambientHomeActive
-        onPaneSelected: function(pane) {
-            win.bezzOpen = false
-            if (win.inspectorDocked && win.activeInspectorPane === pane) {
-                win.inspectorOpen = false
-            } else {
-                win.activeInspectorPane = pane
-                win.inspectorOpen = true
-                if (win.width < 960)
-                    win.drawerOpen = true
-            }
-        }
-        onToggleAmbientHomeRequested: win.ambientHomeActive = !win.ambientHomeActive
-        onToggleBezzRequested: {
-            win.ensureExpandedShell()
-            win.bezzOpen = !win.bezzOpen
-            if (win.bezzOpen)
-                bezzRail.focusPrompt()
-        }
-        onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
-    }
-
-    // 0b. Direction 1 Top Header Bar (AIMVC mark, OCME live pulse, 3-theme switcher, Bezz AI).
-    TopHeaderBar {
-        id: topHeaderBar
-        z: 8
-        visible: win.deckShellVisible
-        x: (win.rightToLeft ? win.rightSideW : win.leftRailW) + win.centerPad
-        y: win.centerPad
-        width: Math.max(240, win.width - win.leftRailW - win.rightSideW - win.centerPad * 2)
-        height: win.topBarH
-        bezzOpen: win.bezzOpen
-        onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
-        onToggleBezzRequested: {
-            win.ensureExpandedShell()
-            win.bezzOpen = !win.bezzOpen
-            if (win.bezzOpen)
-                bezzRail.focusPrompt()
-        }
-        onSkinSelected: function(skinId) {
-            if (skin.setActiveSkinId(skinId))
-                backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
-        }
-    }
-
-    // 0c. Direction 1 Bottom Control Deck (CH 01..07 keypad + transport + volume + ambient/cast/fullscreen).
-    ControlDeckBar {
-        id: controlDeckBar
-        z: 8
-        visible: win.deckShellVisible
-        x: (win.rightToLeft ? win.rightSideW : win.leftRailW) + win.centerPad
-        y: win.height - win.bezzReserveH - win.centerPad - win.controlDeckH
-        width: Math.max(240, win.width - win.leftRailW - win.rightSideW - win.centerPad * 2)
-        height: win.controlDeckH
-        isPlaying: stage.isPlaying
-        ambientHomeActive: win.ambientHomeActive
-        statsOpen: win.statsOpen
-        onTogglePlayPauseRequested: win.togglePlayPause()
-        onToggleAmbientHomeRequested: win.ambientHomeActive = !win.ambientHomeActive
-        onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
-        onToggleStatsRequested: { win.statsOpen = !win.statsOpen; win.pokeHud() }
-        onToggleFullscreenRequested: win.toggleFullscreen()
-    }
-
-    // 0d. Direction 1 Docked Right Discovery Inspector (Channels / Ecosystem / In Broadcast).
-    InspectorPanel {
-        id: inspectorPanel
-        z: 8
-        visible: win.inspectorDocked
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.right: win.rightToLeft ? undefined : parent.right
-        anchors.left: win.rightToLeft ? parent.left : undefined
-        width: win.rightInspectorW
-        activePane: win.activeInspectorPane
-        onPaneChanged: function(pane) { win.activeInspectorPane = pane }
-        onEditPlaylistRequested: function(channelId) {
-            win.ensureExpandedShell()
-            if (backend.openPlaylistEditor(channelId))
-                playlistEditorSheet.open()
-        }
-        onOpenAddPlaylistRequested: { win.ensureExpandedShell(); addSheet.open() }
-        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
-    }
-
-    // 1. Broadcast Stage Frame & CinemaStage (borders + radius: 8 in zero-scroll mode, full-bleed in Fullscreen/Compact).
+    // 1. Full Edge-to-Edge Cinema Stage (100% of window — zero top/left/bottom chrome!).
+    //    Opens on the Living Launch Screen (`ambientHomeActive: true`) and smoothly morphs
+    //    to full edge-to-edge Cinema with Ambient Cinema Edge for non-16:9 screens!
     Rectangle {
         id: stageFrame
-        x: win.deckShellVisible
-           ? ((win.rightToLeft ? win.rightSideW : win.leftRailW) + win.centerPad)
-           : (win.rightToLeft ? win.bezzReserveW : 0)
-        y: win.deckShellVisible ? (win.centerPad + win.topBarH + win.centerGap) : 0
-        width: win.deckShellVisible
-               ? Math.max(240, win.width - win.leftRailW - win.rightSideW - win.centerPad * 2)
-               : Math.max(240, win.width - win.bezzReserveW)
-        height: win.deckShellVisible
-                ? Math.max(160, win.height - win.bezzReserveH - win.topBarH - win.controlDeckH - win.centerPad * 2 - win.centerGap * 2)
-                : Math.max(160, win.height - win.bezzReserveH)
-        radius: win.deckShellVisible ? Tokens.radiusPanel : 0
+        anchors.fill: parent
         color: "#040308"
-        border.width: win.deckShellVisible ? 1 : 0
-        border.color: theme.borderPanel
         clip: true
-
-        Behavior on x { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
-        Behavior on width { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
-        Behavior on height { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
 
         CinemaStage {
             id: stage
             anchors.fill: parent
-            anchors.margins: win.deckShellVisible ? 1 : 0
             clip: true
             rightToLeft: win.rightToLeft
             compactShell: win.compactShell
             fullscreenMode: win.isFullscreen
             broadcastDeckMode: win.deckShellVisible
             ambientHomeActive: win.ambientHomeActive
-            tiledSideOpen: win.bezzTiledRight
-            tiledBottomOpen: win.bezzTiledBottom
+            tiledSideOpen: false
+            tiledBottomOpen: false
             onWatchFirstRequested: win.watchFirst()
             onToggleCompactShellRequested: win.toggleCompactShell()
             onToggleFullscreenRequested: win.toggleFullscreen()
             onStartDragWindowRequested: win.startSystemMove()
-            onOpenGuideRequested: { win.ensureExpandedShell(); win.drawerOpen = true; win.pokeHud() }
-            onOpenBezzRequested: { win.ensureExpandedShell(); win.bezzOpen = true; bezzRail.focusPrompt(); win.pokeHud() }
+            onOpenGuideRequested: { win.ensureExpandedShell(); liquidDock.openToDrawer("channels"); win.pokeHud() }
+            onOpenBezzRequested: { win.ensureExpandedShell(); liquidDock.openToDrawer("bezz"); win.pokeHud() }
             onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
             onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
             onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
@@ -683,73 +544,52 @@ Basic.ApplicationWindow {
             }
             onStageClicked: {
                 win.stagePointerSeen = true
-                if (win.zenMode)
-                    win.pokeHud()
-                else if (win.drawerOpen)
-                    win.drawerOpen = false
-                else
-                    win.hudActive = !win.hudActive
-                if (win.hudActive && backend.autoHideHud)
-                    hudHideTimer.restart()
+                if (liquidDock.drawerOpen && liquidDock.pinnedTier < 4) {
+                    liquidDock.collapseFromDrawer()
+                } else {
+                    win.togglePlayPause()
+                }
             }
             onStageDoubleClicked: win.toggleFullscreen()
         }
-
-        // 1b. Direction 1 Broadcast Viewfinder HUD inside stageFrame
-        ViewfinderHud {
-            id: viewfinderHud
-            anchors.fill: parent
-            z: 7
-            visible: win.deckShellVisible && !win.ambientHomeActive
-            hudVisible: win.deckShellVisible && !win.ambientHomeActive
-            isPlaying: stage.isPlaying
-            onOpenEcosystemRequested: {
-                win.bezzOpen = false
-                win.activeInspectorPane = "ecosystem"
-                win.inspectorOpen = true
-            }
-            onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs) }
-        }
     }
 
-    // 2. Auto-hiding floating glass HUD (bounded strictly to the tiled stage pane).
-    FloatingHud {
-        id: hud
+    // 2. Unified Auto-Hiding Liquid Glass Player OSD (ALL video controls live strictly on the player!).
+    PlayerStageHud {
+        id: playerHud
+        anchors.fill: stageFrame
         z: 10
-        x: stageFrame.x
-        y: stageFrame.y
-        width: stageFrame.width
-        height: stageFrame.height
         backdropSource: stage
         hudVisible: win.shouldShowHud
         isPlaying: stage.isPlaying
-        drawerOpen: win.drawerOpen
-        bezzOpen: win.bezzOpen
-        statsOpen: win.statsOpen
-        miniMode: win.miniMode
-        fullscreen: win.visibility === Window.FullScreen
-        zenMode: win.zenMode
-        rightToLeft: win.rightToLeft
-        subtitleCount: stage.subtitleCount
-        activeSubtitleIndex: stage.activeSubtitleIndex
-        onReturnHomeRequested: win.returnHome()
-        onToggleZenModeRequested: win.toggleZenMode()
-        onToggleGuideRequested: { win.drawerOpen = !win.drawerOpen; win.pokeHud() }
-        onToggleBezzRequested: { win.bezzOpen = !win.bezzOpen; if (win.bezzOpen) bezzRail.focusPrompt(); win.pokeHud() }
-        onTogglePlayPauseRequested: win.togglePlayPause()
-        onToggleStatsRequested: { win.statsOpen = !win.statsOpen; win.pokeHud() }
-        onToggleMiniModeRequested: win.toggleMiniMode()
-        onToggleFullscreenRequested: win.toggleFullscreen()
-        onOpenCommandPaletteRequested: commandPalette.open()
-        onOpenCastRequested: castSheet.open()
-        onOpenSettingsRequested: settingsSheet.open()
-        onOpenShortcutsRequested: helpSheet.open()
-        onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs); win.pokeHud() }
-        onToggleSubtitlesRequested: { stage.toggleSubtitlesSignal(); win.pokeHud() }
-        onEditActivePlaylistRequested: {
-            if (backend.currentIsSmart && backend.openPlaylistEditor(backend.currentChannelId))
-                playlistEditorSheet.open()
+        launchStageActive: win.ambientHomeActive
+        fullscreenMode: win.isFullscreen
+        drawerOpen: liquidDock.drawerOpen
+        isCastActive: castManager.casting
+        rightClearance: liquidDock.drawerOpen
+                        ? (glassDrawer.drawerWidth + liquidDock.railWidth + 36)
+                        : (liquidDock.tier >= 2 ? (liquidDock.railWidth + 28) : 22)
+        onTogglePlayRequested: win.togglePlayPause()
+        onPreviousRequested: {
+            if (backend.currentIsSmart)
+                backend.previousSmartTrack()
+            else
+                backend.previousChannel()
+            win.pokeHud()
         }
+        onNextRequested: {
+            if (backend.currentIsSmart)
+                backend.skipSmartTrack()
+            else
+                backend.nextChannel()
+            win.pokeHud()
+        }
+        onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs); win.pokeHud() }
+        onToggleLaunchStageRequested: { win.ambientHomeActive = !win.ambientHomeActive; win.pokeHud() }
+        onOpenExplorerRequested: { win.ensureExpandedShell(); liquidDock.openToDrawer("explorer") }
+        onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
+        onToggleCompactRequested: win.toggleMiniMode()
+        onToggleFullscreenRequested: win.toggleFullscreen()
     }
 
     // 2b. Retro-modern TV Channel Zap OSD banner (flashes briefly when surfing channels).
@@ -1031,152 +871,83 @@ Basic.ApplicationWindow {
         }
     }
 
-    // 3. Minimal global utility pill on Home canvas (zero duplication with Direction 1 TopHeaderBar).
-    GlassPanel {
-        visible: stage.showHomeScene && !win.deckShellVisible && !win.drawerOpen && !win.bezzOpen
-        anchors.top: parent.top
-        anchors.right: win.rightToLeft ? undefined : parent.right
-        anchors.left: win.rightToLeft ? parent.left : undefined
-        anchors.margins: 16
-        implicitWidth: idleActions.implicitWidth + 14
-        implicitHeight: 46
-        cornerRadius: theme.radius > 0 ? Math.min(theme.radius, 23) : 23
-        z: 15
-
-        RowLayout {
-            id: idleActions
-            anchors.centerIn: parent
-            spacing: 4
-
-            IconButton {
-                iconName: "search"
-                iconSize: 16
-                buttonSize: 38
-                circular: true
-                tooltip: qsTr("Search channels & commands (Ctrl+K)")
-                onClicked: commandPalette.open()
-            }
-            IconButton {
-                visible: skin.skinCount > 1
-                iconName: "layers"
-                iconSize: 16
-                buttonSize: 38
-                circular: true
-                tooltip: qsTr("Switch visual skin")
-                onClicked: {
-                    skin.cycleNextSkin()
-                    backend.showToast(qsTr("Skin: %1").arg(skin.activeSkinName), "success")
-                    win.playThemeDefault()
-                }
-            }
-            IconButton {
-                iconName: "settings"
-                iconSize: 16
-                buttonSize: 38
-                circular: true
-                tooltip: qsTr("Channel settings (S)")
-                onClicked: settingsSheet.open()
-            }
+    // 3. Unified Slide-Over Liquid Glass Drawer (Explorer | Channels | Bezz AI — Tier 4 of LiquidNavDock).
+    LiquidGlassDrawer {
+        id: glassDrawer
+        anchors.fill: parent
+        z: 25
+        visible: !win.compactShell
+        backdropSource: stage
+        open: liquidDock.drawerOpen && !win.compactShell
+        activeTab: liquidDock.activeDrawerTab
+        pinned: liquidDock.pinnedTier >= 4
+        rightOffset: liquidDock.railWidth + liquidDock.edgeGap + 12
+        onCloseRequested: liquidDock.collapseFromDrawer()
+        onTogglePinRequested: liquidDock.togglePinCurrentTier()
+        onTabSelected: function(tabId) {
+            liquidDock.openToDrawer(tabId)
         }
+        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+        onOpenPlaylistEditorRequested: function(channelId) {
+            win.ensureExpandedShell()
+            if (backend.openPlaylistEditor(channelId))
+                playlistEditorSheet.open()
+        }
+        onOpenSharePlaylistRequested: function(channelId) {
+            win.ensureExpandedShell()
+            sharePlaylistSheet.openForChannel(channelId)
+        }
+        onOpenAddPlaylistRequested: { win.ensureExpandedShell(); addSheet.open() }
+        onOpenConsentRequested: { win.ensureExpandedShell(); bezzConsentSheet.open() }
+        onOpenEnrollRequested: { win.ensureExpandedShell(); enrollSheet.open() }
     }
 
-    // 4. Slide-over frosted glass channel guide.
-    ChannelDrawer {
-        id: drawer
-        z: 15
+    // 4. Signature 5-Tier Flowing Stream Right-Side Liquid Glass Navigation Dock (Consistent in EVERY view).
+    LiquidNavDock {
+        id: liquidDock
+        anchors.fill: parent
+        z: 30
+        visible: !win.compactShell && !win.modalOpen
         backdropSource: stage
-        open: win.drawerOpen && !win.compactShell
-        rightToLeft: win.rightToLeft
-        onCloseRequested: win.drawerOpen = false
-        onOpenAddPlaylistRequested: addSheet.open()
-        onEnrollRequested: enrollSheet.open()
-        onOpenSettingsRequested: settingsSheet.open()
-        onChannelSelected: function(sourceIndex) {
-            backend.tuneChannel(sourceIndex)
-            win.drawerOpen = false
+        launchStageActive: win.ambientHomeActive
+        playing: stage.isPlaying
+        typingInDrawer: glassDrawer.typingActive
+        drawerHovered: glassDrawer.hovered
+        fullscreenMode: win.isFullscreen
+        zenMode: win.zenMode
+        onToggleLaunchStageRequested: {
+            if (win.isFullscreen) {
+                win.showNormal()
+                win.ambientHomeActive = true
+            } else {
+                win.ambientHomeActive = !win.ambientHomeActive
+            }
             win.pokeHud()
         }
-        onEditPlaylistRequested: function(channelId) {
-            if (backend.openPlaylistEditor(channelId))
-                playlistEditorSheet.open()
-        }
-        onSharePlaylistRequested: function(channelId) {
-            sharePlaylistSheet.openForChannel(channelId)
-        }
-    }
-
-    // 5. Bezz Omarchy Agent OS Co-Drive Rail (non-overlapping reactive tile beside/below video!).
-    BezzRail {
-        id: bezzRail
-        objectName: "bezzRail"
-        z: 15
-        backdropSource: stage
-        open: win.bezzActive
-        rightToLeft: win.rightToLeft
-        tiled: win.bezzTiledRight || win.bezzTiledBottom
-        tiledBottom: win.bezzTiledBottom
-        tiledWidth: win.bezzReserveW
-        tiledHeight: win.bezzReserveH
-        onCloseRequested: win.bezzOpen = false
-        onOpenConsentRequested: bezzConsentSheet.open()
-        onEditPlaylistRequested: function(channelId) {
-            if (backend.openPlaylistEditor(channelId))
-                playlistEditorSheet.open()
-        }
-        onSharePlaylistRequested: function(channelId) {
-            sharePlaylistSheet.openForChannel(channelId)
-        }
-    }
-
-    // 5b. Tactile Teenage Engineering split seam divider (draggable resize handle on horizontal split!)
-    Item {
-        id: bezzSplitHandle
-        visible: win.bezzTiledRight || win.bezzTiledBottom
-        z: 16
-        x: win.bezzTiledBottom ? 0 : (win.rightToLeft ? (win.bezzReserveW - 4) : (win.width - win.bezzReserveW - 4))
-        y: win.bezzTiledBottom ? (win.height - win.bezzReserveH - 4) : 0
-        width: win.bezzTiledBottom ? win.width : 8
-        height: win.bezzTiledBottom ? 8 : win.height
-
-        Rectangle {
-            anchors.centerIn: parent
-            width: win.bezzTiledBottom ? parent.width : (splitDrag.containsMouse || splitDrag.pressed ? 2 : 1)
-            height: win.bezzTiledBottom ? (splitDrag.containsMouse || splitDrag.pressed ? 2 : 1) : parent.height
-            color: (splitDrag.containsMouse || splitDrag.pressed) ? theme.accent : theme.hairline
-            Behavior on color { ColorAnimation { duration: Tokens.durationMicro } }
-        }
-
-        // Tiny tactile grip pip at seam midpoint
-        Rectangle {
-            visible: win.bezzTiledRight
-            anchors.centerIn: parent
-            width: 3
-            height: 28
-            radius: 1.5
-            color: (splitDrag.containsMouse || splitDrag.pressed) ? theme.accent : theme.mutedText
-            opacity: (splitDrag.containsMouse || splitDrag.pressed) ? 0.95 : 0.45
-        }
-
-        MouseArea {
-            id: splitDrag
-            anchors.fill: parent
-            enabled: win.bezzTiledRight
-            hoverEnabled: true
-            cursorShape: win.bezzTiledRight ? Qt.SplitHCursor : Qt.ArrowCursor
-            property real startGlobalX: 0
-            property real startWidth: 388
-            onPressed: function(mouse) {
-                startGlobalX = mapToItem(win.contentItem, mouse.x, 0).x
-                startWidth = win.bezzPreferredWidth
+        onOpenDrawerTabRequested: function(tabId) {
+            win._syncingDock = true
+            if (tabId === "bezz") {
+                bezz.ensureAgentReady()
+                win.drawerOpen = false
+                win.bezzOpen = true
+            } else {
+                win.bezzOpen = false
+                win.drawerOpen = true
             }
-            onPositionChanged: function(mouse) {
-                if (!pressed)
-                    return
-                const curX = mapToItem(win.contentItem, mouse.x, 0).x
-                const dx = curX - startGlobalX
-                const nextW = win.rightToLeft ? (startWidth + dx) : (startWidth - dx)
-                win.bezzPreferredWidth = Math.max(300, Math.min(540, Math.round(nextW)))
-            }
+            win._syncingDock = false
+        }
+        onCloseDrawerRequested: {
+            win._syncingDock = true
+            win.drawerOpen = false
+            win.bezzOpen = false
+            win._syncingDock = false
+        }
+        onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
+        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+        onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
+        onSwitchSkinRequested: function(skinId) {
+            if (skin.setActiveSkinId(skinId))
+                backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
         }
     }
 

@@ -493,6 +493,9 @@ void OcmeGuidePoller::ensureWeeklySchedule(const QString &localChannelId, bool f
     const auto it = m_targets.constFind(localChannelId);
     if (it == m_targets.constEnd() || !it->playable)
         return;
+    const auto stIt = m_liveStates.constFind(localChannelId);
+    if (stIt != m_liveStates.constEnd() && stIt->channelMode == QStringLiteral("test"))
+        return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const auto cacheIt = m_scheduleCache.constFind(localChannelId);
     if (!force && cacheIt != m_scheduleCache.constEnd() && (now - cacheIt->fetchedAtMs) < kWeeklyScheduleTtlMs) {
@@ -587,8 +590,7 @@ void OcmeGuidePoller::fetchWeeklyScheduleHop(const TargetChannel &target, const 
                     m_scheduleCache.insert(target.localChannelId,
                                            CachedSchedule{QDateTime::currentMSecsSinceEpoch(), *buf, parsedSlots});
 
-                    if (target.localChannelId == m_activeChannelId)
-                        emit activeScheduleChanged(target.localChannelId);
+                    emit activeScheduleChanged(target.localChannelId);
                 });
     };
 
