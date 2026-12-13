@@ -11,7 +11,7 @@ sudo pacman -S --needed base-devel cmake openssl sqlcipher zlib \
   qt6-svg qt6-wayland yt-dlp
 ```
 
-Ensure a sibling checkout of `omarchy-kit` (e.g. `../omarchy-kit` or `-DOMARCHYKIT_SOURCE_DIR=/path/to/omarchy-kit`) or an installed `OmarchyKit` CMake package is available.
+Ensure a sibling checkout of [`Nexartis/omarchy-kit`](https://github.com/Nexartis/omarchy-kit) (e.g. `../omarchy-kit` or `-DOMARCHYKIT_SOURCE_DIR=/path/to/omarchy-kit`) or an installed `OmarchyKit` CMake package is available.
 
 ## Development Loop
 

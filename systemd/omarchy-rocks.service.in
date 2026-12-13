@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 [Unit]
 Description=Omarchy Rocks Single-Owner Headless Daemon (Bezz ACP/MCP/Control)
-Documentation=https://github.com/Nexartis/aimvc-omarchy
+Documentation=https://github.com/Nexartis/omarchy-rocks
 Requires=omarchy-rocks-acp.socket omarchy-rocks-mcp.socket omarchy-rocks-control.socket
 After=omarchy-rocks-acp.socket omarchy-rocks-mcp.socket omarchy-rocks-control.socket
 

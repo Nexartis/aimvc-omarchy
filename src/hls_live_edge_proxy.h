@@ -96,7 +96,7 @@ private:
                                     const QUrl &overrideUrl = QUrl(), bool hasOverrideLoopback = false,
                                     bool overrideLoopback = false, quint64 expectedSlotRevision = 0);
     void warmManifestHop(const QUrl &targetUrl, const QString &inFlightKey, bool allowLoopback,
-                         int redirectsRemaining, bool warmFirstVariant);
+                         int redirectsRemaining, bool warmFirstVariant, quint64 generation);
     void putWarmManifest(const QString &key, const QByteArray &manifest, const QUrl &effectiveUrl);
     void sendResponse(QTcpSocket *socket, int statusCode, const QByteArray &reason,
                       const QByteArray &contentType, const QByteArray &body, bool headOnly = false);
@@ -120,4 +120,5 @@ private:
     QSet<QNetworkReply *> m_activeReplies;
     int m_nextVariantSeq = 0;
     quint64 m_nextSlotRevision = 0;
+    quint64 m_generation = 0;
 };

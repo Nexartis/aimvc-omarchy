@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 [Unit]
 Description=Omarchy Rocks ACP Socket (Bezz Agent)
-Documentation=https://github.com/Nexartis/aimvc-omarchy
+Documentation=https://github.com/Nexartis/omarchy-rocks
 
 [Socket]
 ListenStream=%t/omarchy-rocks/acp.sock

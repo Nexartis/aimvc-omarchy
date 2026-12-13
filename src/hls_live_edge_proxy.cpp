@@ -71,18 +71,19 @@ bool isShorthandOrNumericIpv4Host(const QString &host) {
     return allNumLabels.match(host).hasMatch();
 }
 
-// Rewrites ALL `URI="..."` attributes inside an HLS tag (attribute-boundary + case-insensitive).
-// Returns empty string if the tag contains any unsafe, unquoted, or empty `URI=` attribute.
+// Rewrites ALL `*URI="..."` attributes inside an HLS tag (e.g. `URI=`, `SERVER-URI=`,
+// `KEY-URI=`). Returns empty string if the tag contains any unsafe, unquoted, empty, or
+// whitespace-only URI attribute.
 QString rewriteUriAttributeSafe(const QString &tagLine, const QUrl &baseUrl, bool allowLoopbackTargets,
                                 const std::function<QUrl(const QUrl &)> &mapUrl) {
     static const QRegularExpression badUriRe(
-        QStringLiteral(R"re((?:^|[:, \t])URI\s*=\s*(?:""|[^"\s]))re"),
+        QStringLiteral(R"re((?:^|[:, \t])[A-Z0-9-]*URI\s*=\s*(?:""|"\s*"|[^"\s]))re"),
         QRegularExpression::CaseInsensitiveOption);
     if (badUriRe.match(tagLine).hasMatch())
         return {};
 
     static const QRegularExpression uriAttrRe(
-        QStringLiteral(R"re((^|[:, \t])URI\s*=\s*"([^"]+)")re"),
+        QStringLiteral(R"re((^|[:, \t])([A-Z0-9-]*URI)\s*=\s*"([^"]+)")re"),
         QRegularExpression::CaseInsensitiveOption);
     QRegularExpressionMatchIterator it = uriAttrRe.globalMatch(tagLine);
     if (!it.hasNext())
@@ -93,13 +94,17 @@ QString rewriteUriAttributeSafe(const QString &tagLine, const QUrl &baseUrl, boo
     qsizetype lastPos = 0;
     while (it.hasNext()) {
         const QRegularExpressionMatch m = it.next();
-        const QUrl resolved = baseUrl.resolved(QUrl(m.captured(2).trimmed()));
+        const QString rawVal = m.captured(3).trimmed();
+        if (rawVal.isEmpty())
+            return {};
+        const QUrl resolved = baseUrl.resolved(QUrl(rawVal));
         if (!HlsLiveEdgeProxy::isAllowedUpstreamUrl(resolved, allowLoopbackTargets))
             return {};
         const QUrl mapped = mapUrl ? mapUrl(resolved) : resolved;
         out.append(tagLine.mid(lastPos, m.capturedStart(0) - lastPos));
         out.append(m.captured(1));
-        out.append(QStringLiteral("URI=\"%1\"").arg(mapped.toString(QUrl::FullyEncoded)));
+        out.append(m.captured(2));
+        out.append(QStringLiteral("=\"%1\"").arg(mapped.toString(QUrl::FullyEncoded)));
         lastPos = m.capturedEnd(0);
     }
     out.append(tagLine.mid(lastPos));
@@ -141,6 +146,7 @@ bool HlsLiveEdgeProxy::ensureStarted() {
 }
 
 void HlsLiveEdgeProxy::stop() {
+    ++m_generation;
     if (m_server.isListening())
         m_server.close();
     const QList<QNetworkReply *> replies = m_activeReplies.values();
@@ -425,14 +431,10 @@ QByteArray HlsLiveEdgeProxy::rewritePlaylist(const QByteArray &rawManifest, cons
                     out.append(rewritten);
             } else if (ln.startsWith(QLatin1Char('#'))) {
                 pendingStreamInf.clear();
-                if (ln.contains(QStringLiteral("uri="), Qt::CaseInsensitive)) {
-                    const QString rewritten = rewriteUriAttributeSafe(
-                        ln, upstreamUrl, allowLoopbackTargets, [](const QUrl &u) { return u; });
-                    if (!rewritten.isEmpty())
-                        out.append(rewritten);
-                } else {
-                    out.append(ln);
-                }
+                const QString rewritten = rewriteUriAttributeSafe(
+                    ln, upstreamUrl, allowLoopbackTargets, [](const QUrl &u) { return u; });
+                if (!rewritten.isEmpty())
+                    out.append(rewritten);
             } else if (!pendingStreamInf.isEmpty()) {
                 const QUrl resolved = upstreamUrl.resolved(QUrl(ln));
                 if (isAllowedUpstreamUrl(resolved, allowLoopbackTargets)) {
@@ -531,13 +533,10 @@ QByteArray HlsLiveEdgeProxy::rewritePlaylist(const QByteArray &rawManifest, cons
             continue;
         }
         if (ln.startsWith(QLatin1Char('#'))) {
-            QString safeTag = ln;
-            if (safeTag.contains(QStringLiteral("uri="), Qt::CaseInsensitive)) {
-                safeTag = rewriteUriAttributeSafe(
-                    safeTag, upstreamUrl, allowLoopbackTargets, [](const QUrl &u) { return u; });
-                if (safeTag.isEmpty())
-                    continue;
-            }
+            const QString safeTag = rewriteUriAttributeSafe(
+                ln, upstreamUrl, allowLoopbackTargets, [](const QUrl &u) { return u; });
+            if (safeTag.isEmpty())
+                continue;
             if (!seenSegment)
                 headerLines.append(safeTag);
             else
@@ -787,7 +786,6 @@ void HlsLiveEdgeProxy::warmStream(const QString &slotId, const QUrl &upstreamUrl
         return;
     if (!ensureStarted())
         return;
-    registerStream(slotId, upstreamUrl);
     const QString key = upstreamUrl.toString(QUrl::FullyEncoded);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (const auto it = m_warmCache.constFind(key); it != m_warmCache.constEnd() && (now - it->cachedAtMs) < 2500)
@@ -795,7 +793,8 @@ void HlsLiveEdgeProxy::warmStream(const QString &slotId, const QUrl &upstreamUrl
     if (m_warmInFlight.contains(key))
         return;
     m_warmInFlight.insert(key);
-    warmManifestHop(upstreamUrl, key, /*allowLoopback=*/false, kMaxRedirects, /*warmFirstVariant=*/true);
+    warmManifestHop(upstreamUrl, key, /*allowLoopback=*/false, kMaxRedirects, /*warmFirstVariant=*/true,
+                    m_generation);
 }
 
 void HlsLiveEdgeProxy::putWarmManifest(const QString &key, const QByteArray &manifest,
@@ -814,8 +813,12 @@ void HlsLiveEdgeProxy::putWarmManifest(const QString &key, const QByteArray &man
 }
 
 void HlsLiveEdgeProxy::warmManifestHop(const QUrl &targetUrl, const QString &inFlightKey, bool allowLoopback,
-                                       int redirectsRemaining, bool warmFirstVariant) {
-    auto startGet = [this, targetUrl, inFlightKey, allowLoopback, redirectsRemaining, warmFirstVariant]() {
+                                       int redirectsRemaining, bool warmFirstVariant, quint64 generation) {
+    if (generation != m_generation || !isRunning())
+        return;
+    auto startGet = [this, targetUrl, inFlightKey, allowLoopback, redirectsRemaining, warmFirstVariant, generation]() {
+        if (generation != m_generation || !isRunning())
+            return;
         const QString key = targetUrl.toString(QUrl::FullyEncoded);
         QNetworkRequest req(targetUrl);
         req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kProxyUserAgent));
@@ -845,10 +848,12 @@ void HlsLiveEdgeProxy::warmManifestHop(const QUrl &targetUrl, const QString &inF
             buf->append(chunk);
         });
         connect(reply, &QNetworkReply::finished, this,
-                [this, reply, targetUrl, key, inFlightKey, allowLoopback, redirectsRemaining, warmFirstVariant, buf,
-                 oversized] {
+                [this, reply, targetUrl, key, inFlightKey, allowLoopback, redirectsRemaining, warmFirstVariant,
+                 generation, buf, oversized] {
                     m_activeReplies.remove(reply);
                     reply->deleteLater();
+                    if (generation != m_generation || !isRunning())
+                        return;
 
                     const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                     if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
@@ -857,7 +862,7 @@ void HlsLiveEdgeProxy::warmManifestHop(const QUrl &targetUrl, const QString &inF
                             targetUrl.resolved(reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
                         if (isAllowedUpstreamUrl(nextUrl, allowLoopback)) {
                             warmManifestHop(nextUrl, inFlightKey, allowLoopback, redirectsRemaining - 1,
-                                            warmFirstVariant);
+                                            warmFirstVariant, generation);
                             return;
                         }
                         m_warmInFlight.remove(inFlightKey);
@@ -897,7 +902,8 @@ void HlsLiveEdgeProxy::warmManifestHop(const QUrl &targetUrl, const QString &inF
                         const QString varKey = firstVariantUpstream.toString(QUrl::FullyEncoded);
                         if (!m_warmInFlight.contains(varKey)) {
                             m_warmInFlight.insert(varKey);
-                            warmManifestHop(firstVariantUpstream, varKey, allowLoopback, kMaxRedirects, false);
+                            warmManifestHop(firstVariantUpstream, varKey, allowLoopback, kMaxRedirects, false,
+                                            generation);
                         }
                     }
                 });
@@ -908,8 +914,8 @@ void HlsLiveEdgeProxy::warmManifestHop(const QUrl &targetUrl, const QString &inF
         return;
     }
     QPointer<HlsLiveEdgeProxy> guard(this);
-    QHostInfo::lookupHost(targetUrl.host(), this, [guard, inFlightKey, startGet](const QHostInfo &info) {
-        if (!guard)
+    QHostInfo::lookupHost(targetUrl.host(), this, [guard, inFlightKey, startGet, generation](const QHostInfo &info) {
+        if (!guard || generation != guard->m_generation || !guard->isRunning())
             return;
         const QList<QHostAddress> addrs = info.addresses();
         bool allGlobal = (info.error() == QHostInfo::NoError && !addrs.isEmpty());

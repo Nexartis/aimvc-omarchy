@@ -1,6 +1,6 @@
 # Omarchy Rocks (`omarchy-rocks`) — Architecture & Reusable Omarchy App Baseline
 
-`omarchy-rocks` is a **reference C++20 / Qt 6 Quick desktop application and single-owner Agent OS daemon** for Omarchy Linux. It builds cleanly on top of the 6 **OmarchyKit** library targets (`OmarchyKit::Core`, `OmarchyKit::Dbus`, `OmarchyKit::Crypto`, `OmarchyKit::AgentMesh`, `OmarchyKit::PlatformGui`, `OmarchyKit::UI`), with app-agnostic layers (`omarchy_platform`, `omarchy_agent_os`, and `OmarchyUI`) carrying zero TV-specific dependencies.
+`omarchy-rocks` is a **reference C++20 / Qt 6 Quick desktop application and single-owner Agent OS daemon** for Omarchy Linux. It builds cleanly on top of the 6 [**OmarchyKit**](https://github.com/Nexartis/omarchy-kit) ([showcase](https://nexartis.github.io/omarchy-kit/)) library targets (`OmarchyKit::Core`, `OmarchyKit::Dbus`, `OmarchyKit::Crypto`, `OmarchyKit::AgentMesh`, `OmarchyKit::PlatformGui`, `OmarchyKit::UI`), with app-agnostic layers (`omarchy_platform`, `omarchy_agent_os`, and `OmarchyUI`) carrying zero TV-specific dependencies.
 
 ---
 

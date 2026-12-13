@@ -27,34 +27,31 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          path: aimvc-omarchy
+          path: omarchy-rocks
 
-      # OmarchyKit sibling checkout (resolved automatically by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: Nexartis/omarchy-kit
-          path: omarchy-kit
-          token: ${{ secrets.OMARCHY_KIT_TOKEN || github.token }}
+      # OmarchyKit sibling checkout (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      - name: Checkout OmarchyKit
+        run: git clone --depth 1 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Set up unprivileged test user and locale
         run: |
           useradd -m tester
           groupadd other
           usermod -aG other tester
-          chown -R tester aimvc-omarchy omarchy-kit
+          chown -R tester omarchy-rocks omarchy-kit
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
       - name: Build
         run: |
-          su tester -c 'cd aimvc-omarchy && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
+          su tester -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
 
       - name: Run unit, security, i18n, and QML tests
-        run: su tester -c 'cd aimvc-omarchy && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
+        run: su tester -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
 
       - name: Headless CLI, SQLCipher link, and DESTDIR install smoke check
         run: |
-          cd aimvc-omarchy
+          cd omarchy-rocks
           su tester -c './build/omarchy-rocks --version'
           su tester -c './build/omarchy-rocks --help >/dev/null'
           ldd ./build/omarchy-rocks | grep -q 'libsqlcipher\.so'
@@ -84,7 +81,7 @@ jobs:
 
       - name: Static QML lint check
         run: |
-          cd aimvc-omarchy
+          cd omarchy-rocks
           out="$(/usr/lib/qt6/bin/qmllint -I src -I build/omarchy-kit-build/qml --unqualified disable src/Main.qml src/OmarchyUI/*.qml src/views/*.qml 2>&1 || true)"
           echo "$out"
           filtered="$(echo "$out" | grep -E '^Warning:' | grep -v 'QQmlApplication' | grep -v 'pragma Singleton' || true)"

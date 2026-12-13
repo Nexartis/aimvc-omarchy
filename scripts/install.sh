@@ -5,12 +5,12 @@
 #
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/Nexartis/aimvc-omarchy/master/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
 #   ./scripts/install.sh [--system] [--from-source] [--version v2.1.0] [--skip-deps] [--skip-checksum]
 
 set -euo pipefail
 
-REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/aimvc-omarchy}}"
+REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/omarchy-rocks}}"
 RELEASE_BASE="${OMARCHY_ROCKS_RELEASE_BASE:-${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0

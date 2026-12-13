@@ -25,7 +25,7 @@
     </ul>
   </description>
   <url type="homepage">https://omarchyrocks.com</url>
-  <url type="vcs-browser">https://github.com/Nexartis/aimvc-omarchy</url>
+  <url type="vcs-browser">https://github.com/Nexartis/omarchy-rocks</url>
   <provides>
     <binary>omarchy-rocks</binary>
     <binary>aimvc</binary>

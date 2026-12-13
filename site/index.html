@@ -1,0 +1,248 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#090b10" />
+		<title>Omarchy Rocks (omarchy-rocks) — Native Wayland Cinema, OCME Broadcast &amp; Agent OS Daemon</title>
+		<meta
+			name="description"
+			content="Omarchy Rocks (Nexartis/omarchy-rocks): MIT C++20 / Qt 6 Quick Wayland cinema, live OCME broadcast player, and single-owner Agent OS daemon built on OmarchyKit. v2.1.0 live now with --daemon, bidirectional ACP v2, dual-spec MCP (27 bezz_* tools), Local-Only Privacy Shield, Liquid Glass UX, and live HLS edge proxy."
+		/>
+		<meta property="og:title" content="Omarchy Rocks — Native Wayland Cinema, OCME Broadcast & Agent OS Daemon" />
+		<meta
+			property="og:description"
+			content="Native C++20 / Qt 6 Quick player & single-owner daemon for Omarchy Linux built on OmarchyKit. v2.1.0 live now with 27 bezz_* MCP tools, ACP v2, Local-Only Privacy Shield, and Liquid Glass UX."
+		/>
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content="https://nexartis.github.io/omarchy-rocks/" />
+		<link rel="canonical" href="https://nexartis.github.io/omarchy-rocks/" />
+		<meta property="og:image" content="https://nexartis.github.io/omarchy-rocks/assets/social-preview.png" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:image" content="https://nexartis.github.io/omarchy-rocks/assets/social-preview.png" />
+		<link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+		<link rel="stylesheet" href="./styles.css" />
+	</head>
+	<body>
+		<a class="sr-only" href="#main">Skip to content</a>
+
+		<header class="nav">
+			<div class="container nav__inner">
+				<a class="nav__brand" href="./">
+					<span>Omarchy Rocks</span>
+					<span class="nav__slug">omarchy-rocks</span>
+				</a>
+
+				<nav class="nav__links" aria-label="Primary">
+					<a href="#skins">Skins &amp; Preview</a>
+					<a href="#roadmap">v2.1.0 &amp; OmarchyKit</a>
+					<a href="#install">Install</a>
+					<a href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit ↗</a>
+					<a href="https://omarchyrocks.com" target="_blank" rel="noopener noreferrer">omarchyrocks.com ↗</a>
+				</nav>
+
+				<a
+					class="btn btn--secondary btn--sm"
+					href="https://github.com/Nexartis/omarchy-rocks"
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					GitHub ↗
+				</a>
+			</div>
+		</header>
+
+		<main id="main">
+			<section class="hero">
+				<div class="container hero__grid">
+					<div>
+						<div class="meta-row">
+							<span class="badge badge--emerald">v2.1.0 Live Now</span>
+							<span class="badge badge--indigo">OmarchyKit · Agent OS Daemon · Liquid Glass UX</span>
+						</div>
+						<h1 class="hero__title">Native Wayland player &amp; Agent OS daemon for live channels and VoD.</h1>
+						<p class="hero__lead">
+							Built in <strong>C++20 / Qt 6 Quick</strong> on <a class="text-link" href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer"><strong>OmarchyKit</strong></a> for Omarchy Linux and modern Linux desktops: 24/7 OCME broadcast playback, single-owner headless daemon (<code>--daemon</code>, <code>acp</code>, <code>--mcp-bridge</code>), Local-Only Privacy Shield, declarative skins, and the local <strong>Bezz</strong> curator (27 <code>bezz_*</code> tools) with zero account required.
+						</p>
+						<p class="repo-note">
+							Repository: <code>Nexartis/omarchy-rocks</code> · Powered by <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> (MIT).
+						</p>
+						<div class="hero__ctas">
+							<a class="btn btn--primary" href="#install">Install v2.1.0 on Linux</a>
+							<a
+								class="btn btn--secondary"
+								href="https://nexartis.github.io/omarchy-kit/"
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								OmarchyKit ↗
+							</a>
+							<a
+								class="btn btn--secondary"
+								href="https://github.com/Nexartis/omarchy-rocks/releases/latest"
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								Releases ↗
+							</a>
+						</div>
+					</div>
+
+					<div class="hero__media-card">
+						<video
+							src="./assets/bezz-loop.mp4"
+							poster="./assets/omarchy-player-hero.webp"
+							autoplay
+							loop
+							muted
+							playsinline
+							aria-label="Bezz local pre-roll booth animation preview"
+						></video>
+						<img
+							src="./assets/screenshot.png"
+							alt="The Omarchy Rocks Player AIMVC Lunar skin"
+							class="reduced-motion-img"
+						/>
+						<div class="hero__media-caption">
+							<span>Instant 30fps Bezz pre-roll bumpers · Zero generic loading spinners</span>
+							<a class="text-link" href="#skins">Inspect real captures ↓</a>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<section class="section" id="skins">
+				<div class="container">
+					<div class="section__head">
+						<div>
+							<h2 class="section__title">Live Declarative Skins &amp; Real Captures</h2>
+							<p class="section__lead">
+								Swap visual skins live via Settings (<code>S</code>), Command Palette (<code>Ctrl+K</code>), or Bezz MCP — or drop your own <code>skin.json</code> into <code>~/.local/share/omarchy-rocks/skins/</code>.
+							</p>
+						</div>
+					</div>
+
+					<div class="tabs" role="tablist" aria-label="Player skin previews">
+						<button type="button" class="tab is-active" role="tab" aria-selected="true" data-skin="lunar">
+							AIMVC Lunar (Default)
+						</button>
+						<button type="button" class="tab" role="tab" aria-selected="false" data-skin="solunaria">
+							Solunaria · Anunnaki Archive
+						</button>
+						<button type="button" class="tab" role="tab" aria-selected="false" data-skin="console">
+							v2 Architecture Stage
+						</button>
+					</div>
+
+					<div class="showcase-frame">
+						<img
+							id="skin-preview-img"
+							src="./assets/screenshot.png"
+							alt="The Omarchy Rocks Player — AIMVC Lunar skin running live"
+						/>
+						<div class="showcase-frame__bar">
+							<span id="skin-preview-caption">
+								AIMVC Lunar — cyber-lunar cinema stage, 47 geometric SVGs, electric cyan/indigo obsidian palette, and Omarchy colors.toml sync.
+							</span>
+							<span class="meta-note">C++20 · Qt 6 Quick · OmarchyKit · PipeWire · MPRIS2</span>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<section class="section" id="roadmap">
+				<div class="container">
+					<div class="section__head">
+						<div>
+							<h2 class="section__title">What shipped in v2.1.0 &amp; OmarchyKit foundations</h2>
+							<p class="section__lead">
+								Omarchy Rocks v2.1.0 unifies the Liquid Glass OCME broadcast player with the <a class="text-link" href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit</a> C++20 single-owner Agent OS daemon, bidirectional ACP v2, dual-spec MCP, and Local-Only Privacy Shield.
+							</p>
+						</div>
+					</div>
+
+					<div class="split-2">
+						<article class="card">
+							<span class="badge badge--emerald">Shipped in v2.1.0</span>
+							<h3 class="card__title">OmarchyKit Daemon, ACP/MCP &amp; Privacy Shield</h3>
+							<ul class="bullet-list">
+								<li>Built on <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> (<code>Core</code>, <code>Dbus</code>, <code>Crypto</code>, <code>AgentMesh</code>, <code>PlatformGui</code>, <code>UI</code>) with SQLCipher encrypted persistence</li>
+								<li>Single-owner headless daemon (<code>omarchy-rocks --daemon</code>, <code>acp</code>, <code>--mcp-bridge</code>) with systemd user socket activation &amp; <code>0600</code> <code>AF_UNIX</code> sockets</li>
+								<li>Bidirectional ACP v2 &amp; dual-spec MCP (<code>2025-11-25</code> + <code>2026-07-28</code>) across <strong>27 <code>bezz_*</code> tools</strong> with <code>rg_</code> grants &amp; ActionGate approvals</li>
+								<li><strong>Local-Only Privacy Shield</strong> (<code>Shift+J</code>) &amp; Agents/Trust inspector with instant MPRIS2 metadata redaction via <code>$OMARCHY_MESH_SOCK</code></li>
+								<li>Canonical <code>omarchy-rocks</code> binary with zero-breakage <code>aimvc</code> / <code>aimvc-omarchy</code> symlinks &amp; automatic HLS slot-rotation variant refresh</li>
+							</ul>
+						</article>
+
+						<article class="card">
+							<span class="badge badge--indigo">Broadcast, Liquid Glass &amp; VoD Core</span>
+							<h3 class="card__title">Multi-Channel OCME, Skins &amp; Local VoD</h3>
+							<ul class="bullet-list">
+								<li>Unified multi-channel OCME discovery across <code>prod.ocmeregistry.com</code>, Show Wheel deck switching, &amp; live EPG schedule grid</li>
+								<li>Liquid Glass edge-to-edge canvas with 5-tier flowing right dock, desktop-anchored Minimize UI (<code>X</code>), and loopback RFC 8216 live-edge HLS proxy</li>
+								<li>Declarative skin engine (AIMVC Lunar, Solunaria, user drop-ins) &amp; instant 30fps local Bezz pre-roll bumpers</li>
+								<li>100% local VoD archive: YouTube (<code>yt-dlp</code>), PeerTube, Internet Archive, NASA 4K, media.ccc.de, iptv-org, M3U, and <code>~/Videos</code></li>
+								<li>7 starter playlists (119 tracks), 20-step Undo, multi-protocol LAN casting (<code>C</code>), and OCME Creator Upload Studio (<code>U</code>)</li>
+							</ul>
+						</article>
+					</div>
+				</div>
+			</section>
+
+			<section class="section" id="install">
+				<div class="container split-2">
+					<div>
+						<h2 class="section__title">One-line Linux &amp; Omarchy install</h2>
+						<p class="section__lead">
+							Auto-detects Arch / Omarchy, Ubuntu, Debian, or Fedora (<code>x86_64</code> &amp; ARM64 <code>aarch64</code>), verifies release <code>SHA256SUMS</code>, and installs <code>omarchy-rocks</code> (plus <code>aimvc</code> compat symlinks &amp; systemd user sockets) to <code>~/.local/bin</code> — with native Arch <code>PKGBUILD</code> support.
+						</p>
+						<div class="shortcuts">
+							<span><code>X</code> Minimize floating</span>
+							<span><code>J</code> Bezz AI curator</span>
+							<span><code>Shift+J</code> Privacy Shield &amp; Trust</span>
+							<span><code>G</code> Channel guide</span>
+							<span><code>C</code> LAN / TV cast</span>
+							<span><code>U</code> Upload to OCME</span>
+							<span><code>S</code> Skin picker</span>
+						</div>
+					</div>
+
+					<div class="code-card">
+						<div class="code-card__head">
+							<span>Omarchy / Arch / Portable Linux</span>
+							<button type="button" class="text-btn" data-copy-target="omarchy-install">Copy</button>
+						</div>
+						<pre id="omarchy-install"><code>curl -fsSL https://omarchyrocks.com/install.sh | bash</code></pre>
+						<div class="code-card__head" style="border-top: 1px solid var(--border);">
+							<span>Build &amp; run 48 tests from source (with OmarchyKit)</span>
+							<button type="button" class="text-btn" data-copy-target="omarchy-build">Copy</button>
+						</div>
+						<pre id="omarchy-build"><code>git clone https://github.com/Nexartis/omarchy-kit.git
+git clone https://github.com/Nexartis/omarchy-rocks.git
+cd omarchy-rocks
+./bin/test -V
+cmake --install build --prefix ~/.local</code></pre>
+					</div>
+				</div>
+			</section>
+		</main>
+
+		<footer class="footer">
+			<div class="container footer__inner">
+				<p>
+					Omarchy Rocks (<code>Nexartis/omarchy-rocks</code>) — MIT open source by <a href="https://nexartis.com" target="_blank" rel="noopener noreferrer">Nexartis LLC</a>.
+				</p>
+				<div class="footer__links">
+					<a href="https://github.com/Nexartis/omarchy-rocks" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+					<a href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit ↗</a>
+					<a href="https://omarchyrocks.com" target="_blank" rel="noopener noreferrer">omarchyrocks.com ↗</a>
+					<a href="https://nexartis.ai/network" target="_blank" rel="noopener noreferrer">OCME Network ↗</a>
+					<a href="https://nexartis.github.io/" target="_blank" rel="noopener noreferrer">Nexartis OSS ↗</a>
+				</div>
+			</div>
+		</footer>
+
+		<script src="./app.js" defer></script>
+	</body>
+</html>

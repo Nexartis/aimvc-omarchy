@@ -4,7 +4,7 @@ pkgver=2.1.0
 pkgrel=1
 pkgdesc="Omarchy Rocks — Native Linux cinema, multi-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator for Omarchy Linux"
 arch=('x86_64' 'aarch64')
-url="https://github.com/Nexartis/aimvc-omarchy"
+url="https://github.com/Nexartis/omarchy-rocks"
 license=('MIT')
 depends=(
   'openssl'

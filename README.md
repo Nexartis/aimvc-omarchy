@@ -1,10 +1,10 @@
 # Omarchy Rocks (`omarchy-rocks`)
 
-> **v2.1.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), Liquid Glass UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/aimvc-omarchy`, showcase at [nexartis.github.io/aimvc-omarchy](https://nexartis.github.io/aimvc-omarchy/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
+> **v2.1.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), Liquid Glass UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
 
 ![AIMVC Lunar](docs/screenshot.png)
 
-An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai` & `prod.ocmeregistry.com`) with **Bezz**, an Omarchy Agent OS AI curator powered by **OmarchyKit** (`Core`, `Dbus`, `Crypto`, `AgentMesh`, `PlatformGui`, `UI`) for building, organizing, and sharing playlists from open internet video sources.
+An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai` & `prod.ocmeregistry.com`) with **Bezz**, an Omarchy Agent OS AI curator powered by [**OmarchyKit**](https://github.com/Nexartis/omarchy-kit) ([docs](https://nexartis.github.io/omarchy-kit/) · `Core`, `Dbus`, `Crypto`, `AgentMesh`, `PlatformGui`, `UI`) for building, organizing, and sharing playlists from open internet video sources.
 
 ## Highlights
 
@@ -76,7 +76,7 @@ curl -fsSL https://omarchyrocks.com/install.sh | bash
 Or directly from GitHub:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Nexartis/aimvc-omarchy/master/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
 ```
 
 Supported release targets (built automatically via [`.github/workflows/release.yml`](.github/workflows/release.yml)):

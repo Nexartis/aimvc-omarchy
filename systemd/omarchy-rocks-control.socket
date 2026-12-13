@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 [Unit]
 Description=Omarchy Rocks Control Plane Socket
-Documentation=https://github.com/Nexartis/aimvc-omarchy
+Documentation=https://github.com/Nexartis/omarchy-rocks
 
 [Socket]
 ListenStream=%t/omarchy-rocks/control.sock
