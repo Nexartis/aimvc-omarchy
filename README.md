@@ -1,10 +1,10 @@
 # The Omarchy Rocks Player (`aimvc-omarchy`)
 
-> **v2.0.0 live now** · Unified 7-channel OCME network discovery, Liquid Glass UX, live HLS edge proxy, and Show Wheel switching (`Nexartis/aimvc-omarchy`, showcase at [nexartis.github.io/aimvc-omarchy](https://nexartis.github.io/aimvc-omarchy/)).
+> **v2.0.0 live now** · Unified OCME network discovery, Liquid Glass UX, live HLS edge proxy, and Show Wheel switching (`Nexartis/aimvc-omarchy`, showcase at [nexartis.github.io/aimvc-omarchy](https://nexartis.github.io/aimvc-omarchy/)).
 
 ![AIMVC Lunar](docs/screenshot.png)
 
-An open-source native **C++17 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** 7-channel network broadcast playback (`musicvideochannel.ai` & `prod.ocmeregistry.com`) with **Bezz**, an Omarchy Agent OS AI curator for building, organizing, and sharing playlists from open internet video sources.
+An open-source native **C++17 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai` & `prod.ocmeregistry.com`) with **Bezz**, an Omarchy Agent OS AI curator for building, organizing, and sharing playlists from open internet video sources.
 
 ## Highlights
 
