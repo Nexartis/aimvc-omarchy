@@ -12,7 +12,8 @@ Restart=on-failure
 RestartSec=2s
 UMask=0077
 NoNewPrivileges=yes
-PrivateTmp=yes
+# PrivateTmp=yes is omitted: under unprivileged systemd --user it forces a child
+# user+mount namespace, breaking /proc/<pid>/exe and /proc/<pid>/ns/* PeerProvenance checks.
 LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
