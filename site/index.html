@@ -8,12 +8,12 @@
 		<title>Omarchy Rocks (omarchy-rocks) — Native Wayland Cinema, OCME Broadcast &amp; Agent OS Daemon</title>
 		<meta
 			name="description"
-			content="Omarchy Rocks (Nexartis/omarchy-rocks): MIT C++20 / Qt 6 Quick Wayland cinema, live OCME broadcast player, and single-owner Agent OS daemon built on OmarchyKit. v2.2.0 live now with --daemon, bidirectional ACP v2, dual-spec MCP (27 bezz_* tools), Local-Only Privacy Shield, Liquid Glass UX, and live HLS edge proxy."
+			content="Omarchy Rocks (Nexartis/omarchy-rocks): MIT C++20 / Qt 6 Quick Wayland cinema, live OCME broadcast player, and single-owner Agent OS daemon built on OmarchyKit. v2.3.0 live now with zero-overlap Full App split-pane layout, smooth X Minimal Player toggle, top-right 10-channel OCME switcher, --daemon, bidirectional ACP v2, dual-spec MCP (27 bezz_* tools), and Local-Only Privacy Shield."
 		/>
 		<meta property="og:title" content="Omarchy Rocks — Native Wayland Cinema, OCME Broadcast & Agent OS Daemon" />
 		<meta
 			property="og:description"
-			content="Native C++20 / Qt 6 Quick player & single-owner daemon for Omarchy Linux built on OmarchyKit. v2.2.0 live now with 27 bezz_* MCP tools, ACP v2, Local-Only Privacy Shield, and Liquid Glass UX."
+			content="Native C++20 / Qt 6 Quick player & single-owner daemon for Omarchy Linux built on OmarchyKit. v2.3.0 live now with zero-overlap Full App layout, smooth Minimal Player mode, 10-channel OCME quick switcher, 27 bezz_* MCP tools, ACP v2, and Privacy Shield."
 		/>
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content="https://nexartis.github.io/omarchy-rocks/" />
@@ -36,7 +36,7 @@
 
 				<nav class="nav__links" aria-label="Primary">
 					<a href="#skins">Skins &amp; Preview</a>
-					<a href="#roadmap">v2.2.0 &amp; OmarchyKit</a>
+					<a href="#roadmap">v2.3.0 &amp; OmarchyKit</a>
 					<a href="#install">Install</a>
 					<a href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit ↗</a>
 					<a href="https://omarchyrocks.com" target="_blank" rel="noopener noreferrer">omarchyrocks.com ↗</a>
@@ -58,7 +58,7 @@
 				<div class="container hero__grid">
 					<div>
 						<div class="meta-row">
-							<span class="badge badge--emerald">v2.2.0 Live Now</span>
+							<span class="badge badge--emerald">v2.3.0 Live Now</span>
 							<span class="badge badge--indigo">OmarchyKit · Agent OS Daemon · Liquid Glass UX</span>
 						</div>
 						<h1 class="hero__title">Native Wayland player &amp; Agent OS daemon for live channels and VoD.</h1>
@@ -69,7 +69,7 @@
 							Repository: <code>Nexartis/omarchy-rocks</code> · Powered by <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> (MIT).
 						</p>
 						<div class="hero__ctas">
-							<a class="btn btn--primary" href="#install">Install v2.2.0 on Linux</a>
+							<a class="btn btn--primary" href="#install">Install v2.3.0 on Linux</a>
 							<a
 								class="btn btn--secondary"
 								href="https://nexartis.github.io/omarchy-kit/"
@@ -131,7 +131,7 @@
 							Solunaria · Anunnaki Archive
 						</button>
 						<button type="button" class="tab" role="tab" aria-selected="false" data-skin="console">
-							v2.2 Architecture Overview
+							v2.3 Architecture Overview
 						</button>
 					</div>
 
@@ -155,16 +155,16 @@
 				<div class="container">
 					<div class="section__head">
 						<div>
-							<h2 class="section__title">What shipped in v2.2.0 &amp; OmarchyKit foundations</h2>
+							<h2 class="section__title">What shipped in v2.3.0 &amp; OmarchyKit foundations</h2>
 							<p class="section__lead">
-								Omarchy Rocks v2.2.0 unifies the Liquid Glass OCME broadcast player with the <a class="text-link" href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit</a> C++20 single-owner Agent OS daemon, bidirectional ACP v2, dual-spec MCP, and Local-Only Privacy Shield.
+								Omarchy Rocks v2.3.0 pairs a mathematically verified zero-overlap split-pane UI, smooth Minimal Player mode, and top-right 10-channel OCME quick switcher with the <a class="text-link" href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit</a> C++20 single-owner Agent OS daemon, bidirectional ACP v2, dual-spec MCP, and Local-Only Privacy Shield.
 							</p>
 						</div>
 					</div>
 
 					<div class="split-2">
 						<article class="card">
-							<span class="badge badge--emerald">Shipped in v2.2.0</span>
+							<span class="badge badge--emerald">Shipped in v2.3.0</span>
 							<h3 class="card__title">OmarchyKit Daemon, ACP/MCP &amp; Privacy Shield</h3>
 							<ul class="bullet-list">
 								<li>Built on <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> (<code>Core</code>, <code>Dbus</code>, <code>Crypto</code>, <code>AgentMesh</code>, <code>PlatformGui</code>, <code>UI</code>) with SQLCipher encrypted persistence</li>
@@ -179,11 +179,11 @@
 							<span class="badge badge--indigo">Broadcast, Liquid Glass &amp; VoD Core</span>
 							<h3 class="card__title">Multi-Channel OCME, Skins &amp; Local VoD</h3>
 							<ul class="bullet-list">
-								<li>Unified multi-channel OCME discovery across <code>prod.ocmeregistry.com</code>, Show Wheel deck switching, &amp; live EPG schedule grid</li>
-								<li>Liquid Glass edge-to-edge canvas with 5-tier flowing right dock, Zen cinema focus (<code>X</code>), floating mini player (<code>P</code>), and loopback RFC 8216 live-edge HLS proxy</li>
+								<li>Unified multi-channel OCME discovery across <code>prod.ocmeregistry.com</code> (CH 01–10 via <code>1–9</code> / <code>Alt+0</code>), per-channel accent tinting, Show Wheel deck switching, &amp; live EPG schedule grid</li>
+								<li>Zero-overlap Full App split-pane layout (<code>TopChromeBar</code>, <code>BottomControlDock</code>, docked <code>rightPanelSlot</code>), smooth Minimal Player slide toggle (<code>X</code>), top-right click or 950ms hover-dwell channel switcher, floating mini player (<code>P</code>), and RFC 8216 live-edge HLS proxy</li>
 								<li>Declarative skin engine (AIMVC Lunar, Solunaria, user drop-ins) &amp; instant 30fps local Bezz pre-roll bumpers</li>
 								<li>100% local VoD archive: YouTube (<code>yt-dlp</code>), PeerTube, Internet Archive, NASA 4K, media.ccc.de, iptv-org, M3U, and <code>~/Videos</code></li>
-								<li>7 starter playlists (119 tracks), 20-step Undo, multi-protocol LAN casting (<code>C</code>), and OCME Creator Upload Studio (<code>U</code>)</li>
+								<li>7 starter playlists (119 tracks), 20-step Undo, multi-protocol LAN casting (<code>C</code>), strict HTTPS link validation, and OCME Creator Upload Studio (<code>U</code>)</li>
 							</ul>
 						</article>
 					</div>
@@ -198,8 +198,9 @@
 							Auto-detects Arch / Omarchy, Ubuntu, Debian, or Fedora (<code>x86_64</code> &amp; ARM64 <code>aarch64</code>), verifies release <code>SHA256SUMS</code>, and installs <code>omarchy-rocks</code> (plus <code>aimvc</code> compat symlinks &amp; systemd user sockets) to <code>~/.local/bin</code> — with native Arch <code>PKGBUILD</code> support.
 						</p>
 						<div class="shortcuts">
-							<span><code>X</code> Zen cinema focus</span>
+							<span><code>X</code> Minimal Player mode</span>
 							<span><code>P</code> Floating mini player</span>
+							<span><code>1–9 / Alt+0</code> Tune CH 01–10</span>
 							<span><code>T</code> Cycle skins</span>
 							<span><code>J</code> Bezz AI curator</span>
 							<span><code>Shift+J</code> Privacy Shield &amp; Trust</span>
@@ -217,7 +218,7 @@
 						</div>
 						<pre id="omarchy-install"><code>curl -fsSL https://omarchyrocks.com/install.sh | bash</code></pre>
 						<div class="code-card__head" style="border-top: 1px solid var(--border);">
-							<span>Build &amp; run 52 tests from source (with OmarchyKit)</span>
+							<span>Build &amp; run 55 tests from source (with OmarchyKit)</span>
 							<button type="button" class="text-btn" data-copy-target="omarchy-build">Copy</button>
 						</div>
 						<pre id="omarchy-build"><code>git clone https://github.com/Nexartis/omarchy-kit.git

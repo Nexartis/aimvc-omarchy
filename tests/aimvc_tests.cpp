@@ -1761,6 +1761,7 @@ private slots:
         QVERIFY(bezzRail);
         QTest::keyClick(window, Qt::Key_J);
         QTRY_VERIFY(window->property("bezzOpen").toBool());
+        QTRY_VERIFY(bezzRail->isVisible() && bezzRail->width() >= 200);
         QVERIFY(bezzRail->width() <= window->width());
         auto *bezzCloseBtn = window->findChild<QQuickItem *>("bezzCloseBtn");
         auto *bezzSendBtn = window->findChild<QQuickItem *>("bezzSendBtn");
@@ -1817,40 +1818,56 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z);
         QTRY_VERIFY(!backend.fillScreen());
 
-        // Living Launch Screen (default at startup) + Edge-to-Edge Cinema morph (H) + 5-Tier LiquidNavDock + Compact PiP:
+        // Living Launch Screen (default at startup) + Edge-to-Edge Cinema morph (H) + Minimal Mode (X) + Detached Compact PiP (P):
         QVERIFY(backend.tuneChannelById(plId));
         QTRY_VERIFY(backend.playbackRequested());
         QVERIFY(backend.homeMode());
         QVERIFY(!desktopWin.compactShell());
-        QVERIFY(window->property("deckShellVisible").toBool());
+        QVERIFY(window->property("fullAppChromeActive").toBool());
+        QVERIFY(!window->property("minimalMode").toBool());
         QVERIFY(window->property("ambientHomeActive").toBool());
         auto *lunarTv = window->findChild<QQuickItem *>("lunarVideoFrame");
         QVERIFY(lunarTv);
         QTRY_VERIFY(lunarTv->width() < window->width());
 
-        // Verify LiquidNavDock 5-tier continuum is present and starts clean.
-        auto *liquidDock = window->findChild<QQuickItem *>("liquidNavDock");
-        QVERIFY(liquidDock);
+        // Verify zero-overlap v2.3.0 chrome views are present and playerBezel never overlays Full App Mode.
+        auto *topChromeBar = window->findChild<QQuickItem *>("topChromeBar");
+        auto *bottomControlDock = window->findChild<QQuickItem *>("bottomControlDock");
+        auto *videoViewport = window->findChild<QQuickItem *>("videoViewport");
+        auto *rightPanelSlot = window->findChild<QQuickItem *>("rightPanelSlot");
+        auto *minimalStageOverlay = window->findChild<QQuickItem *>("minimalStageOverlay");
+        QVERIFY(topChromeBar && bottomControlDock && videoViewport && rightPanelSlot && minimalStageOverlay);
+        QVERIFY(topChromeBar->isVisible() && bottomControlDock->isVisible());
+        QVERIFY(!minimalStageOverlay->isVisible());
 
-        // Press H -> morphs to Edge-to-Edge Cinema, press H again -> glides back to Living Launch Screen!
+        auto *playerBezel = window->findChild<QQuickItem *>("playerBezel");
+        QVERIFY(playerBezel);
+        QTRY_VERIFY(!playerBezel->isVisible());
+
+        // Press H -> morphs to Edge-to-Edge Cinema inside videoViewport, press H again -> glides back to Living Launch Screen!
         QTest::keyClick(window, Qt::Key_H);
         QTRY_VERIFY(!window->property("ambientHomeActive").toBool());
         QTest::keyClick(window, Qt::Key_H);
         QTRY_VERIFY(window->property("ambientHomeActive").toBool());
-        auto *playerBezel = window->findChild<QQuickItem *>("playerBezel");
-        QVERIFY(playerBezel);
-        QTRY_VERIFY(playerBezel->isVisible());
 
-        // Regression test: Hovering the Ambient Home floating player MUST reveal inline controls.
-        const QPointF homePlayerSpot = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.22, playerBezel->height() * 0.22));
-        QTest::mouseMove(window, homePlayerSpot.toPoint());
-        QTest::mouseMove(window, homePlayerSpot.toPoint() + QPoint(4, 2));
-        QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
-                     "Hovering the Home floating player must reveal inline controls");
-
-        // Press X -> collapses outer shell down to JUST the floating player!
+        // Press X -> toggles Bare Minimal Player Mode smoothly inside window (without collapsing OS window to PiP)!
         QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(window->property("minimalMode").toBool());
+        QVERIFY(!desktopWin.compactShell());
+        QTRY_VERIFY(!window->property("fullAppChromeActive").toBool());
+        QTRY_VERIFY(minimalStageOverlay->isVisible());
+        QTRY_COMPARE(qRound(lunarTv->width()), window->width());
+        QTRY_COMPARE(qRound(lunarTv->height()), window->height());
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(!window->property("minimalMode").toBool());
+        QTRY_VERIFY(window->property("fullAppChromeActive").toBool());
+        QTRY_VERIFY(!minimalStageOverlay->isVisible());
+        QTRY_VERIFY(lunarTv->width() < window->width());
+
+        // Press P -> collapses outer shell down to JUST the Detached Compact Floating PiP player!
+        QTest::keyClick(window, Qt::Key_P);
         QTRY_VERIFY(desktopWin.compactShell());
+        QTRY_VERIFY(playerBezel->isVisible());
         QTRY_COMPARE(qRound(lunarTv->width()), window->width());
         QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
                      "Collapsing to Compact Floating Player must pulse controls visible on arrival");
@@ -1866,41 +1883,35 @@ private slots:
         QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
                      "Moving mouse over Compact Floating Player must re-reveal player controls");
 
-        // Opening Guide (G) while minimized MUST auto-expand the full app shell first.
+        // Opening Guide (G) while in Detached PiP MUST auto-expand the full app shell first.
         QTest::keyClick(window, Qt::Key_G);
         QTRY_VERIFY2(!desktopWin.compactShell(), "Opening Guide from Compact Shell must auto-expand app shell");
         QTRY_VERIFY(window->property("drawerOpen").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("drawerOpen").toBool());
 
-        // Press X -> collapse again, then press X -> expands outer shell back around the floating player on Home!
-        QTest::keyClick(window, Qt::Key_X);
+        // Press P -> collapse again, then press P -> expands outer shell back around the floating player on Home!
+        QTest::keyClick(window, Qt::Key_P);
         QTRY_VERIFY(desktopWin.compactShell());
-        QTest::keyClick(window, Qt::Key_X);
+        QTest::keyClick(window, Qt::Key_P);
         QTRY_VERIFY(!desktopWin.compactShell());
         QVERIFY(backend.homeMode());
         QVERIFY(backend.playbackRequested());
         QTRY_VERIFY(lunarTv->width() < window->width());
 
-        // Regression test: Narrow tiled-Bezz split (703x958 with Bezz open below) MUST keep
-        // inline hover video controls active & consistent with Home / Compact player!
+        // Narrow tiled-Bezz split (703x958 with Bezz open) docks inside rightPanelSlot with zero overlay on video!
         window->resize(703, 958);
         QTRY_COMPARE(window->width(), 703);
         QTRY_COMPARE(window->height(), 958);
         QTest::keyClick(window, Qt::Key_J);
         QTRY_VERIFY(window->property("bezzOpen").toBool());
-        QTRY_VERIFY2(playerBezel->isVisible(), "Inline player controls bezel must stay visible in narrow tiled-Bezz split");
-        playerBezel->setProperty("pointerInside", false);
-        const QPointF splitPlayerCenter = playerBezel->mapToScene(QPointF(playerBezel->width() * 0.5, playerBezel->height() * 0.5));
-        QTest::mouseMove(window, splitPlayerCenter.toPoint());
-        QTest::mouseMove(window, splitPlayerCenter.toPoint() + QPoint(5, 3));
-        QTRY_VERIFY2(playerBezel->property("showPlayerControls").toBool(),
-                     "Hovering the video player in narrow tiled-Bezz split must reveal video controls");
+        QTRY_VERIFY(rightPanelSlot->isVisible());
+        QVERIFY(!playerBezel->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("bezzOpen").toBool());
 
-        // Regression test: Stopping playback while collapsed in Compact Shell MUST auto-expand cleanly.
-        QTest::keyClick(window, Qt::Key_X);
+        // Stopping playback while collapsed in Compact Shell (P) MUST auto-expand cleanly.
+        QTest::keyClick(window, Qt::Key_P);
         QTRY_VERIFY(desktopWin.compactShell());
         backend.stopPlayback();
         QTRY_VERIFY(!backend.playbackRequested());
@@ -1968,6 +1979,606 @@ private slots:
         QTRY_VERIFY(!bezz.hasPendingExceptionGate());
         QTRY_VERIFY(backend.findSmartChannel(plId) == nullptr);
 
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void fullAppZeroOverlapMinimalModeAndTopRightChannelSwitcher() {
+        QTemporaryDir dir, cfgDir, stateDir, dataDir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        SkinManager skin(dir.path() + "/user-skins");
+
+        // Seed 10 OCME channels (CH 01..CH 10) into the local directory cache before constructing Backend.
+        QVERIFY(QDir(cfgDir.path()).mkpath(QStringLiteral("cache")));
+        const QJsonArray ocmeArr{
+            QJsonObject{
+                {"id", "ch-01"}, {"name", "The AI Music and Video Channel"}, {"shortName", "AIMVC"},
+                {"slug", "aimvc"}, {"channelNumber", 1}, {"sortOrder", 1}, {"directoryVisibility", "public"},
+                {"url", "https://aimvc.example.invalid"}, {"publicOrigin", "https://aimvc.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#8b5cf6"}, {"shortName", "AIMVC"}}}
+            },
+            QJsonObject{
+                {"id", "ch-02"}, {"name", "Action! Dirt, Surf, Snow"}, {"shortName", "Action!"},
+                {"slug", "dirt-surf-snow"}, {"channelNumber", 2}, {"sortOrder", 2}, {"directoryVisibility", "public"},
+                {"url", "https://dirtsurfsnow.example.invalid"}, {"publicOrigin", "https://dirtsurfsnow.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#ef4444"}, {"shortName", "Action!"}}}
+            },
+            QJsonObject{
+                {"id", "ch-03"}, {"name", "The Live Well Channel"}, {"shortName", "LiveWell"},
+                {"slug", "livewell-channel"}, {"channelNumber", 3}, {"sortOrder", 3}, {"directoryVisibility", "public"},
+                {"url", "https://livewell.example.invalid"}, {"publicOrigin", "https://livewell.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#10b981"}, {"shortName", "LiveWell"}}}
+            },
+            QJsonObject{
+                {"id", "ch-04"}, {"name", "The Sound Room"}, {"shortName", "Sound Room"},
+                {"slug", "the-sound-room"}, {"channelNumber", 4}, {"sortOrder", 4}, {"directoryVisibility", "public"},
+                {"url", "https://soundroom.example.invalid"}, {"publicOrigin", "https://soundroom.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#3b82f6"}, {"shortName", "Sound Room"}}}
+            },
+            QJsonObject{
+                {"id", "ch-05"}, {"name", "The Deep Archive"}, {"shortName", "Deep Archive"},
+                {"slug", "solunaria"}, {"channelNumber", 5}, {"sortOrder", 5}, {"directoryVisibility", "public"},
+                {"url", "https://solunaria.example.invalid"}, {"publicOrigin", "https://solunaria.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#d4a84b"}, {"shortName", "Deep Archive"}}}
+            },
+            QJsonObject{
+                {"id", "ch-06"}, {"name", "Desert Shack"}, {"shortName", "Desert Shack"},
+                {"slug", "desert-shack"}, {"channelNumber", 6}, {"sortOrder", 6}, {"directoryVisibility", "public"},
+                {"url", "https://desertshack.example.invalid"}, {"publicOrigin", "https://desertshack.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#f59e0b"}, {"shortName", "Desert Shack"}}}
+            },
+            QJsonObject{
+                {"id", "ch-07"}, {"name", "E/ACC TV"}, {"shortName", "E/ACC TV"},
+                {"slug", "eacc-tv"}, {"channelNumber", 7}, {"sortOrder", 7}, {"directoryVisibility", "public"},
+                {"url", "https://eacc.example.invalid"}, {"publicOrigin", "https://eacc.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#14b8a6"}, {"shortName", "E/ACC TV"}}}
+            },
+            QJsonObject{
+                {"id", "ch-08"}, {"name", "Ensenada Beach"}, {"shortName", "Ensenada"},
+                {"slug", "ensenada-beach"}, {"channelNumber", 8}, {"sortOrder", 8}, {"directoryVisibility", "public"},
+                {"url", "https://ensenada.example.invalid"}, {"publicOrigin", "https://ensenada.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#ec4899"}, {"shortName", "Ensenada"}}}
+            },
+            QJsonObject{
+                {"id", "ch-09"}, {"name", "Broadcast Cubi Showcase"}, {"shortName", "Cubi"},
+                {"slug", "broadcastcubi-showcase"}, {"channelNumber", 9}, {"sortOrder", 9}, {"directoryVisibility", "coming_soon"},
+                {"url", "https://cubi.example.invalid"}, {"publicOrigin", "https://cubi.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#a855f7"}, {"shortName", "Cubi"}}}
+            },
+            QJsonObject{
+                {"id", "ch-10"}, {"name", "Channel 10 Cybernetic Lab"}, {"shortName", "CH 10"},
+                {"slug", "cybernetic-lab"}, {"channelNumber", 10}, {"sortOrder", 10}, {"directoryVisibility", "public"},
+                {"url", "https://cybernetic.example.invalid"}, {"publicOrigin", "https://cybernetic.example.invalid"},
+                {"branding", QJsonObject{{"accentColor", "#39ff88"}, {"shortName", "CH 10"}}}
+            }
+        };
+        const QByteArray ocmeCacheJson = QJsonDocument(QJsonObject{
+            {"version", 1},
+            {"endpoint", "https://prod.ocmeregistry.com/api/public/channels?includeComingSoon=1"},
+            {"etag", "W/\"test-10\""},
+            {"channels", ocmeArr}
+        }).toJson(QJsonDocument::Compact);
+        QVERIFY(write(cfgDir.filePath("cache/ocme-directory.json"), ocmeCacheJson));
+
+        Backend backend(cfgDir.path());
+        QCOMPARE(backend.ocmeChannels().size(), 10);
+
+        const QString sampleMp4 = QFileInfo(QFINDTESTDATA("../assets/preroll/bezz-booth-decks.mp4")).canonicalFilePath();
+        QVERIFY(!sampleMp4.isEmpty());
+        backend.connectors()->setLocalMediaDir(QFileInfo(sampleMp4).absolutePath());
+        backend.connectors()->setLocalMediaEnabled(true);
+        SmartChannel sampleCh;
+        sampleCh.title = QStringLiteral("Omarchy Live Sample");
+        sampleCh.query = QStringLiteral("studio");
+        MediaItem sampleItem;
+        sampleItem.id = QStringLiteral("sample-booth-decks");
+        sampleItem.connector = QStringLiteral("local");
+        sampleItem.title = QStringLiteral("Booth Decks");
+        sampleItem.creator = QStringLiteral("Bezz Studio");
+        sampleItem.sourceUri = QUrl::fromLocalFile(sampleMp4).toString();
+        sampleItem.playableUrl = sampleItem.sourceUri;
+        sampleCh.items = {sampleItem};
+        const QString plId = backend.saveSmartChannel(sampleCh);
+        QVERIFY(!plId.isEmpty());
+
+        BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
+        CastManager castManager(&backend, false);
+        CreatorUploadManager uploader(&backend);
+        bezz.setCastManager(&castManager);
+        bezz.setSkinManager(&skin);
+        DesktopWindowController desktopWin;
+
+        QQmlApplicationEngine engine;
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("skin", &skin);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("bezz", &bezz);
+        engine.rootContext()->setContextProperty("castManager", &castManager);
+        engine.rootContext()->setContextProperty("uploader", &uploader);
+        engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        bezz.setTrustedUiWindow(window);
+
+        auto *tokensObj = engine.singletonInstance<QObject *>("OmarchyUI", "Tokens");
+        QVERIFY(tokensObj);
+        QCOMPARE(tokensObj->property("chromeTransitionMs").toInt(), 240);
+        QCOMPARE(tokensObj->property("hudFadeMs").toInt(), 220);
+        QCOMPARE(tokensObj->property("channelDwellMs").toInt(), 950);
+        QCOMPARE(tokensObj->property("switcherExitGraceMs").toInt(), 260);
+        QCOMPARE(tokensObj->property("minimalIdleHideMs").toInt(), 2400);
+
+        auto *topChromeBar = window->findChild<QQuickItem *>("topChromeBar");
+        auto *bottomControlDock = window->findChild<QQuickItem *>("bottomControlDock");
+        auto *videoViewport = window->findChild<QQuickItem *>("videoViewport");
+        auto *rightPanelSlot = window->findChild<QQuickItem *>("rightPanelSlot");
+        auto *rightStatsPanel = window->findChild<QQuickItem *>("rightStatsPanel");
+        auto *lunarVideoFrame = window->findChild<QQuickItem *>("lunarVideoFrame");
+        auto *stageVideoOutput = window->findChild<QQuickItem *>("stageVideoOutput");
+        auto *playerBezel = window->findChild<QQuickItem *>("playerBezel");
+        auto *minimalStageOverlay = window->findChild<QQuickItem *>("minimalStageOverlay");
+        auto *minimalPlayerToggleBtn = window->findChild<QQuickItem *>("minimalPlayerToggleBtn");
+        QVERIFY(topChromeBar && bottomControlDock && videoViewport && rightPanelSlot && rightStatsPanel
+                && lunarVideoFrame && playerBezel && minimalStageOverlay && minimalPlayerToggleBtn);
+
+        const QString dumpDir = qEnvironmentVariable("OMARCHY_DUMP_SCREENSHOTS_DIR");
+        auto dumpShot = [&](const QString &name) {
+            if (dumpDir.isEmpty())
+                return;
+            QDir().mkpath(dumpDir);
+            QTest::qWait(80);
+            const QImage img = window->grabWindow();
+            QVERIFY2(!img.isNull(), qPrintable("Null grabWindow for " + name));
+            QVERIFY2(img.save(dumpDir + "/" + name), qPrintable("Failed saving screenshot " + name));
+        };
+
+        // Screenshot 1: Full App Mode Launch Stage (idle)
+        dumpShot(QStringLiteral("01-full-app-home.png"));
+
+        // Disable animations during rapid multi-size sweep BEFORE starting playback
+        tokensObj->setProperty("reducedMotion", true);
+
+        // Start real local playback so stageVideoOutput renders live frames
+        QVERIFY(backend.tuneChannelById(plId));
+        QTRY_VERIFY_WITH_TIMEOUT(backend.playing(), 5000);
+        stageVideoOutput = window->findChild<QQuickItem *>("stageVideoOutput");
+        QVERIFY(stageVideoOutput);
+
+        auto itemRectInScene = [](QQuickItem *it) -> QRectF {
+            return it->mapRectToScene(QRectF(0.0, 0.0, it->width(), it->height()));
+        };
+        auto assertNoOverlap = [&](QQuickItem *a, QQuickItem *b, const QString &ctx) {
+            if (!a || !b || !a->isVisible() || !b->isVisible()
+                || a->width() <= 0.5 || a->height() <= 0.5 || b->width() <= 0.5 || b->height() <= 0.5) {
+                return;
+            }
+            const QRectF ra = itemRectInScene(a);
+            const QRectF rb = itemRectInScene(b);
+            const QRectF inter = ra.intersected(rb);
+            QVERIFY2(inter.width() <= 0.5 || inter.height() <= 0.5,
+                     qPrintable(QStringLiteral("%1: %2 (%3,%4 %5x%6) overlaps %7 (%8,%9 %10x%11) by %12x%13")
+                                    .arg(ctx, a->objectName())
+                                    .arg(ra.x()).arg(ra.y()).arg(ra.width()).arg(ra.height())
+                                    .arg(b->objectName())
+                                    .arg(rb.x()).arg(rb.y()).arg(rb.width()).arg(rb.height())
+                                    .arg(inter.width()).arg(inter.height())));
+        };
+        auto assertInsideWindow = [&](QQuickItem *it, const QString &ctx) {
+            if (!it || !it->isVisible() || it->width() <= 0.5 || it->height() <= 0.5)
+                return;
+            const QRectF r = itemRectInScene(it);
+            QVERIFY2(r.left() >= -0.5 && r.top() >= -0.5
+                         && r.right() <= window->width() + 0.5
+                         && r.bottom() <= window->height() + 0.5,
+                     qPrintable(QStringLiteral("%1: %2 (%3,%4 %5x%6) overflows %7x%8")
+                                    .arg(ctx, it->objectName())
+                                    .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())
+                                    .arg(window->width()).arg(window->height())));
+        };
+
+        auto verifyFullAppZeroOverlap = [&](const QString &ctx) {
+            QVERIFY(!playerBezel->isVisible());
+            QVERIFY(!minimalStageOverlay->isVisible());
+            auto *quickList = window->findChild<QQuickItem *>("topRightChannelList");
+            const QList<QQuickItem *> videos{videoViewport, lunarVideoFrame, stageVideoOutput};
+            const QList<QQuickItem *> chromes{topChromeBar, bottomControlDock, rightPanelSlot, rightStatsPanel, quickList};
+            for (QQuickItem *v : videos)
+                assertInsideWindow(v, ctx);
+            for (QQuickItem *c : chromes)
+                assertInsideWindow(c, ctx);
+            for (QQuickItem *v : videos) {
+                for (QQuickItem *c : chromes)
+                    assertNoOverlap(v, c, ctx);
+            }
+        };
+
+        // 1. Mathematical zero-overlap sweep across all 6 geometries & 4 panel states (both Launch Stage & Cinema)
+        const QList<QSize> sizes{
+            {1280, 760}, {1024, 768}, {703, 958}, {560, 420}, {460, 380}, {460, 900}
+        };
+        for (const QSize &sz : sizes) {
+            const bool portraitStack = (sz.width() < 600 && sz.height() > sz.width() * 1.15);
+            window->resize(sz);
+            QTRY_COMPARE(window->width(), sz.width());
+            QTRY_COMPARE(window->height(), sz.height());
+            QTRY_COMPARE(qRound(topChromeBar->width()), sz.width());
+            QTRY_COMPARE(qRound(bottomControlDock->width()), sz.width());
+            for (const bool homeView : {true, false}) {
+                window->setProperty("ambientHomeActive", homeView);
+                const QString prefix = QStringLiteral("%1x%2[%3]")
+                                           .arg(sz.width()).arg(sz.height())
+                                           .arg(homeView ? "home" : "cinema");
+
+                auto waitClosedGeometry = [&]() {
+                    QTRY_COMPARE(qRound(rightPanelSlot->isVisible() ? rightPanelSlot->width() : 0.0), 0);
+                    QTRY_COMPARE(qRound(videoViewport->width()), sz.width());
+                    QTRY_COMPARE(qRound(videoViewport->height()),
+                                 sz.height() - qRound(topChromeBar->height()) - qRound(bottomControlDock->height()));
+                    if (!homeView) {
+                        QTRY_COMPARE(qRound(lunarVideoFrame->width()), sz.width());
+                        QTRY_COMPARE(qRound(lunarVideoFrame->height()), qRound(videoViewport->height()));
+                    } else {
+                        QTRY_VERIFY(lunarVideoFrame->width() <= videoViewport->width() + 0.5
+                                    && lunarVideoFrame->height() <= videoViewport->height() + 0.5);
+                    }
+                };
+                auto waitPanelGeometry = [&]() {
+                    if (portraitStack) {
+                        QTRY_VERIFY(rightPanelSlot->isVisible() && rightPanelSlot->height() > 80);
+                        QTRY_COMPARE(qRound(videoViewport->width()), sz.width());
+                        QTRY_COMPARE(qRound(videoViewport->height()),
+                                     sz.height() - qRound(topChromeBar->height())
+                                         - qRound(bottomControlDock->height()) - qRound(rightPanelSlot->height()));
+                    } else {
+                        QTRY_VERIFY(rightPanelSlot->isVisible() && rightPanelSlot->width() >= 210);
+                        QTRY_COMPARE(qRound(videoViewport->width()), sz.width() - qRound(rightPanelSlot->width()));
+                        QTRY_COMPARE(qRound(videoViewport->height()),
+                                     sz.height() - qRound(topChromeBar->height()) - qRound(bottomControlDock->height()));
+                    }
+                    if (!homeView) {
+                        QTRY_COMPARE(qRound(lunarVideoFrame->width()), qRound(videoViewport->width()));
+                        QTRY_COMPARE(qRound(lunarVideoFrame->height()), qRound(videoViewport->height()));
+                    }
+                };
+
+                // (a) All panels closed
+                window->setProperty("rightDrawerOpen", false);
+                window->setProperty("fullAppQuickZapOpen", false);
+                window->setProperty("statsOpen", false);
+                waitClosedGeometry();
+                verifyFullAppZeroOverlap(prefix + "-closed");
+
+                // (b) Drawer open (G)
+                QTest::keyClick(window, Qt::Key_G);
+                QTRY_VERIFY(window->property("drawerOpen").toBool());
+                waitPanelGeometry();
+                verifyFullAppZeroOverlap(prefix + "-drawer");
+                QTest::keyClick(window, Qt::Key_Escape);
+                QTRY_VERIFY(!window->property("drawerOpen").toBool());
+                waitClosedGeometry();
+
+                // (c) Stats open (I)
+                QTest::keyClick(window, Qt::Key_I);
+                QTRY_VERIFY(window->property("statsOpen").toBool());
+                QTRY_VERIFY(rightStatsPanel->isVisible() && rightStatsPanel->height() > 60);
+                waitPanelGeometry();
+                verifyFullAppZeroOverlap(prefix + "-stats");
+                QTest::keyClick(window, Qt::Key_I);
+                QTRY_VERIFY(!window->property("statsOpen").toBool());
+                waitClosedGeometry();
+
+                // (d) Top-Right Quick Channel Switcher open
+                auto *trigger = window->findChild<QQuickItem *>("topRightChannelTrigger");
+                QVERIFY(trigger);
+                QTRY_VERIFY(trigger->isVisible() && trigger->width() > 20);
+                QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                                  trigger->mapToScene(QPointF(trigger->width() * 0.5, trigger->height() * 0.5)).toPoint());
+                QTRY_VERIFY(window->property("fullAppQuickZapOpen").toBool());
+                auto *list = window->findChild<QQuickItem *>("topRightChannelList");
+                QVERIFY(list);
+                QTRY_VERIFY(list->isVisible());
+                waitPanelGeometry();
+                QTRY_VERIFY(list->width() <= rightPanelSlot->width() + 0.5);
+                verifyFullAppZeroOverlap(prefix + "-quickzap");
+                QTest::keyClick(window, Qt::Key_Escape);
+                QTRY_VERIFY(!window->property("fullAppQuickZapOpen").toBool());
+                waitClosedGeometry();
+            }
+        }
+        tokensObj->setProperty("reducedMotion", false);
+
+        // Return to 1280x760 for real-time animated UX & screenshot checks
+        window->resize(1280, 760);
+        QTRY_COMPARE(window->width(), 1280);
+        QTRY_COMPARE(window->height(), 760);
+        QTRY_COMPARE(qRound(topChromeBar->width()), 1280);
+        QTRY_COMPARE(qRound(bottomControlDock->width()), 1280);
+        window->setProperty("ambientHomeActive", false);
+        QTRY_COMPARE(qRound(lunarVideoFrame->width()), 1280);
+        QTRY_COMPARE(qRound(lunarVideoFrame->height()), qRound(videoViewport->height()));
+
+        // Screenshot 2: Full App Mode Cinema + Right Drawer open
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 372);
+        QTRY_COMPARE(qRound(lunarVideoFrame->width()), 1280 - 372);
+        dumpShot(QStringLiteral("02-full-app-cinema-drawer.png"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("drawerOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+        QTRY_COMPARE(qRound(lunarVideoFrame->width()), 1280);
+
+        // Screenshot 3: Full App Mode Top-Right 10-Channel Switcher docked in right rail
+        auto *fullTrigger = window->findChild<QQuickItem *>("topRightChannelTrigger");
+        QVERIFY(fullTrigger);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          fullTrigger->mapToScene(QPointF(fullTrigger->width() * 0.5, fullTrigger->height() * 0.5)).toPoint());
+        QTRY_VERIFY(window->property("fullAppQuickZapOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 276);
+        QTRY_COMPARE(qRound(lunarVideoFrame->width()), 1280 - 276);
+        auto *fullList = window->findChild<QQuickItem *>("topRightChannelList");
+        QVERIFY(fullList && fullList->isVisible());
+        dumpShot(QStringLiteral("03-full-app-quickzap.png"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("fullAppQuickZapOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+
+        // 2. Smooth X toggle via minimalPlayerToggleBtn (with remembered drawer open)
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTRY_VERIFY(qRound(rightPanelSlot->width()) >= 370);
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          minimalPlayerToggleBtn->mapToScene(
+                              QPointF(minimalPlayerToggleBtn->width() * 0.5,
+                                      minimalPlayerToggleBtn->height() * 0.5)).toPoint());
+        QTRY_VERIFY(window->property("minimalMode").toBool());
+        QTRY_VERIFY(!window->property("fullAppChromeActive").toBool());
+        QTRY_COMPARE(qRound(topChromeBar->height()), 0);
+        QTRY_COMPARE(qRound(bottomControlDock->height()), 0);
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+        QTRY_VERIFY(!topChromeBar->isVisible() && !bottomControlDock->isVisible() && !rightPanelSlot->isVisible());
+        QTRY_COMPARE(qRound(videoViewport->width()), 1280);
+        QTRY_COMPARE(qRound(videoViewport->height()), 760);
+        QTRY_COMPARE(qRound(lunarVideoFrame->width()), 1280);
+        QTRY_COMPARE(qRound(lunarVideoFrame->height()), 760);
+        QVERIFY(minimalStageOverlay->isVisible());
+
+        // 3. Minimal Mode idle cursor hiding (Qt::BlankCursor after 2400ms) + mouse-move wake (Qt::ArrowCursor)
+        QTest::mouseMove(window, QPoint(640, 380));
+        auto *whisperPill = window->findChild<QQuickItem *>("minimalWhisperPill");
+        auto *minimalTrigger = window->findChild<QQuickItem *>("topRightChannelTrigger");
+        auto *minimalExpandBtn = window->findChild<QQuickItem *>("minimalExpandBtn");
+        QVERIFY(whisperPill && minimalTrigger && minimalExpandBtn);
+
+        QTRY_COMPARE_WITH_TIMEOUT(window->cursor().shape(), Qt::BlankCursor, 5000);
+        QTRY_VERIFY(!whisperPill->isVisible());
+        QTRY_VERIFY(!minimalTrigger->isVisible());
+
+        // Screenshot 4: Bare Minimal Mode idle pure stream
+        dumpShot(QStringLiteral("04-minimal-idle.png"));
+
+        // Pointer movement >= 2.0px wakes MinimalStageOverlay + cursor immediately
+        QTest::mouseMove(window, QPoint(664, 398));
+        QTRY_COMPARE(window->cursor().shape(), Qt::ArrowCursor);
+        QTRY_VERIFY(whisperPill->isVisible() && whisperPill->opacity() >= 0.98);
+        QTRY_VERIFY(minimalTrigger->isVisible() && minimalTrigger->parentItem()->opacity() >= 0.98);
+
+        // Clicking channel label area on minimalWhisperPill must NOT leak through to toggle play/pause
+        QVERIFY(backend.playing());
+        const QPoint whisperLabelPt = whisperPill->mapToScene(
+            QPointF(whisperPill->width() * 0.78, whisperPill->height() * 0.5)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, whisperLabelPt);
+        QTest::qWait(80);
+        QVERIFY2(backend.playing(), "Clicking whisper pill label must not leak through to stageMouse play/pause");
+
+        // 4. Top-Right Quick Channel Switcher in Minimal Mode:
+        //    (a) Hover-dwell (~950ms) advances dwellProgress and auto-opens without clicking
+        const QPoint minTriggerPt = minimalTrigger->mapToScene(
+            QPointF(minimalTrigger->width() * 0.5, minimalTrigger->height() * 0.5)).toPoint();
+        QTest::mouseMove(window, minTriggerPt);
+        QTest::mouseMove(window, minTriggerPt + QPoint(2, 1));
+        QTRY_VERIFY_WITH_TIMEOUT(minimalTrigger->property("dwellProgress").toDouble() > 0.05, 1500);
+        auto *minimalList = window->findChild<QQuickItem *>("topRightChannelList");
+        QVERIFY(minimalList);
+        QTRY_VERIFY_WITH_TIMEOUT(minimalList->isVisible() && minimalList->opacity() >= 0.98, 2200);
+
+        // Screenshot 5: Bare Minimal Mode with Top-Right 10-Channel Switcher open
+        dumpShot(QStringLiteral("05-minimal-channel-menu.png"));
+
+        //    (b) Key_Down + Key_Return tunes the highlighted OCME channel and closes menu
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.currentDisplayNumber(), QStringLiteral("CH 02"));
+        QTRY_VERIFY(!minimalList->isVisible());
+
+        //    (c) Hover-dwell auto-open again -> mouse-exit auto-dismisses after ~260ms
+        QTest::mouseMove(window, QPoint(640, 380));
+        QTRY_VERIFY(qFuzzyIsNull(minimalTrigger->property("dwellProgress").toDouble()));
+        QTest::mouseMove(window, minTriggerPt);
+        QTest::mouseMove(window, minTriggerPt + QPoint(2, 1));
+        QTRY_VERIFY_WITH_TIMEOUT(minimalList->isVisible(), 2200);
+        QTest::mouseMove(window, QPoint(100, 100));
+        QTRY_VERIFY_WITH_TIMEOUT(!minimalList->isVisible(), 1500);
+
+        //    (d) Click opens 10 OCME channels immediately and switches to CH 10
+        std::function<QQuickItem *(QQuickItem *, const QString &)> findVisualChild =
+            [&](QQuickItem *parentItem, const QString &name) -> QQuickItem * {
+            if (!parentItem)
+                return nullptr;
+            if (parentItem->objectName() == name)
+                return parentItem;
+            for (QQuickItem *child : parentItem->childItems()) {
+                if (auto *found = findVisualChild(child, name))
+                    return found;
+            }
+            return nullptr;
+        };
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, minTriggerPt);
+        QTRY_VERIFY(minimalList->isVisible() && minimalList->opacity() >= 0.98);
+        QQuickItem *ch10Item = nullptr;
+        QTRY_VERIFY((ch10Item = findVisualChild(minimalList, QStringLiteral("ocmeQuickChannel_10"))) != nullptr);
+        QTRY_VERIFY(ch10Item->isVisible() && ch10Item->height() > 10);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          ch10Item->mapToScene(QPointF(ch10Item->width() * 0.5, ch10Item->height() * 0.5)).toPoint());
+        QTRY_COMPARE(backend.currentDisplayNumber(), QStringLiteral("CH 10"));
+        QTRY_VERIFY(!minimalList->isVisible());
+
+        //    (e) Esc closes TopRightChannelMenu BEFORE exiting Minimal Mode
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, minTriggerPt);
+        QTRY_VERIFY(minimalList->isVisible() && minimalList->opacity() >= 0.98);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!minimalList->isVisible());
+        QVERIFY(window->property("minimalMode").toBool());
+
+        //    (f) Clicking minimalExpandBtn restores Full App Mode AND remembered drawer!
+        QTest::mouseMove(window, QPoint(640, 380));
+        QTRY_VERIFY(minimalExpandBtn->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          minimalExpandBtn->mapToScene(
+                              QPointF(minimalExpandBtn->width() * 0.5, minimalExpandBtn->height() * 0.5)).toPoint());
+        QTRY_VERIFY(!window->property("minimalMode").toBool());
+        QTRY_VERIFY(window->property("fullAppChromeActive").toBool());
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QCOMPARE(window->property("rightDrawerTab").toString(), QStringLiteral("channels"));
+        QTRY_COMPARE(qRound(topChromeBar->height()), 48);
+        QTRY_COMPARE(qRound(bottomControlDock->height()), 66);
+        QTRY_VERIFY(qRound(rightPanelSlot->width()) >= 370);
+
+        // Close restored drawer before verifying Full App ToastOverlay & hover-dwell switcher
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("drawerOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+
+        // 5. ToastOverlay zero-overlap in Full App Mode (stays strictly inside topChromeBar even under zoom)
+        auto sceneRect = [&](QQuickItem *it) -> QRectF {
+            return itemRectInScene(it);
+        };
+        auto rectsOverlap = [](const QRectF &a, const QRectF &b) -> bool {
+            const QRectF inter = a.intersected(b);
+            return inter.width() > 0.0 && inter.height() > 0.0;
+        };
+        auto *toastOverlay = window->findChild<QQuickItem *>("toastOverlay");
+        QVERIFY(toastOverlay);
+        backend.showToast(QStringLiteral("Zero-overlap Full App Toast Check"), QStringLiteral("info"));
+        QTRY_VERIFY(toastOverlay->isVisible() && toastOverlay->opacity() >= 0.98);
+        QVERIFY(toastOverlay->height() <= 38.0);
+        QVERIFY(sceneRect(toastOverlay).bottom() <= sceneRect(topChromeBar).bottom() + 0.1);
+        QVERIFY(!rectsOverlap(sceneRect(toastOverlay), sceneRect(videoViewport)));
+
+        backend.zoomIn();
+        backend.zoomIn();
+        backend.showToast(QStringLiteral("Zoomed Full App Toast Check"), QStringLiteral("success"));
+        QTRY_VERIFY(toastOverlay->isVisible() && toastOverlay->opacity() >= 0.98);
+        QVERIFY(toastOverlay->height() <= 38.0);
+        QVERIFY(sceneRect(toastOverlay).bottom() <= sceneRect(topChromeBar).bottom() + 0.1);
+        QVERIFY(!rectsOverlap(sceneRect(toastOverlay), sceneRect(videoViewport)));
+        backend.resetZoom();
+
+        // 6. Full App Mode 950ms hover-dwell on topRightChannelTrigger -> move down into dockedQuickZapMenu
+        //    -> wait 500ms -> assert fullAppQuickZapOpen REMAINS true -> click channel -> closes cleanly.
+        QTest::mouseMove(window, QPoint(640, 380));
+        QTRY_VERIFY(qFuzzyIsNull(fullTrigger->property("dwellProgress").toDouble()));
+        const QPoint fullTriggerPt = fullTrigger->mapToScene(
+            QPointF(fullTrigger->width() * 0.5, fullTrigger->height() * 0.5)).toPoint();
+        QTest::mouseMove(window, fullTriggerPt);
+        QTest::mouseMove(window, fullTriggerPt + QPoint(2, 1));
+        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05, 1500);
+        QTRY_VERIFY_WITH_TIMEOUT(window->property("fullAppQuickZapOpen").toBool(), 2200);
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 276);
+        QVERIFY(fullList->isVisible());
+
+        auto *liveBadge = findVisualChild(fullList, QStringLiteral("topRightChannelLiveBadge"));
+        QVERIFY(liveBadge);
+        QCOMPARE(liveBadge->property("text").toString(), QStringLiteral("9/10 LIVE"));
+
+        QQuickItem *fullCh2Item = nullptr;
+        QTRY_VERIFY((fullCh2Item = findVisualChild(fullList, QStringLiteral("ocmeQuickChannel_2"))) != nullptr);
+        QTRY_VERIFY(fullCh2Item->isVisible() && fullCh2Item->height() > 10);
+        const QPoint fullCh2Pt = fullCh2Item->mapToScene(
+            QPointF(fullCh2Item->width() * 0.5, fullCh2Item->height() * 0.5)).toPoint();
+        QTest::mouseMove(window, QPoint(fullTriggerPt.x(), qRound(topChromeBar->height()) + 12));
+        QTest::mouseMove(window, fullCh2Pt);
+        QTest::qWait(500);
+        QVERIFY2(window->property("fullAppQuickZapOpen").toBool(),
+                 "fullAppQuickZapOpen must remain true while hovering dockedQuickZapMenu after 950ms hover-dwell");
+        QVERIFY(fullList->isVisible());
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, fullCh2Pt);
+        QTRY_COMPARE(backend.currentDisplayNumber(), QStringLiteral("CH 02"));
+        QTRY_VERIFY(!window->property("fullAppQuickZapOpen").toBool());
+        QTRY_VERIFY(!fullList->isVisible());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+
+        // dockedQuickZapMenu sits at TOP of rightPanelSlot above rightStatsPanel when both are open
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(window->property("statsOpen").toBool());
+        QTest::mouseMove(window, QPoint(640, 380));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, fullTriggerPt);
+        QTRY_VERIFY(window->property("fullAppQuickZapOpen").toBool());
+        QTRY_VERIFY(fullList->isVisible() && rightStatsPanel->isVisible());
+        QVERIFY2(sceneRect(fullList).bottom() <= sceneRect(rightStatsPanel).top() + 0.5,
+                 "dockedQuickZapMenu must be placed at TOP of rightPanelSlot above rightStatsPanel");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("fullAppQuickZapOpen").toBool());
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(!window->property("statsOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+
+        // 7. Command Palette "quickZap" in Detached PiP (P) auto-expands and opens dockedQuickZapMenu
+        QVERIFY(backend.tuneChannelById(plId));
+        QTRY_VERIFY(backend.playbackRequested());
+        QTest::keyClick(window, Qt::Key_P);
+        QTRY_VERIFY(desktopWin.compactShell());
+        QMetaObject::invokeMethod(window, "runPaletteAction",
+                                  Q_ARG(QVariant, QStringLiteral("quickZap")),
+                                  Q_ARG(QVariant, QString()));
+        QTRY_VERIFY(!desktopWin.compactShell());
+        QTRY_VERIFY(window->property("fullAppQuickZapOpen").toBool());
+        QTRY_VERIFY(fullList->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("fullAppQuickZapOpen").toBool());
+        QTRY_COMPARE(qRound(rightPanelSlot->width()), 0);
+
+        // 8. Minimal -> Fullscreen -> X restores saved drawer/stats state cleanly with zero leaked flags
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(window->property("statsOpen").toBool());
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_VERIFY(window->property("minimalMode").toBool());
+        QVERIFY(!window->property("drawerOpen").toBool());
+        QVERIFY(!window->property("statsOpen").toBool());
+        QTest::keyClick(window, Qt::Key_F);
+        QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+        QTest::keyClick(window, Qt::Key_X);
+        QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+        QTRY_VERIFY(!window->property("minimalMode").toBool());
+        QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTRY_VERIFY(window->property("statsOpen").toBool());
+        QVERIFY(!window->property("_drawerWasOpenBeforeMinimal").toBool());
+        QVERIFY(!window->property("_statsWasOpenBeforeMinimal").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("drawerOpen").toBool());
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(!window->property("statsOpen").toBool());
+
+        backend.stopPlayback();
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
@@ -3927,7 +4538,7 @@ private slots:
         const AppIdentity id;
         QCOMPARE(id.appId, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.displayName, QStringLiteral("Omarchy Rocks"));
-        QCOMPARE(id.version, QStringLiteral("2.2.0"));
+        QCOMPARE(id.version, QStringLiteral("2.3.0"));
         QCOMPARE(id.configFolder, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.mcpServerName, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.toolPrefix, QStringLiteral("bezz_"));

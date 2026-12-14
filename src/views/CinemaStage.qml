@@ -19,7 +19,8 @@ Item {
     property bool rightToLeft: false
     property bool compactShell: false
     property bool fullscreenMode: false
-    property bool broadcastDeckMode: false
+    property bool minimalMode: false
+    property bool fullAppChromeActive: true
     property bool ambientHomeActive: false
     property bool tiledSideOpen: false
     property bool tiledBottomOpen: false
@@ -54,7 +55,10 @@ Item {
             prerollReleaseTimer.restart()
         }
     }
-    Component.onCompleted: prerollKeepAlive = showPrerollLoop
+    Component.onCompleted: {
+        prerollKeepAlive = showPrerollLoop
+        _ready = true
+    }
 
     Connections {
         target: backend
@@ -122,61 +126,89 @@ Item {
 
     // Pure geometry helper shared by live layout AND desktop-anchored shell expand
     // so the floating player stays locked to the exact same desktop pixels on expand.
-    function computeTvRect(w, h) {
-        const tight = h < 460
-        const portrait = h > w * 1.04 || w < 680
-        const dockReserve = root.broadcastDeckMode
-                            ? (tight ? 52 : (portrait ? 96 : 86))
+    function computeTvRect(w, h, forceFullAppChrome) {
+        const fullAppChrome = (forceFullAppChrome === undefined) ? root.fullAppChromeActive : !!forceFullAppChrome
+        const safeW = Math.max(120, w)
+        const safeH = Math.max(90, h)
+        const tight = safeH < 460
+        const portrait = safeH > safeW * 1.04 || safeW < 680
+        const dockReserve = fullAppChrome
+                            ? 16
                             : (tight ? 92 : (portrait ? 216 : 196))
+        const topFloor = fullAppChrome ? 16 : 58
         const srcW = Math.max(320, skin.backdropWidth)
         const srcH = Math.max(180, skin.backdropHeight)
-        const coverScale = Math.max(w / srcW, h / srcH)
+        const coverScale = Math.max(safeW / srcW, safeH / srcH)
         const imgW = srcW * coverScale
         const imgH = srcH * coverScale
         const imgBiasX = portrait ? skin.backdropBiasXPortrait : skin.backdropBiasXLandscape
-        const imgX = (w - imgW) * imgBiasX
-        const imgY = (h - imgH) * skin.backdropBiasY
+        const imgX = (safeW - imgW) * imgBiasX
+        const imgY = (safeH - imgH) * skin.backdropBiasY
 
-        if (!portrait && !tight && w >= 820) {
+        if (!portrait && !tight && safeW >= 820) {
             const leftEdgeX = Math.max(24, imgX + imgW * skin.tvLeftLandmark)
-            const rightEdgeX = Math.min(w - 28, imgX + imgW * skin.tvRightLandmark)
-            const topEdgeY = Math.max(58, imgY + imgH * skin.tvTopLandmark)
-            const availW = Math.max(240, rightEdgeX - leftEdgeX)
-            const availH = Math.max(135, h - topEdgeY - dockReserve - 16)
+            const rightEdgeX = Math.min(safeW - 24, imgX + imgW * skin.tvRightLandmark)
+            const topEdgeY = Math.max(topFloor, imgY + imgH * skin.tvTopLandmark)
+            const availW = Math.max(200, rightEdgeX - leftEdgeX)
+            const availH = Math.max(112, safeH - topEdgeY - dockReserve)
             const centeredStage = Math.abs(skin.tvPerspectiveAngle) < 0.5
-            const tvW = Math.min(availW, availH * (16.0 / 9.0), w * (centeredStage ? 0.62 : 0.56))
+            const tvW = Math.min(availW, availH * (16.0 / 9.0), safeW * (centeredStage ? 0.62 : 0.56))
             const tvH = tvW * (9.0 / 16.0)
             const tvX = centeredStage
-                        ? Math.max(24, leftEdgeX + (availW - tvW) * 0.5)
-                        : Math.max(24, rightEdgeX - tvW - 18)
+                        ? Math.max(16, leftEdgeX + (availW - tvW) * 0.5)
+                        : Math.max(16, Math.min(safeW - tvW - 16, rightEdgeX - tvW - 18))
             const tvY = Math.max(topEdgeY + 4,
-                                 Math.min(h - dockReserve - tvH - 16,
+                                 Math.min(safeH - dockReserve - tvH,
                                           topEdgeY + Math.max(4, (availH - tvH) * (centeredStage ? 0.16 : 0.28))))
             return { x: tvX, y: tvY, width: tvW, height: tvH, angled: !centeredStage }
         }
 
-        const tvW = Math.max(240, Math.min(w - 40, (h - dockReserve - 84) * (16.0 / 9.0)))
+        const padX = safeW < 300 ? 12 : 20
+        const maxTvW = Math.max(96, safeW - padX * 2)
+        const maxTvH = Math.max(54, safeH - topFloor - dockReserve)
+        const tvW = Math.min(maxTvW, maxTvH * (16.0 / 9.0))
         const tvH = tvW * (9.0 / 16.0)
-        const tvX = (w - tvW) * 0.5
-        const tvY = Math.max(64, Math.min(h - dockReserve - tvH - 18, (h - dockReserve - tvH) * 0.48))
+        const tvX = Math.max(padX, (safeW - tvW) * 0.5)
+        const tvY = Math.max(topFloor, Math.min(safeH - dockReserve - tvH, (safeH - dockReserve + topFloor - tvH) * 0.5))
         return { x: tvX, y: tvY, width: tvW, height: tvH, angled: false }
     }
 
-    // Unified Home page is visible whenever we aren't collapsed to compact player or fullscreen cinema.
-    // When Bezz is vertically tiled below on a narrow window AND video is playing, let the video
-    // cleanly fill the top tiled viewport with zero overlay chrome crowding it!
-    readonly property bool showHomeScene: !root.compactShell && !root.fullscreenMode
-                                          && (root.broadcastDeckMode
-                                              ? (root.ambientHomeActive || !backend.playbackRequested)
-                                              : backend.homeMode)
-                                          && !(root.tiledBottomOpen && backend.playbackRequested)
-    readonly property bool videoInHome: showHomeScene && backend.playbackRequested
-    readonly property bool tiledBottomPlayer: root.tiledBottomOpen && backend.playbackRequested && !root.fullscreenMode && !root.compactShell
-    readonly property bool inlinePlayerControls: root.videoInHome || root.compactShell || root.tiledBottomPlayer
-    readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode
-                                           || (root.broadcastDeckMode && !root.ambientHomeActive)
-                                           || !backend.homeMode
-                                           || (root.tiledBottomOpen && backend.playbackRequested)
+    // Unified Home page is visible whenever Launch Stage is active and we aren't in Minimal, Fullscreen, or Detached PiP.
+    readonly property bool showHomeScene: root.ambientHomeActive && !root.minimalMode && !root.fullscreenMode && !root.compactShell
+    readonly property bool videoInHome: root.showHomeScene && backend.playbackRequested
+    readonly property bool tiledBottomPlayer: false
+    readonly property bool inlinePlayerControls: root.compactShell
+    readonly property bool playerOnlyFull: root.compactShell || root.fullscreenMode || root.minimalMode || !root.showHomeScene
+
+    property bool _ready: false
+    property bool _allowFrameAnim: false
+    onAmbientHomeActiveChanged: {
+        if (root._ready && !Tokens.reducedMotion && !root.compactShell) {
+            _allowFrameAnim = true
+            homeMorphTimer.restart()
+        }
+    }
+    onMinimalModeChanged: {
+        if (root._ready && !Tokens.reducedMotion && !root.compactShell) {
+            _allowFrameAnim = true
+            homeMorphTimer.restart()
+        }
+    }
+    Connections {
+        target: Tokens
+        function onReducedMotionChanged() {
+            if (Tokens.reducedMotion) {
+                homeMorphTimer.stop()
+                root._allowFrameAnim = false
+            }
+        }
+    }
+    Timer {
+        id: homeMorphTimer
+        interval: 320
+        repeat: false
+        onTriggered: root._allowFrameAnim = false
+    }
     readonly property bool portraitLike: height > width * 1.04 || width < 680
     readonly property bool tightTile: height < 460
 
@@ -215,7 +247,7 @@ Item {
     Item {
         id: lunarScene
         anchors.fill: parent
-        visible: root.showHomeScene
+        visible: root.showHomeScene || (!backend.playbackRequested && !root.compactShell)
         clip: true
 
         // Silky mouse-reactive depth parallax (non-blocking Wayland-safe HoverHandler)
@@ -615,10 +647,10 @@ Item {
         height: root.videoInHome ? root.tvH : root.height
         z: root.videoInHome ? 6 : 2
 
-        Behavior on x { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
-        Behavior on y { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
-        Behavior on width { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
-        Behavior on height { enabled: !root.compactShell; NumberAnimation { duration: 380; easing.type: Easing.OutExpo } }
+        Behavior on x { enabled: !root.compactShell && !Tokens.reducedMotion && root._allowFrameAnim; NumberAnimation { duration: Tokens.animMs(280); easing.type: Easing.OutCubic } }
+        Behavior on y { enabled: !root.compactShell && !Tokens.reducedMotion && root._allowFrameAnim; NumberAnimation { duration: Tokens.animMs(280); easing.type: Easing.OutCubic } }
+        Behavior on width { enabled: !root.compactShell && !Tokens.reducedMotion && root._allowFrameAnim; NumberAnimation { duration: Tokens.animMs(280); easing.type: Easing.OutCubic } }
+        Behavior on height { enabled: !root.compactShell && !Tokens.reducedMotion && root._allowFrameAnim; NumberAnimation { duration: Tokens.animMs(280); easing.type: Easing.OutCubic } }
 
         // Subtle 3D Y-axis perspective tilt so the floating TV faces the watcher on wide screens!
         transform: Rotation {
@@ -626,7 +658,7 @@ Item {
             origin.y: videoFrame.height * 0.5
             axis { x: 0; y: 1; z: 0 }
             angle: (root.videoInHome && root.tvAngled) ? skin.tvPerspectiveAngle : 0.0
-            Behavior on angle { NumberAnimation { duration: 320; easing.type: Easing.OutQuint } }
+            Behavior on angle { enabled: !Tokens.reducedMotion; NumberAnimation { duration: Tokens.animMs(320); easing.type: Easing.OutQuint } }
         }
 
         // Obsidian OLED cinema backing so the floating player looks solid while switching tracks.
@@ -902,6 +934,7 @@ Item {
 
                     VideoOutput {
                         id: stageVideoOutput
+                        objectName: "stageVideoOutput"
                         anchors.fill: parent
                         fillMode: (root.videoInHome || root.compactShell || backend.aspectMode === 1)
                                   ? VideoOutput.PreserveAspectCrop
@@ -1329,7 +1362,7 @@ Item {
 
                         Basic.ToolTip.visible: restoreChipMouse.containsMouse
                         Basic.ToolTip.delay: 350
-                        Basic.ToolTip.text: qsTr("Return to full app shell (X or Esc)")
+                        Basic.ToolTip.text: qsTr("Return to full app shell (P or Esc)")
                     }
 
                     IconButton {
@@ -1552,8 +1585,8 @@ Item {
                                 circular: true
                                 prominent: root.compactShell
                                 tooltip: root.compactShell
-                                         ? qsTr("Expand app shell around player (X)")
-                                         : qsTr("Minimize UI to floating player (X)")
+                                         ? qsTr("Expand app shell around player (P)")
+                                         : qsTr("Toggle floating PiP window (P)")
                                 onClicked: root.toggleCompactShellRequested()
                             }
 
@@ -1612,32 +1645,29 @@ Item {
         }
     }
 
-    // Fullscreen cinema click / double-click surface.
+    // Full App stage click / double-click surface (Minimal/Fullscreen uses MinimalStageOverlay).
     MouseArea {
-        anchors.fill: parent
-        z: 3
-        enabled: backend.playbackRequested && !root.showHomeScene && !root.inlinePlayerControls
+        anchors.fill: root.videoInHome ? videoFrame : parent
+        z: 7
+        enabled: backend.playbackRequested && !root.inlinePlayerControls && root.fullAppChromeActive && !root.compactShell
         acceptedButtons: Qt.LeftButton
         onClicked: root.stageClicked()
         onDoubleClicked: root.stageDoubleClicked()
     }
 
-    // Layer 3: Single Unified Home Canvas.
-    // - Idle (no video): Editorial Hero + actions + archive cards over the full-screen Astronaut.
-    // - Playing: Sleek Bottom Home Dock anchored below the floating Lunar Cinema Player so
-    //   the full-screen Astronaut, AI Flag, and floating player own the upper canvas!
+    // Layer 3: Single Unified Home Canvas (strictly gated off during active playback, Minimal, Fullscreen, or PiP).
     Flickable {
         id: heroOverlay
         anchors.fill: parent
         z: 5
-        opacity: (root.showHomeScene && !root.broadcastDeckMode) ? 1.0 : 0.0
+        opacity: (!backend.playbackRequested && !root.minimalMode && !root.fullscreenMode && !root.compactShell) ? 1.0 : 0.0
         visible: opacity > 0.01
         Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
         readonly property int safeMargin: width < 520 ? 18 : 28
         contentWidth: heroOverlay.width
         contentHeight: root.videoInHome
                        ? heroOverlay.height
-                       : Math.max(heroOverlay.height, heroCol.implicitHeight + safeMargin * 2 + 56)
+                       : Math.max(heroOverlay.height, heroCol.implicitHeight + safeMargin * 2 + 24)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: !root.videoInHome && contentHeight > height + 2
@@ -1648,9 +1678,10 @@ Item {
             y: {
                 if (root.videoInHome)
                     return Math.max(root.tvY + root.tvH + 14, heroOverlay.height - implicitHeight - (root.tightTile ? 14 : 24))
+                const topFloor = root.fullAppChromeActive ? 18 : 72
                 return root.tightTile
-                       ? 72
-                       : Math.max(74, heroOverlay.height - implicitHeight - (root.portraitLike ? 28 : 42))
+                       ? topFloor
+                       : Math.max(topFloor, heroOverlay.height - implicitHeight - (root.portraitLike ? 24 : 36))
             }
             width: Math.min(Tokens.px(940), Math.max(260, heroOverlay.width - heroOverlay.safeMargin * 2))
             spacing: root.videoInHome ? (root.tightTile ? 8 : 12) : (root.tightTile ? Tokens.spaceMd : Tokens.spaceLg)
@@ -1926,7 +1957,7 @@ Item {
         }
     }
 
-    // Subtle Broadcast Bumper Chyron (replaces boring spinning loaders while Bezz loops!).
+    // Subtle Broadcast Bumper Chyron (strictly gated off in Full App Mode, where TopChromeBar shows buffering cleanly).
     GlassPanel {
         id: bumperChyron
         objectName: "prerollBumperChyron"
@@ -1935,7 +1966,7 @@ Item {
         anchors.leftMargin: 12
         anchors.bottomMargin: root.videoInHome ? 52 : 22
         z: 10
-        visible: (root.showPrerollLoop || backend.loading || root.isBuffering) && backend.errorText.length === 0
+        visible: !root.fullAppChromeActive && (root.showPrerollLoop || backend.loading || root.isBuffering) && backend.errorText.length === 0
         implicitWidth: Math.min(loadingRow.implicitWidth + 28, (root.videoInHome ? videoFrame.width : parent.width) - 24)
         implicitHeight: Tokens.px(36)
         fillColor: theme.glassFillStrong

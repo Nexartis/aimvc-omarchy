@@ -7,23 +7,49 @@ GlassPanel {
     id: root
 
     property bool shown: false
+    property bool docked: false
+    signal closeRequested()
 
-    implicitWidth: Math.min(Tokens.px(310), parent ? Math.max(220, parent.width - 36) : 310)
-    implicitHeight: statsCol.implicitHeight + Tokens.spaceLg * 2
-    fillColor: theme.glassFillStrong
-    borderColor: theme.glassBorder
-    cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 12
-    visible: opacity > 0.01
-    opacity: shown ? 1.0 : 0.0
+    implicitWidth: docked
+                   ? (parent ? parent.width : 300)
+                   : Math.min(Tokens.px(310), parent ? Math.max(220, parent.width - 36) : 310)
+    implicitHeight: statsCol.implicitHeight + (docked ? Tokens.spaceMd * 2 : Tokens.spaceLg * 2)
+    fillColor: docked ? theme.panelBg : theme.glassFillStrong
+    borderColor: docked ? "transparent" : theme.glassBorder
+    cornerRadius: docked ? 0 : (theme.cardRadius > 0 ? theme.cardRadius : 12)
+    elevated: !docked
+    liquidRim: !docked
+    visible: docked ? shown : (opacity > 0.01)
+    opacity: docked ? 1.0 : (shown ? 1.0 : 0.0)
 
     Behavior on opacity {
+        enabled: !root.docked && !Tokens.reducedMotion
         NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic }
+    }
+
+    Rectangle {
+        visible: root.docked
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 1
+        color: theme.hairline
+        z: 3
+    }
+    Rectangle {
+        visible: root.docked
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: theme.hairline
+        z: 3
     }
 
     ColumnLayout {
         id: statsCol
         anchors.fill: parent
-        anchors.margins: Tokens.spaceLg
+        anchors.margins: root.docked ? Tokens.spaceMd : Tokens.spaceLg
         spacing: Tokens.spaceSm
 
         RowLayout {
@@ -43,12 +69,24 @@ GlassPanel {
                 font.weight: Font.Bold
                 color: theme.accent
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                elide: Text.ElideRight
             }
 
             PillBadge {
                 text: backend.playing ? "PLAYING" : (backend.loading ? "BUFFER" : "IDLE")
                 variant: backend.playing ? "live" : "mono"
                 pulsing: false
+            }
+
+            IconButton {
+                visible: root.docked
+                iconName: "close"
+                iconSize: 12
+                buttonSize: 22
+                circular: true
+                tooltip: qsTr("Close telemetry (I)")
+                onClicked: root.closeRequested()
             }
         }
 
@@ -67,6 +105,7 @@ GlassPanel {
             Text { text: qsTr("Channel"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 text: backend.currentTitle.length > 0 ? backend.currentTitle : "—"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
@@ -75,6 +114,7 @@ GlassPanel {
             Text { text: qsTr("Session"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 text: backend.sessionMode.length > 0 ? backend.sessionMode : "—"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
@@ -83,6 +123,7 @@ GlassPanel {
             Text { text: qsTr("Origin"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 text: backend.sessionOriginActive.length > 0 ? backend.sessionOriginActive : "—"
                 font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.foreground; elide: Text.ElideRight
@@ -91,6 +132,7 @@ GlassPanel {
             Text { text: qsTr("Video"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 text: (backend.videoResolution.length > 0 ? backend.videoResolution : "—")
                       + (backend.videoCodec.length > 0 ? (" · " + backend.videoCodec) : "")
@@ -100,6 +142,7 @@ GlassPanel {
             Text { text: qsTr("Audio"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 textFormat: Text.PlainText
                 text: (backend.audioCodec.length > 0 ? backend.audioCodec : "—")
                       + " · " + Math.round((backend.muted ? 0 : backend.volume) * 100) + "%"
@@ -109,6 +152,7 @@ GlassPanel {
             Text { text: qsTr("Buffer"); font.family: Tokens.monoFamily; font.pixelSize: 11; color: theme.mutedText }
             RowLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 6
                 Rectangle {
                     Layout.fillWidth: true

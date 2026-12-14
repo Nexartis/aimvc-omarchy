@@ -16,7 +16,7 @@ Ensure a sibling checkout of [`Nexartis/omarchy-kit`](https://github.com/Nexarti
 ## Development Loop
 
 ```bash
-# Build & run the full offscreen QtTest suite (52 unit, QML, i18n, daemon, ACP/MCP, HLS, security, and skin checks)
+# Build & run the full offscreen QtTest suite (55 unit, QML, i18n, daemon, ACP/MCP, HLS, security, layout, and skin checks)
 ./bin/test -V
 
 # ASan + UBSan verification build (use Unix Makefiles)

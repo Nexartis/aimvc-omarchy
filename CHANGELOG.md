@@ -2,6 +2,18 @@
 
 All notable changes to **Omarchy Rocks (`omarchy-rocks`)** are documented in this file.
 
+## [2.3.0] - 2026-12-14
+
+### Added
+- **Zero-Overlap Full App Split-Pane Layout:** Replaced floating video-covering chrome in Full App Mode with a dedicated 48px `TopChromeBar`, a non-overlapping 66px (78px when VoD-seekable) `BottomControlDock`, and a docked `rightPanelSlot` (side-by-side on desktop/tablet viewports, bottom-stacked on narrow portrait viewports) so video frames and `ToastOverlay` banners never overlap UI chrome.
+- **Smooth Minimal Player `X` Slide Toggle:** Pressing `X` (or clicking the Minimal Player header button) smoothly collapses `TopChromeBar`, `BottomControlDock`, and `rightPanelSlot` to `0px` over `Tokens.chromeTransitionMs` (`OutCubic`), reveals `MinimalStageOverlay` with 2400ms idle cursor blanking (`Qt::BlankCursor`) and `>= 2.0px` pointer wake, and restores remembered drawer/stats state when expanding back to Full App Mode.
+- **Top-Right 10-Channel OCME Quick Switcher (`TopRightChannelMenu`):** Open via click or 950ms hover-dwell (with circular `dwellCanvas` progress and active-channel-tinted bottom dwell filament), docking inside `rightPanelSlot` in Full App Mode (`0.0px` video overlap) or popping below the top-right trigger with a 12px hover-bridge and keyboard navigation in Minimal/Fullscreen Mode.
+- **CH 08–10 Shortcuts & Per-Channel Accent Tinting:** Added `8`, `9`, and `Alt+0` keyboard shortcuts for OCME channels 08–10 (shown in the shortcut overlay as `1–9 / Alt+0`) and propagated OCME channel `accentColor` across the top chrome pill, bottom transport dock, minimal stage whisper pill, drawer channel rows, and quick switcher.
+- **Mathematical Zero-Overlap QtTest Coverage:** Added `fullAppZeroOverlapMinimalModeAndTopRightChannelSwitcher` exercising `mapRectToScene` non-overlap invariants across 6 window geometries, launch/cinema modes, docked panel states, zoomed `ToastOverlay`, 950ms hover-dwell retention, idle cursor blanking, and `X`/`F`/`P` state transitions.
+
+### Fixed
+- **Strict HTTPS External Ecosystem URL Validation:** Enforced `QUrl::StrictMode` HTTPS-only sanitization via `Backend::sanitizeExternalEcosystemUrl` / `openExternalEcosystemUrl` and `OcmeDirectoryClient::normalizeHttpsUrl` across all top-chrome, drawer, and upload external origin/creator links.
+
 ## [2.2.0] - 2026-12-13
 
 ### Fixed

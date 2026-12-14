@@ -1,6 +1,6 @@
 # Omarchy Rocks (`omarchy-rocks`)
 
-> **v2.2.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), Liquid Glass UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
+> **v2.3.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), zero-overlap split-pane UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
 
 ![AIMVC Lunar](docs/screenshot.png)
 
@@ -8,7 +8,8 @@ An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD ar
 
 ## Highlights
 
-- **Multi-Channel OCME Broadcast & Liquid Glass Cinema Stage:** Live HLS playback across the OCME network (`musicvideochannel.ai` & `prod.ocmeregistry.com`) with an edge-to-edge Liquid Glass canvas, 5-tier flowing right dock, Show Wheel deck switching, real-time On Air show/track telemetry, weekly schedule guide, loopback RFC 8216 live-edge HLS proxy with automatic slot-rotation variant refresh, and **one-time passwordless Sentinel email + Ed25519 machine enrollment**.
+- **Zero-Overlap Full App Mode & Multi-Channel OCME Broadcast:** Live HLS playback across the OCME network (`musicvideochannel.ai` & `prod.ocmeregistry.com`) inside a strict zero-overlap split-pane layout (`48px` `TopChromeBar`, `66px`/`78px` `BottomControlDock`, and docked `rightPanelSlot` side-by-side or portrait-stacked) with per-channel accent tinting, Show Wheel deck switching, real-time On Air show/track telemetry, weekly schedule guide, loopback RFC 8216 live-edge HLS proxy with automatic slot-rotation variant refresh, and **one-time passwordless Sentinel email + Ed25519 machine enrollment**.
+- **Top-Right 10-Channel OCME Quick Switcher (`Click` or `950ms` Hover-Dwell):** Click or hover-dwell for `950ms` on the top-right channel pill to view all 10 OCME channels with live status and per-channel accent tinting — docked in the right panel slot with zero video overlap in Full App Mode, or popping seamlessly below the trigger in Minimal/Fullscreen Mode.
 - **Single-Owner Headless Daemon & Omarchy Agent OS Integration:**
   - `omarchy-rocks --daemon` runs a pure QtCore/QtNetwork headless daemon (zero Wayland required) with systemd user socket activation (`omarchy-rocks.service` + `omarchy-rocks-{acp,mcp,control}.socket`), `0700` runtime dir, `0600` `AF_UNIX` sockets (`acp.sock`, `mcp.sock`, `control.sock`), single-owner `daemon.lock`, and **SQLCipher** (`libsqlcipher`) encrypted persistence.
   - **Bidirectional ACP v2 (`acp.v2`):** `omarchy-rocks acp` connects to `acp.sock` (or falls back in-process), publishing signed `agents.d/bezz.json` and RFC 8785 Ed25519 + ML-DSA-65 signed A2A agent cards.
@@ -18,7 +19,7 @@ An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD ar
   - **AIMVC Lunar** *(default)*: Cyber-lunar astronaut watching a real-time waving **AI Music Video** flag over a living Mandelbrot micro-detail night sky, electric cyan/indigo obsidian palette, and bespoke Teenage Engineering broadcast iconography (47 original geometric SVGs).
   - **Solunaria · Anunnaki Archive**: Observatory terrace featuring the eight-pointed Star of Inanna (Dingir), Sharru ziggurats, Gaia-BH21 black hole, hammered-gold/lapis/Eridu-teal palette, 7 sacred-geometry icon overrides, and 3 matching Solunaria Bezz bumpers.
   - Switch live via `T` (cycle skins), the top-right **Skin** button, **Settings (`S`)**, **Command Palette (`Ctrl+K`)**, or **Bezz MCP** (`bezz_set_skin`). Drop custom skin folders into `~/.local/share/omarchy-rocks/skins/<id>/skin.json` and hit **Reload skins** (existing `~/.local/share/aimvc/` data migrates non-destructively on first launch).
-- **Zen Cinema Focus (`X`) & Floating Mini Player (`P`):** Press `X` for distraction-free Zen cinema focus (hides HUD and drawers during playback), or `P` to collapse the outer desktop shell down to the desktop-anchored floating mini player at its exact desktop coordinates on Hyprland — drag it anywhere on screen, then expand the shell contextually around wherever you placed it.
+- **Smooth Minimal Player (`X`) & Floating Mini Player (`P`):** Press `X` (or click the header Minimal toggle) to smoothly slide Full App chrome (`TopChromeBar`, `BottomControlDock`, and docked panels) to `0px`, revealing a pure edge-to-edge stream with 2400ms idle cursor hiding and instant wakeup on mouse motion while preserving drawer/stats state for restoration; or press `P` to collapse down to the desktop-anchored floating mini player at its exact desktop coordinates on Hyprland.
 - **Instant Local Bezz Pre-Roll Bumpers:** Seamless 30fps H.264 looping Bezz broadcast bumpers play instantly while tuning or buffering (zero generic spinning loaders). Drop extra `.mp4`/`.webm` clips into `~/.local/share/omarchy-rocks/preroll/` to expand the rotation automatically.
 - **Bezz — Native Omarchy Agent OS Curator (`J`):** Clean conversation & interactive crate rail connected to your Omarchy OS agent (`agy`, `opencode`, `claude`, `codex`, `pi`, or deterministic Local Curator) with zero API keys, **27 `bezz_*` MCP tools** (crate inspection, metadata/tag editing, track reordering/sorting/creator-interleaving, in-place shuffling, crate reordering, track jumping, and undo), plus `Observe` / `Co-Drive` / `Autopilot` authority & harness/model settings in **Settings (`S`)** / **`Shift+J`**.
 - **Featured & Community Playlist Hub (Cloudflare D1 + Remote MCP):** Browse featured launch playlists and community drops right inside the Guide's **Discover** tab or at `https://omarchyrocks.com/#playlists` with full-text search, genre/mood metadata, 1–5★ ratings, and comments. Publishing, rating, and commenting are secured for authorized enrolled Omarchy machines & Sentinel members.
@@ -39,13 +40,14 @@ An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD ar
 | --- | --- |
 | `Enter` | Watch selected channel |
 | `Space` | Play or pause |
-| `X` | Toggle Zen cinema focus (hides HUD & drawers during playback) |
+| `X` | Toggle Minimal Player mode (smoothly collapses chrome & hides idle cursor) |
 | `H` | Back to Home (keeps video playing in the floating stage) |
 | `F` | Toggle fullscreen |
 | `P` | Toggle floating mini player (desktop-anchored compact shell) |
 | `T` | Cycle visual skins |
 | `Z` | Toggle full-bleed Fill / Aspect Fit |
 | `↑` / `↓` or `PgUp` / `PgDn` | Previous / next channel |
+| `1–9` / `Alt+0` | Tune OCME CH 01–10 directly |
 | `G` | Toggle Guide & Weekly Schedule |
 | `J` / `Ctrl+J` | Toggle **Bezz** AI curator |
 | `Shift+J` | Bezz OS Agent permissions, Agents & Trust inspector, and Privacy Shield |
@@ -94,7 +96,7 @@ sudo pacman -S --needed base-devel cmake openssl sqlcipher zlib \
   qt6-svg qt6-wayland yt-dlp
 
 # Build (automatically resolves installed OmarchyKit or sibling ../omarchy-kit)
-# & run all 52 unit, QML, i18n, daemon, ACP/MCP, security, HLS, preroll, upload, and skin QtTest checks
+# & run all 55 unit, QML, i18n, daemon, ACP/MCP, security, HLS, preroll, upload, layout, and skin QtTest checks
 ./bin/test -V
 
 # Configure & install locally to ~/.local/bin/omarchy-rocks (plus aimvc/aimvc-omarchy symlinks,

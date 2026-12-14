@@ -3,23 +3,24 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../OmarchyUI"
 
-// Unified Liquid Glass Slide-Over Drawer (Tier 4 of LiquidNavDock).
-// Floats smoothly beside the right vertical rail without re-layouting the cinema stage.
+// Unified Liquid Glass Side Panel (Docked inside rightPanelSlot in Full App Mode).
 //
 // Consolidates ALL discovery and channel management into 3 clean, zero-duplication tabs:
 //   1. Explorer — Contextual "Now -> Network" explorer (merges Ecosystem + In Broadcast + TV Guide
 //                 + live OCME Network peeking without interrupting current playback!)
 //   2. Channels — Unified OCME Network + My Playlists (Smart/Local) + Community Hub
-//   3. Bezz AI  — Embedded Bezz AI VJ co-drive (via slot loader / BezzRail host)
+//   3. Bezz AI  — Embedded Bezz AI VJ co-drive (via BezzRail host)
 Item {
     id: root
 
     property Item backdropSource: null
     property bool open: false
+    property bool docked: true
+    property bool bottomDocked: false
     property string activeTab: "explorer" // "explorer" | "channels" | "bezz"
     property bool pinned: false
-    property real rightOffset: 70
-    property int drawerWidth: Math.min(372, Math.max(296, parent ? (parent.width - 84) : 360))
+    property real rightOffset: 0
+    property int drawerWidth: Math.min(372, Math.max(240, parent ? parent.width : 360))
 
     // Non-destructive channel peek state for the Unified Explorer:
     // empty string = anchored to currently playing channel; non-empty = inspecting another OCME channel.
@@ -184,29 +185,54 @@ Item {
         id: drawerCard
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.topMargin: 14
-        anchors.bottomMargin: 14
+        anchors.left: root.docked ? parent.left : undefined
         anchors.right: parent.right
-        anchors.rightMargin: root.open ? root.rightOffset : -(root.drawerWidth + 32)
-        width: root.drawerWidth
-        backdropSource: root.backdropSource
-        cornerRadius: 16
-        elevated: true
-        liquidRim: true
+        anchors.topMargin: root.docked ? 0 : 14
+        anchors.bottomMargin: root.docked ? 0 : 14
+        anchors.rightMargin: root.docked ? 0 : (root.open ? root.rightOffset : -(root.drawerWidth + 32))
+        width: root.docked ? parent.width : root.drawerWidth
+        backdropSource: root.docked ? null : root.backdropSource
+        cornerRadius: root.docked ? 0 : 16
+        elevated: !root.docked
+        liquidRim: !root.docked
         rimOpacity: theme.light ? 0.42 : 0.18
         blurAmount: 0.76
         backdropBlurMax: 48
         backdropSaturation: 0.28
-        fillColor: Qt.rgba(theme.glassFillStrong.r, theme.glassFillStrong.g, theme.glassFillStrong.b, 0.86)
-        borderColor: root.pinned ? theme.accent : theme.accentGlow
-        opacity: root.open ? 1.0 : 0.0
-        visible: opacity > 0.01
+        fillColor: root.docked
+                   ? theme.panelBg
+                   : Qt.rgba(theme.glassFillStrong.r, theme.glassFillStrong.g, theme.glassFillStrong.b, 0.86)
+        borderColor: root.docked ? "transparent" : (root.pinned ? theme.accent : theme.accentGlow)
+        opacity: root.docked ? 1.0 : (root.open ? 1.0 : 0.0)
+        visible: root.docked ? root.visible : (opacity > 0.01)
 
         Behavior on anchors.rightMargin {
-            NumberAnimation { duration: 340; easing.type: Easing.OutExpo }
+            enabled: !root.docked
+            NumberAnimation { duration: Tokens.animMs(340); easing.type: Easing.OutExpo }
         }
         Behavior on opacity {
-            NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+            enabled: !root.docked
+            NumberAnimation { duration: Tokens.chromeTransitionMs; easing.type: Easing.OutCubic }
+        }
+
+        // Crisp 1px divider border in docked mode (left edge when side-by-side; top edge when portrait-stacked)
+        Rectangle {
+            visible: root.docked && !root.bottomDocked
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 1
+            color: theme.hairline
+            z: 4
+        }
+        Rectangle {
+            visible: root.docked && root.bottomDocked
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: theme.hairline
+            z: 4
         }
 
         HoverHandler {
@@ -231,25 +257,56 @@ Item {
             z: 2
 
             // =============================================================
-            // DRAWER TOP BAR: 3 Clean Tabs (Explorer | Channels | Bezz AI) + Pin + Close
+            // DRAWER TOP BAR: Docked Section Header (Full App) OR 3 Tabs (Floating) + Pin + Close
             // =============================================================
             Item {
                 Layout.fillWidth: true
-                implicitHeight: 50
+                implicitHeight: root.docked ? 40 : (drawerCard.width < 320 ? 42 : 48)
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 10
+                    anchors.leftMargin: drawerCard.width < 320 ? 8 : 12
+                    anchors.rightMargin: drawerCard.width < 320 ? 8 : 10
                     spacing: 6
 
+                    // Single-row docked section header when TopChromeBar already renders the 3 tabs
+                    RowLayout {
+                        visible: root.docked
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 8
+
+                        Icon {
+                            name: root.activeTab === "explorer"
+                                  ? "compass"
+                                  : (root.activeTab === "channels" ? "tv" : "sparkles")
+                            size: 14
+                            color: theme.accentBright
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            textFormat: Text.PlainText
+                            text: root.activeTab === "explorer"
+                                  ? qsTr("Explorer")
+                                  : (root.activeTab === "channels" ? qsTr("Channels") : qsTr("Bezz AI"))
+                            font.family: Tokens.sansFamily
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            elide: Text.ElideRight
+                        }
+                    }
+
                     Rectangle {
+                        visible: !root.docked
                         implicitHeight: 30
                         implicitWidth: tabPillRow.implicitWidth + 6
                         radius: 10
-                        color: Qt.rgba(0, 0, 0, 0.28)
+                        color: theme.surface1
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.07)
+                        border.color: theme.hairline
 
                         RowLayout {
                             id: tabPillRow
@@ -258,22 +315,34 @@ Item {
 
                             Repeater {
                                 model: [
-                                    { id: "explorer", label: qsTr("Explorer") },
-                                    { id: "channels", label: qsTr("Channels") },
-                                    { id: "bezz",     label: qsTr("Bezz AI") }
+                                    { id: "explorer", icon: "compass",  label: qsTr("Explorer") },
+                                    { id: "channels", icon: "tv",       label: qsTr("Channels") },
+                                    { id: "bezz",     icon: "sparkles", label: qsTr("Bezz AI") }
                                 ]
 
                                 Rectangle {
                                     required property var modelData
                                     readonly property bool sel: root.activeTab === modelData.id
+                                    readonly property bool compactTabs: drawerCard.width < 316
                                     implicitHeight: 24
-                                    implicitWidth: tLbl.implicitWidth + 18
+                                    implicitWidth: compactTabs ? 32 : (tLbl.implicitWidth + 18)
                                     radius: 7
-                                    color: sel ? Qt.rgba(1, 1, 1, 0.14) : (tMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
+                                    color: sel ? theme.accentSoft : (tMouse.containsMouse ? theme.surface2 : "transparent")
+                                    border.width: sel ? 1 : 0
+                                    border.color: sel ? theme.accent : "transparent"
                                     Behavior on color { ColorAnimation { duration: 130 } }
+
+                                    Icon {
+                                        visible: compactTabs
+                                        anchors.centerIn: parent
+                                        name: modelData.icon
+                                        size: 13
+                                        color: sel ? theme.accentBright : theme.mutedText
+                                    }
 
                                     Text {
                                         id: tLbl
+                                        visible: !compactTabs
                                         anchors.centerIn: parent
                                         textFormat: Text.PlainText
                                         text: modelData.label
@@ -295,7 +364,10 @@ Item {
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
+                    Item {
+                        visible: !root.docked
+                        Layout.fillWidth: true
+                    }
 
                     IconButton {
                         iconName: "pin"
@@ -322,7 +394,7 @@ Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: Qt.rgba(1, 1, 1, 0.07)
+                    color: theme.hairline
                 }
             }
 

@@ -129,11 +129,13 @@ Item {
                 }
 
                 Text {
+                    Layout.minimumWidth: 0
                     text: "Bezz"
                     font.family: Tokens.sansFamily
                     font.pixelSize: Tokens.fontTitle
                     font.weight: Font.Bold
                     color: theme.foreground
+                    elide: Text.ElideRight
                 }
 
                 Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
@@ -585,6 +587,7 @@ Item {
                 SearchField {
                     id: promptField
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 40
                     iconName: "sparkles"
                     placeholderText: qsTr("Drop a vibe, artist, or archive topic...")
                     showClear: false

@@ -43,18 +43,31 @@ Basic.ApplicationWindow {
         value: Math.max(0.76, Math.min(1.55, win.responsiveScale * backend.uiZoom))
     }
 
-    property bool drawerOpen: false
-    property bool bezzOpen: false
     property bool statsOpen: false
-    property bool miniMode: false
-    property bool zenMode: false
+    property bool minimalMode: false
     // Opens directly on the Living Launch Screen (centered floating player over living themed backdrop).
     property bool ambientHomeActive: true
-    property bool hudActive: true
 
-    // Edge-to-Edge Liquid Glass Cinema shell (zero top/left/bottom chrome; all nav lives in LiquidNavDock).
-    readonly property bool deckShellVisible: !win.isFullscreen && !win.compactShell && !win.zenMode
-    property bool stagePointerSeen: false
+    property bool rightDrawerOpen: false
+    property string rightDrawerTab: "channels" // "explorer" | "channels" | "bezz"
+    property bool drawerPinned: false
+    property bool fullAppQuickZapOpen: false
+    property bool _fullAppQuickZapByHover: false
+    property bool minimalQuickZapOpen: false
+    property bool _minimalQuickZapByHover: false
+
+    property bool _drawerWasOpenBeforeMinimal: false
+    property string _drawerTabBeforeMinimal: "channels"
+    property bool _statsWasOpenBeforeMinimal: false
+    property bool _minimalBeforeFullscreen: false
+
+    readonly property bool minimalPresentation: (win.minimalMode || win.isFullscreen) && !win.compactShell
+    readonly property bool fullAppChromeActive: !win.minimalPresentation && !win.compactShell
+    readonly property bool drawerOpen: win.rightDrawerOpen && win.rightDrawerTab !== "bezz"
+    readonly property bool bezzOpen: win.rightDrawerOpen && win.rightDrawerTab === "bezz"
+    readonly property bool quickSwitcherOpen: (win.fullAppChromeActive && win.fullAppQuickZapOpen)
+                                            || (win.minimalPresentation && win.minimalQuickZapOpen)
+
     property bool zapOsdVisible: false
     property bool volOsdVisible: false
     property bool seekOsdVisible: false
@@ -64,37 +77,10 @@ Basic.ApplicationWindow {
     readonly property bool bezzActive: win.bezzOpen && !win.compactShell
 
     onIsFullscreenChanged: {
-        if (!isFullscreen)
-            zenMode = false
-    }
-
-    property bool _syncingDock: false
-
-    onDrawerOpenChanged: {
-        if (_syncingDock)
-            return
-        _syncingDock = true
-        if (drawerOpen) {
-            bezzOpen = false
-            if (!liquidDock.drawerOpen || liquidDock.activeDrawerTab === "bezz")
-                liquidDock.openToDrawer(liquidDock.activeDrawerTab === "explorer" ? "explorer" : "channels")
-        } else if (!bezzOpen && liquidDock.drawerOpen) {
-            liquidDock.collapseFromDrawer()
+        if (!isFullscreen) {
+            win.minimalMode = win._minimalBeforeFullscreen
+            win._minimalBeforeFullscreen = false
         }
-        _syncingDock = false
-    }
-    onBezzOpenChanged: {
-        if (_syncingDock)
-            return
-        _syncingDock = true
-        if (bezzOpen) {
-            bezz.ensureAgentReady()
-            drawerOpen = false
-            liquidDock.openToDrawer("bezz")
-        } else if (!drawerOpen && liquidDock.drawerOpen && liquidDock.activeDrawerTab === "bezz") {
-            liquidDock.collapseFromDrawer()
-        }
-        _syncingDock = false
     }
 
     readonly property bool modalOpen: addSheet.opened || settingsSheet.opened || helpSheet.opened
@@ -104,19 +90,21 @@ Basic.ApplicationWindow {
                                       || castSheet.opened || shareVideoSheet.opened
                                       || bezz.hasPendingExceptionGate || bezz.hasPendingElicitation
     readonly property bool typing: modalOpen || glassDrawer.typingActive
-    readonly property bool shouldShowHud: {
-        if (modalOpen || compactShell || zenMode)
-            return false
-        if (!backend.playbackRequested)
-            return false
-        // In Living Launch Stage, playerBezel handles floating-TV hover controls so there's zero overlap!
-        if (stage.videoInHome)
-            return false
-        if (!stage.isPlaying && stage.mainVideoReady && !backend.loading)
-            return true
-        return !backend.autoHideHud
-               || ((stageHover.hovered || stagePointerSeen || playerHud.controlsHovered)
-                   && (hudActive || playerHud.controlsHovered))
+
+    function clearSavedMinimalChrome() {
+        win._drawerWasOpenBeforeMinimal = false
+        win._statsWasOpenBeforeMinimal = false
+    }
+
+    function restoreSavedMinimalChrome() {
+        if (win._drawerWasOpenBeforeMinimal) {
+            win.rightDrawerTab = win._drawerTabBeforeMinimal
+            if (win.rightDrawerTab === "bezz")
+                bezz.ensureAgentReady()
+            win.rightDrawerOpen = true
+        }
+        win.statsOpen = win._statsWasOpenBeforeMinimal
+        clearSavedMinimalChrome()
     }
 
     function ensureExpandedShell() {
@@ -124,15 +112,50 @@ Basic.ApplicationWindow {
             toggleCompactShell()
     }
 
+    function ensureFullAppShell() {
+        ensureExpandedShell()
+        if (win.visibility === Window.FullScreen) {
+            win._minimalBeforeFullscreen = false
+            win.minimalMode = false
+            clearSavedMinimalChrome()
+            win.showNormal()
+        } else if (win.minimalMode) {
+            win.minimalMode = false
+            clearSavedMinimalChrome()
+        }
+        win.minimalQuickZapOpen = false
+    }
+
+    function openDrawerTab(tabId) {
+        ensureFullAppShell()
+        if (tabId === "bezz")
+            bezz.ensureAgentReady()
+        win.fullAppQuickZapOpen = false
+        win.rightDrawerTab = tabId
+        win.rightDrawerOpen = true
+    }
+
+    function toggleDrawerTab(tabId) {
+        if (win.fullAppChromeActive && win.rightDrawerOpen && win.rightDrawerTab === tabId) {
+            win.rightDrawerOpen = false
+        } else {
+            openDrawerTab(tabId)
+        }
+    }
+
     function returnHome() {
-        zenMode = false
-        drawerOpen = false
-        bezzOpen = false
-        statsOpen = false
+        win.minimalMode = false
+        win._minimalBeforeFullscreen = false
+        clearSavedMinimalChrome()
+        win.rightDrawerOpen = false
+        win.fullAppQuickZapOpen = false
+        win.minimalQuickZapOpen = false
+        win.statsOpen = false
         if (win.visibility === Window.FullScreen)
             win.showNormal()
         if (desktopWin.compactShell)
             toggleCompactShell()
+        win.ambientHomeActive = true
         backend.returnHome()
     }
 
@@ -141,86 +164,117 @@ Basic.ApplicationWindow {
             if (!backend.playbackRequested)
                 return
             const wasFullscreen = (win.visibility === Window.FullScreen)
-            // Capture the active video rect BEFORE closing Bezz (which triggers a 250ms animation).
-            const collapseX = wasFullscreen ? Math.round(win.width * 0.25) : (stageFrame.x + (stage.videoInHome ? stage.tvX : 0))
-            const collapseY = wasFullscreen ? Math.round(win.height * 0.25) : (stageFrame.y + (stage.videoInHome ? stage.tvY : 0))
-            const collapseW = wasFullscreen ? Math.min(640, Math.max(360, Math.round(win.width * 0.45))) : (stage.videoInHome ? stage.tvW : stageFrame.width)
-            const collapseH = wasFullscreen ? Math.round(collapseW * 9.0 / 16.0) : (stage.videoInHome ? stage.tvH : stageFrame.height)
+            const videoSrc = stage.activeVideoFrame
+            const localPt = (stage.videoInHome && videoSrc)
+                            ? videoSrc.mapToItem(win.contentItem, 0, 0)
+                            : videoViewport.mapToItem(win.contentItem, 0, 0)
+            const localW = (stage.videoInHome && videoSrc) ? videoSrc.width : videoViewport.width
+            const localH = (stage.videoInHome && videoSrc) ? videoSrc.height : videoViewport.height
+            const collapseX = wasFullscreen ? Math.round(win.width * 0.25) : Math.round(localPt.x)
+            const collapseY = wasFullscreen ? Math.round(win.height * 0.25) : Math.round(localPt.y)
+            const collapseW = wasFullscreen ? Math.min(640, Math.max(360, Math.round(win.width * 0.45))) : Math.max(260, Math.round(localW))
+            const collapseH = wasFullscreen ? Math.round(collapseW * 9.0 / 16.0) : Math.max(146, Math.round(localH))
             if (wasFullscreen)
                 win.showNormal()
-            zenMode = false
-            drawerOpen = false
-            bezzOpen = false
-            statsOpen = false
+            win.minimalMode = false
+            win._minimalBeforeFullscreen = false
+            clearSavedMinimalChrome()
+            win.rightDrawerOpen = false
+            win.fullAppQuickZapOpen = false
+            win.minimalQuickZapOpen = false
+            win.statsOpen = false
             backend.returnHome()
             desktopWin.collapseToPlayer(win, collapseX, collapseY, collapseW, collapseH)
         } else {
             if (win.visibility === Window.FullScreen)
                 win.showNormal()
             const expSz = desktopWin.contextualExpandedSize(win.width, win.height)
-            const tv = stage.computeTvRect(expSz.width, expSz.height)
+            const chromeH = win.minimalMode ? 0 : topChromeBar.expandedHeight
+            const dockH = win.minimalMode ? 0 : bottomControlDock.expandedHeight
+            const availStageH = Math.max(180, expSz.height - chromeH - dockH)
+            const tv = stage.computeTvRect(expSz.width, availStageH, true)
             backend.returnHome()
-            desktopWin.expandFromPlayer(win, tv.x, tv.y)
+            desktopWin.expandFromPlayer(win, Math.round(tv.x), Math.round(tv.y + chromeH))
         }
-        pokeHud()
     }
 
-    function toggleZenMode() {
+    function toggleMinimalMode() {
         if (desktopWin.compactShell) {
             toggleCompactShell()
             return
         }
-        if (!backend.playbackRequested)
-            return
-        if (!isFullscreen && backend.homeMode) {
-            toggleCompactShell()
+        if (win.visibility === Window.FullScreen) {
+            const targetMinimal = !win._minimalBeforeFullscreen
+            win._minimalBeforeFullscreen = targetMinimal
+            win.minimalQuickZapOpen = false
+            win.fullAppQuickZapOpen = false
+            win.minimalMode = targetMinimal
+            if (!targetMinimal) {
+                restoreSavedMinimalChrome()
+            } else {
+                win._drawerWasOpenBeforeMinimal = false
+                win._statsWasOpenBeforeMinimal = win.statsOpen
+                win.rightDrawerOpen = false
+                win.statsOpen = false
+            }
+            win.showNormal()
             return
         }
-        zenMode = !zenMode
-        if (zenMode) {
-            drawerOpen = false
-            bezzOpen = false
-            statsOpen = false
-            hudActive = true
-            hudHideTimer.restart()
+        if (!win.minimalMode) {
+            win._drawerWasOpenBeforeMinimal = win.rightDrawerOpen
+            win._drawerTabBeforeMinimal = win.rightDrawerTab
+            win._statsWasOpenBeforeMinimal = win.statsOpen
+            win.rightDrawerOpen = false
+            win.fullAppQuickZapOpen = false
+            win.minimalQuickZapOpen = false
+            win.statsOpen = false
+            win.minimalMode = true
         } else {
-            pokeHud()
+            win.minimalMode = false
+            win.minimalQuickZapOpen = false
+            win.fullAppQuickZapOpen = false
+            restoreSavedMinimalChrome()
         }
-    }
-
-    function pokeHud() {
-        hudActive = true
-        liquidDock.wakeFromActivity()
-        if (backend.playbackRequested && backend.autoHideHud)
-            hudHideTimer.restart()
     }
 
     function toggleFullscreen() {
         if (win.visibility === Window.FullScreen) {
             win.showNormal()
-            zenMode = false
         } else {
             if (desktopWin.compactShell)
                 desktopWin.exitCompactForFullscreen(win)
             else
                 desktopWin.cancelPendingDispatch()
-            drawerOpen = false
-            bezzOpen = false
+            win._minimalBeforeFullscreen = win.minimalMode
+            win.rightDrawerOpen = false
+            win.fullAppQuickZapOpen = false
+            win.minimalQuickZapOpen = false
             win.showFullScreen()
         }
-        stagePointerSeen = true
-        pokeHud()
     }
 
     function toggleMiniMode() {
         toggleCompactShell()
     }
 
+    function moveQuickSwitcher(delta) {
+        if (win.minimalPresentation && win.minimalQuickZapOpen)
+            minimalStageOverlay.switcherMenu.moveSelection(delta)
+        else if (win.fullAppChromeActive && win.fullAppQuickZapOpen)
+            dockedQuickZapMenu.moveSelection(delta)
+    }
+
+    function tuneQuickSwitcherSelection() {
+        if (win.minimalPresentation && win.minimalQuickZapOpen)
+            minimalStageOverlay.switcherMenu.tuneSelected()
+        else if (win.fullAppChromeActive && win.fullAppQuickZapOpen)
+            dockedQuickZapMenu.tuneSelected()
+    }
+
     function playThemeDefault() {
         backend.tuneSkinDefault(skin.defaultChannelId, skin.defaultItemId, skin.defaultTitle,
                                 skin.defaultCreator, skin.defaultSourceUri, skin.defaultConnector,
                                 skin.defaultDurationSec)
-        pokeHud()
     }
 
     function watchFirst() {
@@ -229,8 +283,10 @@ Basic.ApplicationWindow {
 
     function nudgePlayerVolume(delta) {
         backend.adjustVolume(delta)
-        win.volOsdVisible = true
-        volOsdTimer.restart()
+        if (!win.fullAppChromeActive) {
+            win.volOsdVisible = true
+            volOsdTimer.restart()
+        }
     }
 
     function togglePlayPause() {
@@ -239,19 +295,34 @@ Basic.ApplicationWindow {
             return
         }
         stage.togglePlayPauseSignal()
-        pokeHud()
     }
 
     function runPaletteAction(actionId, payload) {
         if (actionId === "tune") {
             backend.tuneChannel(parseInt(payload, 10))
-            drawerOpen = false
+            win.rightDrawerOpen = false
+            win.fullAppQuickZapOpen = false
+            win.minimalQuickZapOpen = false
         } else if (actionId === "guide") {
-            liquidDock.toggleDrawerTab("channels")
+            win.toggleDrawerTab("channels")
+        } else if (actionId === "quickZap") {
+            if (win.compactShell) {
+                win.ensureExpandedShell()
+                win.rightDrawerOpen = false
+                win._fullAppQuickZapByHover = false
+                win.fullAppQuickZapOpen = true
+            } else if (win.fullAppChromeActive) {
+                win.rightDrawerOpen = false
+                win._fullAppQuickZapByHover = false
+                win.fullAppQuickZapOpen = !win.fullAppQuickZapOpen
+            } else {
+                win._minimalQuickZapByHover = false
+                win.minimalQuickZapOpen = !win.minimalQuickZapOpen
+            }
         } else if (actionId === "bezz") {
-            liquidDock.toggleDrawerTab("bezz")
+            win.toggleDrawerTab("bezz")
         } else if (actionId === "bezzSurprise") {
-            liquidDock.openToDrawer("bezz")
+            win.openDrawerTab("bezz")
             bezz.surpriseMe()
         } else if (actionId === "bezzGrant") {
             bezzConsentSheet.openOnTab("permissions")
@@ -261,8 +332,10 @@ Basic.ApplicationWindow {
             enrollSheet.open()
         } else if (actionId === "resetVolume") {
             backend.resetVolumeUnity()
-            win.volOsdVisible = true
-            volOsdTimer.restart()
+            if (!win.fullAppChromeActive) {
+                win.volOsdVisible = true
+                volOsdTimer.restart()
+            }
         } else if (actionId === "restoreDefaults") {
             backend.restoreDefaultSmartChannels()
         } else if (actionId === "syncLocalStudio") {
@@ -272,7 +345,7 @@ Basic.ApplicationWindow {
         } else if (actionId === "shareVideo") {
             shareVideoSheet.open()
         } else if (actionId === "askBezz") {
-            liquidDock.openToDrawer("bezz")
+            win.openDrawerTab("bezz")
             bezz.sendMessage(payload)
         } else if (actionId === "newPlaylist") {
             const newId = backend.createPlaylist(qsTr("My Playlist"))
@@ -289,17 +362,18 @@ Basic.ApplicationWindow {
         } else if (actionId === "ambient") {
             backend.ambientMode = !backend.ambientMode
         } else if (actionId === "stats") {
-            statsOpen = !statsOpen
+            if (!win.compactShell)
+                win.statsOpen = !win.statsOpen
         } else if (actionId === "mini") {
-            toggleMiniMode()
+            win.toggleCompactShell()
         } else if (actionId === "fullscreen") {
-            toggleFullscreen()
+            win.toggleFullscreen()
         } else if (actionId === "fillScreen") {
             backend.fillScreen = !backend.fillScreen
         } else if (actionId === "home") {
-            returnHome()
-        } else if (actionId === "zenMode") {
-            toggleZenMode()
+            win.returnHome()
+        } else if (actionId === "minimalMode" || actionId === "zenMode") {
+            win.toggleMinimalMode()
         } else if (actionId === "reload") {
             backend.reloadCurrent()
         } else if (actionId === "addM3u") {
@@ -314,55 +388,10 @@ Basic.ApplicationWindow {
                 win.playThemeDefault()
             }
         }
-        pokeHud()
-    }
-
-    Timer {
-        id: hudHideTimer
-        interval: 2600
-        onTriggered: {
-            if (backend.playbackRequested && backend.autoHideHud
-                    && !win.modalOpen && !playerHud.controlsHovered && !zenPillHover.hovered && !liquidDock.hovered)
-                win.hudActive = false
-        }
-    }
-
-    // Unified edge-to-edge pointer & cursor-hide tracker across Windowed Cinema, Fullscreen, and Zen!
-    // Auto-hides both PlayerStageHud AND mouse cursor (Qt.BlankCursor) after 2.6s of watching idle.
-    Item {
-        id: stageHoverOverlay
-        anchors.fill: stageFrame
-        z: 5
-        visible: backend.playbackRequested && !win.compactShell && !stage.videoInHome && !win.modalOpen
-
-        HoverHandler {
-            id: stageHover
-            blocking: false
-            enabled: parent.visible
-            onHoveredChanged: {
-                win.stagePointerSeen = hovered
-                if (hovered) {
-                    win.pokeHud()
-                } else if (!playerHud.controlsHovered && !zenPillHover.hovered) {
-                    hudHideTimer.stop()
-                    win.hudActive = false
-                }
-            }
-            onPointChanged: {
-                const p = point.position
-                if (!hovered && (p.x <= 0 || p.y <= 0 || p.x >= stageHoverOverlay.width || p.y >= stageHoverOverlay.height))
-                    return
-                win.stagePointerSeen = true
-                win.pokeHud()
-            }
-            cursorShape: (!win.shouldShowHud && !win.hudActive && !win.modalOpen
-                          && !playerHud.controlsHovered && !liquidDock.hovered && backend.autoHideHud && stage.isPlaying)
-                         ? Qt.BlankCursor : Qt.ArrowCursor
-        }
     }
 
     // Open Safe Import Preview, auto-expand if playback stops while minimized, handle MPRIS/MCP
-    // Play when stopped, and flash retro-modern Channel Zap OSD on channel switch.
+    // Play when stopped, and flash retro-modern Channel Zap OSD on channel switch in Minimal/Fullscreen.
     Connections {
         target: backend
         function onImportPreviewReady() {
@@ -382,7 +411,7 @@ Basic.ApplicationWindow {
                 win.watchFirst()
         }
         function onCurrentChannelChanged() {
-            if (backend.playbackRequested && win.isFullscreen && backend.currentTitle.length > 0 && !win.compactShell) {
+            if (backend.playbackRequested && win.minimalPresentation && backend.currentTitle.length > 0 && !win.compactShell) {
                 win.zapOsdVisible = true
                 zapOsdTimer.restart()
             }
@@ -409,14 +438,14 @@ Basic.ApplicationWindow {
 
     // Keyboard shortcuts (single-key disabled while typing in search or dialogs).
     Shortcut { sequence: "Ctrl+K"; enabled: !win.modalOpen || commandPalette.opened; onActivated: { if (!commandPalette.opened) win.ensureExpandedShell(); commandPalette.opened ? commandPalette.close() : commandPalette.open() } }
-    Shortcut { sequence: "Ctrl+J"; enabled: !win.modalOpen; onActivated: { win.ensureExpandedShell(); liquidDock.toggleDrawerTab("bezz"); win.pokeHud() } }
+    Shortcut { sequence: "Ctrl+J"; enabled: !win.modalOpen; onActivated: win.toggleDrawerTab("bezz") }
     Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing && backend.canUndoPlaylist; onActivated: backend.undoLastPlaylistChange() }
     Shortcut { sequence: "Ctrl++"; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+="; onActivated: backend.zoomIn() }
     Shortcut { sequence: "Ctrl+-"; onActivated: backend.zoomOut() }
     Shortcut { sequence: "Ctrl+0"; onActivated: backend.resetZoom() }
     Shortcut { sequence: "Shift+J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); bezzConsentSheet.open() } }
-    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); liquidDock.toggleDrawerTab("bezz"); win.pokeHud() } }
+    Shortcut { sequence: "J"; enabled: !win.typing; onActivated: win.toggleDrawerTab("bezz") }
     Shortcut {
         sequence: "E"
         enabled: !win.typing
@@ -425,16 +454,16 @@ Basic.ApplicationWindow {
             if (backend.currentIsSmart && backend.openPlaylistEditor(backend.currentChannelId))
                 playlistEditorSheet.open()
             else
-                liquidDock.toggleDrawerTab("explorer")
+                win.toggleDrawerTab("explorer")
         }
     }
     Shortcut { sequence: "Shift+N"; enabled: !win.typing; onActivated: backend.skipSmartTrack() }
     Shortcut { sequence: "Shift+P"; enabled: !win.typing; onActivated: backend.previousSmartTrack() }
-    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); liquidDock.openToDrawer("channels"); glassDrawer.focusChannelsSearch() } }
-    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); liquidDock.toggleDrawerTab("channels"); win.pokeHud() } }
+    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.openDrawerTab("channels"); glassDrawer.focusChannelsSearch() } }
+    Shortcut { sequence: "G"; enabled: !win.typing; onActivated: win.toggleDrawerTab("channels") }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
-    Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: { win.statsOpen = !win.statsOpen; win.pokeHud() } }
-    Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleMiniMode() }
+    Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: win.statsOpen = !win.statsOpen }
+    Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleCompactShell() }
     Shortcut { sequence: "F"; enabled: !win.typing; onActivated: win.toggleFullscreen() }
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(1) }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(2) }
@@ -454,14 +483,43 @@ Basic.ApplicationWindow {
             backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
         }
     }
-    Shortcut { sequence: "H"; enabled: !win.typing; onActivated: { if (win.deckShellVisible) win.ambientHomeActive = !win.ambientHomeActive; else if (backend.playbackRequested) win.returnHome() } }
-    Shortcut { sequence: "X"; enabled: !win.typing && (backend.playbackRequested || win.compactShell); onActivated: win.toggleZenMode() }
-    Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: { backend.fillScreen = !backend.fillScreen; win.pokeHud() } }
-    Shortcut { sequence: "M"; enabled: !win.typing; onActivated: { backend.muted = !backend.muted; win.volOsdVisible = true; volOsdTimer.restart(); win.pokeHud() } }
+    Shortcut {
+        sequence: "H"
+        enabled: !win.typing
+        onActivated: {
+            if (win.fullAppChromeActive)
+                win.ambientHomeActive = !win.ambientHomeActive
+            else
+                win.returnHome()
+        }
+    }
+    Shortcut { sequence: "X"; enabled: !win.typing; onActivated: win.toggleMinimalMode() }
+    Shortcut { sequence: "Z"; enabled: !win.typing; onActivated: backend.fillScreen = !backend.fillScreen }
+    Shortcut {
+        sequence: "M"
+        enabled: !win.typing
+        onActivated: {
+            backend.muted = !backend.muted
+            if (!win.fullAppChromeActive) {
+                win.volOsdVisible = true
+                volOsdTimer.restart()
+            }
+        }
+    }
     Shortcut { sequence: "="; enabled: !win.typing; onActivated: win.nudgePlayerVolume(0.05) }
     Shortcut { sequence: "+"; enabled: !win.typing; onActivated: win.nudgePlayerVolume(0.05) }
     Shortcut { sequence: "-"; enabled: !win.typing; onActivated: win.nudgePlayerVolume(-0.05) }
-    Shortcut { sequence: "0"; enabled: !win.typing; onActivated: { backend.resetVolumeUnity(); win.volOsdVisible = true; volOsdTimer.restart() } }
+    Shortcut {
+        sequence: "0"
+        enabled: !win.typing
+        onActivated: {
+            backend.resetVolumeUnity()
+            if (!win.fullAppChromeActive) {
+                win.volOsdVisible = true
+                volOsdTimer.restart()
+            }
+        }
+    }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); addSheet.open() } }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: { if (!castSheet.opened) win.ensureExpandedShell(); castSheet.opened ? castSheet.close() : castSheet.open() } }
@@ -469,529 +527,498 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); settingsSheet.open() } }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: { if (!helpSheet.opened) win.ensureExpandedShell(); helpSheet.opened ? helpSheet.close() : helpSheet.open() } }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: win.togglePlayPause() }
+
+    // Quick Channel Switcher keyboard navigation when open
+    Shortcut { sequence: "Up"; enabled: !win.typing && win.quickSwitcherOpen; onActivated: win.moveQuickSwitcher(-1) }
+    Shortcut { sequence: "Down"; enabled: !win.typing && win.quickSwitcherOpen; onActivated: win.moveQuickSwitcher(1) }
+    Shortcut { sequence: "Return"; enabled: !win.typing && win.quickSwitcherOpen; onActivated: win.tuneQuickSwitcherSelection() }
+    Shortcut { sequence: "Enter"; enabled: !win.typing && win.quickSwitcherOpen; onActivated: win.tuneQuickSwitcherSelection() }
+
     Shortcut {
         sequence: "Return"
-        enabled: !win.typing && backend.totalChannelCount > 0 && (!backend.playbackRequested || win.drawerOpen)
+        enabled: !win.typing && !win.quickSwitcherOpen && backend.totalChannelCount > 0 && (!backend.playbackRequested || win.rightDrawerOpen)
         onActivated: {
             if (backend.currentIndex < 0)
                 backend.tuneChannel(0)
             else
                 backend.tuneChannel(backend.currentIndex)
-            win.drawerOpen = false
-            win.pokeHud()
+            win.rightDrawerOpen = false
         }
     }
-    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: { backend.previousChannel(); win.pokeHud() } }
-    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: { backend.nextChannel(); win.pokeHud() } }
-    Shortcut { sequence: "PgUp"; enabled: !win.typing; onActivated: { backend.previousChannel(); win.pokeHud() } }
-    Shortcut { sequence: "PgDown"; enabled: !win.typing; onActivated: { backend.nextChannel(); win.pokeHud() } }
-    Shortcut { sequence: "Left"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(-10000); win.pokeHud() } }
-    Shortcut { sequence: "Right"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(10000); win.pokeHud() } }
-    Shortcut { sequence: "Shift+Left"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(-30000); win.pokeHud() } }
-    Shortcut { sequence: "Shift+Right"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { stage.seekDeltaMsSignal(30000); win.pokeHud() } }
-    Shortcut { sequence: "["; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { backend.stepPlaybackRate(-1); win.pokeHud() } }
-    Shortcut { sequence: "]"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: { backend.stepPlaybackRate(1); win.pokeHud() } }
-    Shortcut { sequence: "V"; enabled: !win.typing && stage.subtitleCount > 0; onActivated: { stage.toggleSubtitlesSignal(); win.pokeHud() } }
+    Shortcut { sequence: "Up"; enabled: !win.typing && !win.quickSwitcherOpen; onActivated: backend.previousChannel() }
+    Shortcut { sequence: "Down"; enabled: !win.typing && !win.quickSwitcherOpen; onActivated: backend.nextChannel() }
+    Shortcut { sequence: "PgUp"; enabled: !win.typing; onActivated: backend.previousChannel() }
+    Shortcut { sequence: "PgDown"; enabled: !win.typing; onActivated: backend.nextChannel() }
+    Shortcut { sequence: "Left"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: stage.seekDeltaMsSignal(-10000) }
+    Shortcut { sequence: "Right"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: stage.seekDeltaMsSignal(10000) }
+    Shortcut { sequence: "Shift+Left"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: stage.seekDeltaMsSignal(-30000) }
+    Shortcut { sequence: "Shift+Right"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: stage.seekDeltaMsSignal(30000) }
+    Shortcut { sequence: "["; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: backend.stepPlaybackRate(-1) }
+    Shortcut { sequence: "]"; enabled: !win.typing && backend.mediaSeekable && !backend.currentLive; onActivated: backend.stepPlaybackRate(1) }
+    Shortcut { sequence: "V"; enabled: !win.typing && stage.subtitleCount > 0; onActivated: stage.toggleSubtitlesSignal() }
+
     // Modals close themselves in true stacking order via Popup.CloseOnEscape when modalOpen is true.
+    // Outside modals: (2) close TopRightChannelMenu -> (3) close unpinned rightDrawerOpen ->
+    // (4) exit isFullscreen -> (5) exit minimalMode -> (6) exit compactShell.
     Shortcut {
         sequence: "Escape"
         enabled: !win.modalOpen
         onActivated: {
-            if (liquidDock.drawerOpen)
-                liquidDock.collapseFromDrawer()
-            else if (win.drawerOpen)
-                win.drawerOpen = false
-            else if (win.bezzOpen)
-                win.bezzOpen = false
-            else if (win.zenMode)
-                win.toggleZenMode()
-            else if (win.visibility === Window.FullScreen)
+            if (win.quickSwitcherOpen) {
+                win.fullAppQuickZapOpen = false
+                win.minimalQuickZapOpen = false
+            } else if (win.fullAppChromeActive && win.rightDrawerOpen && !win.drawerPinned) {
+                win.rightDrawerOpen = false
+            } else if (win.visibility === Window.FullScreen) {
                 win.showNormal()
-            else if (win.compactShell)
+            } else if (win.minimalMode) {
+                win.toggleMinimalMode()
+            } else if (win.compactShell) {
                 win.toggleCompactShell()
+            }
         }
     }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
 
-    // 1. Full Edge-to-Edge Cinema Stage (100% of window — zero top/left/bottom chrome!).
-    //    Opens on the Living Launch Screen (`ambientHomeActive: true`) and smoothly morphs
-    //    to full edge-to-edge Cinema with Ambient Cinema Edge for non-16:9 screens!
-    Rectangle {
-        id: stageFrame
+    // =========================================================================
+    // ZERO-OVERLAP OUTER CHROME & SPLIT ARCHITECTURE
+    // Full App Mode: TopChromeBar (48px) -> [videoViewport | rightPanelSlot] -> BottomControlDock (66px/78px)
+    // Minimal / Fullscreen / Detached PiP: Chrome slides cleanly to 0px -> 100% full-bleed video!
+    // =========================================================================
+    Item {
+        id: outerShellLayout
         anchors.fill: parent
-        color: "#040308"
-        clip: true
 
-        CinemaStage {
-            id: stage
-            anchors.fill: parent
-            clip: true
-            rightToLeft: win.rightToLeft
-            compactShell: win.compactShell
-            fullscreenMode: win.isFullscreen
-            broadcastDeckMode: win.deckShellVisible
-            ambientHomeActive: win.ambientHomeActive
-            tiledSideOpen: false
-            tiledBottomOpen: false
-            onWatchFirstRequested: win.watchFirst()
-            onToggleCompactShellRequested: win.toggleCompactShell()
-            onToggleFullscreenRequested: win.toggleFullscreen()
-            onStartDragWindowRequested: win.startSystemMove()
-            onOpenGuideRequested: { win.ensureExpandedShell(); liquidDock.openToDrawer("channels"); win.pokeHud() }
-            onOpenBezzRequested: { win.ensureExpandedShell(); liquidDock.openToDrawer("bezz"); win.pokeHud() }
-            onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
-            onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+        TopChromeBar {
+            id: topChromeBar
+            objectName: "topChromeBar"
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: animatedHeight
+            active: win.fullAppChromeActive
+            launchStageActive: win.ambientHomeActive
+            drawerOpen: win.rightDrawerOpen
+            activeDrawerTab: win.rightDrawerTab
+            quickZapOpen: win.fullAppQuickZapOpen
+            quickZapOpenedByHover: win._fullAppQuickZapByHover
+            externalListHovered: dockedQuickZapMenu.anyHovered || rightPanelSlotHover.hovered
+            isPlaying: stage.isPlaying
+            isBuffering: stage.isBuffering
+            onToggleLaunchStageRequested: win.ambientHomeActive = !win.ambientHomeActive
+            onToggleDrawerTabRequested: function(tabId) { win.toggleDrawerTab(tabId) }
+            onToggleQuickZapRequested: {
+                if (!win.fullAppQuickZapOpen)
+                    win.rightDrawerOpen = false
+                win._fullAppQuickZapByHover = false
+                win.fullAppQuickZapOpen = !win.fullAppQuickZapOpen
+            }
+            onOpenQuickZapByHoverRequested: {
+                win.rightDrawerOpen = false
+                win._fullAppQuickZapByHover = true
+                win.fullAppQuickZapOpen = true
+            }
+            onCloseQuickZapRequested: win.fullAppQuickZapOpen = false
+            onCycleSkinRequested: {
+                skin.cycleNextSkin()
+                backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
+            }
             onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
+            onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
             onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
-            onTuneIndexRequested: function(idx) {
-                backend.tuneChannel(idx)
-                win.pokeHud()
-            }
-            onEditPlaylistRequested: function(channelId) {
-                win.ensureExpandedShell()
-                if (backend.openPlaylistEditor(channelId))
-                    playlistEditorSheet.open()
-            }
-            onVolumeWheelAdjusted: {
-                win.volOsdVisible = true
-                volOsdTimer.restart()
-            }
-            onSeekFeedbackRequested: function(label) {
-                win.seekOsdText = label
-                win.seekOsdVisible = true
-                seekOsdTimer.restart()
-            }
-            onStageClicked: {
-                win.stagePointerSeen = true
-                if (liquidDock.drawerOpen && liquidDock.pinnedTier < 4) {
-                    liquidDock.collapseFromDrawer()
-                } else {
-                    win.togglePlayPause()
-                }
-            }
-            onStageDoubleClicked: win.toggleFullscreen()
+            onToggleMinimalModeRequested: win.toggleMinimalMode()
         }
-    }
 
-    // 2. Unified Auto-Hiding Liquid Glass Player OSD (ALL video controls live strictly on the player!).
-    PlayerStageHud {
-        id: playerHud
-        anchors.fill: stageFrame
-        z: 10
-        backdropSource: stage
-        hudVisible: win.shouldShowHud
-        isPlaying: stage.isPlaying
-        launchStageActive: win.ambientHomeActive
-        fullscreenMode: win.isFullscreen
-        drawerOpen: liquidDock.drawerOpen
-        isCastActive: castManager.casting
-        rightClearance: liquidDock.drawerOpen
-                        ? (glassDrawer.drawerWidth + liquidDock.railWidth + 36)
-                        : (liquidDock.tier >= 2 ? (liquidDock.railWidth + 28) : 22)
-        onTogglePlayRequested: win.togglePlayPause()
-        onPreviousRequested: {
-            if (backend.currentIsSmart)
-                backend.previousSmartTrack()
-            else
-                backend.previousChannel()
-            win.pokeHud()
-        }
-        onNextRequested: {
-            if (backend.currentIsSmart)
-                backend.skipSmartTrack()
-            else
-                backend.nextChannel()
-            win.pokeHud()
-        }
-        onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs); win.pokeHud() }
-        onToggleLaunchStageRequested: { win.ambientHomeActive = !win.ambientHomeActive; win.pokeHud() }
-        onOpenExplorerRequested: { win.ensureExpandedShell(); liquidDock.openToDrawer("explorer") }
-        onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
-        onToggleCompactRequested: win.toggleMiniMode()
-        onToggleFullscreenRequested: win.toggleFullscreen()
-    }
+        Item {
+            id: middleSplit
+            anchors.top: topChromeBar.bottom
+            anchors.bottom: bottomControlDock.top
+            anchors.left: parent.left
+            anchors.right: parent.right
 
-    // 2b. Retro-modern TV Channel Zap OSD banner (flashes briefly when surfing channels).
-    GlassPanel {
-        id: zapOsd
-        backdropSource: stage
-        anchors.top: parent.top
-        anchors.left: win.rightToLeft ? undefined : parent.left
-        anchors.right: win.rightToLeft ? parent.right : undefined
-        anchors.topMargin: 72
-        anchors.leftMargin: 18
-        anchors.rightMargin: 18
-        implicitWidth: Math.min(zapRow.implicitWidth + 28, Math.max(220, parent.width - 36))
-        implicitHeight: 54
-        fillColor: theme.glassFillStrong
-        borderColor: theme.accentGlow
-        cornerRadius: theme.cardRadius > 0 ? theme.cardRadius : 12
-        opacity: (win.zapOsdVisible && !win.modalOpen && !win.drawerOpen && !win.miniMode) ? 1.0 : 0.0
-        visible: opacity > 0.01
-        z: 18
-        transform: Translate {
-            x: win.zapOsdVisible ? 0 : (win.rightToLeft ? 18 : -18)
-            Behavior on x { NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint } }
-        }
-        Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
+            readonly property bool portraitStack: win.width < 600 && win.height > win.width * 1.15
+            readonly property real splitSideW: (!portraitStack && rightPanelSlot.visible) ? rightPanelSlot.animatedWidth : 0
+            readonly property real splitBottomH: (portraitStack && rightPanelSlot.visible) ? rightPanelSlot.animatedHeight : 0
 
-        RowLayout {
-            id: zapRow
-            anchors.fill: parent
-            anchors.leftMargin: 14
-            anchors.rightMargin: 14
-            spacing: Tokens.spaceSm
-
+            // Primary Cinema Viewport (0.0 px chrome overlap in Full App Mode!)
             Rectangle {
-                implicitWidth: chNumLbl.implicitWidth + 14
-                implicitHeight: 28
-                radius: 6
-                color: theme.accent
+                id: videoViewport
+                objectName: "videoViewport"
+                x: 0
+                y: 0
+                width: Math.max(0, middleSplit.width - middleSplit.splitSideW)
+                height: Math.max(0, middleSplit.height - middleSplit.splitBottomH)
+                color: "#040308"
+                clip: true
 
-                Text {
-                    id: chNumLbl
-                    anchors.centerIn: parent
-                    text: backend.currentIndex >= 0
-                          ? ("CH " + String(backend.currentIndex + 1).padStart(2, "0"))
-                          : "BEZZ"
-                    font.family: Tokens.monoFamily
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
-                    color: theme.accentForeground
+                CinemaStage {
+                    id: stage
+                    anchors.fill: parent
+                    clip: true
+                    rightToLeft: win.rightToLeft
+                    compactShell: win.compactShell
+                    fullscreenMode: win.isFullscreen
+                    minimalMode: win.minimalMode
+                    fullAppChromeActive: win.fullAppChromeActive
+                    ambientHomeActive: win.ambientHomeActive
+                    tiledSideOpen: false
+                    tiledBottomOpen: false
+                    onWatchFirstRequested: win.watchFirst()
+                    onToggleCompactShellRequested: win.toggleCompactShell()
+                    onToggleFullscreenRequested: win.toggleFullscreen()
+                    onStartDragWindowRequested: win.startSystemMove()
+                    onOpenGuideRequested: win.openDrawerTab("channels")
+                    onOpenBezzRequested: win.openDrawerTab("bezz")
+                    onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
+                    onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+                    onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
+                    onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
+                    onTuneIndexRequested: function(idx) { backend.tuneChannel(idx) }
+                    onEditPlaylistRequested: function(channelId) {
+                        win.ensureExpandedShell()
+                        if (backend.openPlaylistEditor(channelId))
+                            playlistEditorSheet.open()
+                    }
+                    onVolumeWheelAdjusted: {
+                        if (!win.fullAppChromeActive) {
+                            win.volOsdVisible = true
+                            volOsdTimer.restart()
+                        }
+                    }
+                    onSeekFeedbackRequested: function(label) {
+                        if (!win.fullAppChromeActive) {
+                            win.seekOsdText = label
+                            win.seekOsdVisible = true
+                            seekOsdTimer.restart()
+                        }
+                    }
+                    onStageClicked: {
+                        if (win.fullAppChromeActive && win.fullAppQuickZapOpen) {
+                            win.fullAppQuickZapOpen = false
+                        } else if (win.fullAppChromeActive && win.rightDrawerOpen && !win.drawerPinned) {
+                            win.rightDrawerOpen = false
+                        } else {
+                            win.togglePlayPause()
+                        }
+                    }
+                    onStageDoubleClicked: win.toggleFullscreen()
                 }
             }
 
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 1
+            // Dedicated Zero-Overlap Right Side Panel Slot (Drawer + Docked Stats + Quick Zap)
+            Item {
+                id: rightPanelSlot
+                objectName: "rightPanelSlot"
+                clip: true
 
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: backend.currentTitle
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: Tokens.fontBody
-                    font.weight: Font.Bold
-                    color: theme.foreground
-                    elide: Text.ElideRight
-                }
+                readonly property bool panelActive: win.fullAppChromeActive
+                                                    && (win.rightDrawerOpen || win.fullAppQuickZapOpen || win.statsOpen)
+                readonly property int drawerTargetW: win.width < 520
+                                                     ? Math.max(230, Math.round(win.width * 0.56))
+                                                     : (win.width < 820 ? Math.min(340, Math.round(win.width * 0.48)) : 372)
+                readonly property int quickZapTargetW: win.width < 540
+                                                       ? Math.max(220, Math.round(win.width * 0.52))
+                                                       : Math.min(276, Math.round(win.width * 0.48))
+                readonly property int statsTargetW: win.width < 540
+                                                    ? Math.max(220, Math.round(win.width * 0.50))
+                                                    : Math.min(300, Math.round(win.width * 0.48))
+                readonly property int activeTargetW: !panelActive
+                                                     ? 0
+                                                     : (win.rightDrawerOpen
+                                                        ? drawerTargetW
+                                                        : (win.fullAppQuickZapOpen ? quickZapTargetW : statsTargetW))
+                readonly property int activeTargetH: !panelActive
+                                                     ? 0
+                                                     : (win.rightDrawerOpen
+                                                        ? Math.min(440, Math.round(middleSplit.height * 0.56))
+                                                        : (win.fullAppQuickZapOpen
+                                                           ? Math.min(380, Math.round(middleSplit.height * 0.50))
+                                                           : Math.min(260, Math.round(middleSplit.height * 0.38))))
 
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: backend.currentIsSmart && backend.currentSmartTrackTitle.length > 0
-                          ? (backend.currentSmartTrackPosition + " · " + backend.currentSmartTrackTitle)
-                          : backend.currentSubtitle
-                    font.family: Tokens.sansFamily
-                    font.pixelSize: 11
-                    color: theme.mutedText
-                    elide: Text.ElideRight
-                }
-            }
+                property string _visibleRightPanelKind: ""
+                property bool _retainedStatsOpen: false
+                property int _retainedTargetW: 0
+                property int _retainedTargetH: 0
 
-            PillBadge {
-                text: backend.currentLive ? "LIVE" : backend.currentBadge
-                variant: backend.currentLive ? "live" : "subtle"
-                pulsing: false
-            }
-        }
-    }
+                function syncRightPanelRetention() {
+                    if (win.fullAppChromeActive && win.rightDrawerOpen)
+                        _visibleRightPanelKind = "drawer"
+                    else if (win.fullAppChromeActive && win.fullAppQuickZapOpen)
+                        _visibleRightPanelKind = "quickZap"
+                    else if (win.fullAppChromeActive && win.statsOpen)
+                        _visibleRightPanelKind = "stats"
+                    else if (!visible)
+                        _visibleRightPanelKind = ""
 
-    // 2c. Explicit Player Volume OSD pill (anchored cleanly over the active player
-    //     so operators immediately distinguish app-local gain from Omarchy's OS volume).
-    GlassPanel {
-        id: volOsd
-        readonly property int volPct: Math.round((backend.muted ? 0.0 : backend.volume) * 100)
-        readonly property bool isUnity: !backend.muted && volPct >= 99
-        backdropSource: stage
-        implicitWidth: Math.min(256, Math.max(180, (stage.videoInHome ? stage.tvW : parent.width) - 24))
-        implicitHeight: 58
-        x: Math.round(stageFrame.x + (stage.videoInHome
-                      ? (stage.tvX + (stage.tvW - width) * 0.5)
-                      : ((stageFrame.width - width) * 0.5)))
-        y: Math.round(stageFrame.y + (stage.videoInHome
-                      ? (stage.tvY + (stage.tvH - height) * 0.5)
-                      : ((stageFrame.height - height) * 0.5)))
-        fillColor: theme.glassFillStrong
-        borderColor: backend.muted ? theme.liveColor : (isUnity ? theme.glassBorder : theme.accentGlow)
-        cornerRadius: 14
-        opacity: (win.volOsdVisible && !win.modalOpen) ? 1.0 : 0.0
-        visible: opacity > 0.01
-        z: 19
-        Behavior on opacity { NumberAnimation { duration: Tokens.durationMicro } }
+                    if (win.fullAppChromeActive && win.statsOpen)
+                        _retainedStatsOpen = true
+                    else if (panelActive || !visible)
+                        _retainedStatsOpen = (win.fullAppChromeActive && win.statsOpen)
 
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 14
-            anchors.rightMargin: 14
-            anchors.topMargin: 8
-            anchors.bottomMargin: 8
-            spacing: 6
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Text {
-                    text: qsTr("PLAYER VOL")
-                    font.family: Tokens.monoFamily
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    font.letterSpacing: 1.1
-                    color: theme.mutedText
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Text {
-                    text: backend.muted
-                          ? qsTr("MUTED")
-                          : (volOsd.isUnity ? qsTr("UNITY · SYSTEM MATCH") : qsTr("APP ONLY · 0 = 100%"))
-                    font.family: Tokens.monoFamily
-                    font.pixelSize: 9
-                    font.weight: Font.Medium
-                    color: backend.muted ? theme.liveColor : (volOsd.isUnity ? theme.secondaryText : theme.accent)
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
-                Icon {
-                    name: backend.muted || backend.volume <= 0.01 ? "volume-muted" : "volume"
-                    size: 15
-                    color: backend.muted ? theme.liveColor : theme.accent
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 5
-                    radius: 3
-                    color: theme.surfaceRaised
-
-                    Rectangle {
-                        width: parent.width * (backend.muted ? 0.0 : backend.volume)
-                        height: parent.height
-                        radius: 3
-                        color: backend.muted ? theme.liveColor : theme.accent
+                    if (panelActive) {
+                        _retainedTargetW = activeTargetW
+                        _retainedTargetH = activeTargetH
+                    } else if (!visible) {
+                        _retainedTargetW = 0
+                        _retainedTargetH = 0
                     }
                 }
 
-                Text {
-                    Layout.preferredWidth: 36
-                    horizontalAlignment: Text.AlignRight
-                    text: volOsd.volPct + "%"
-                    font.family: Tokens.monoFamily
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
-                    color: theme.foreground
+                property real animatedWidth: (!middleSplit.portraitStack && panelActive) ? activeTargetW : 0
+                property real animatedHeight: (middleSplit.portraitStack && panelActive) ? activeTargetH : 0
+
+                Behavior on animatedWidth {
+                    enabled: !Tokens.reducedMotion
+                    NumberAnimation { duration: Tokens.chromeTransitionMs; easing.type: Easing.OutCubic }
+                }
+                Behavior on animatedHeight {
+                    enabled: !Tokens.reducedMotion
+                    NumberAnimation { duration: Tokens.chromeTransitionMs; easing.type: Easing.OutCubic }
+                }
+
+                x: middleSplit.portraitStack ? 0 : Math.max(0, middleSplit.width - width)
+                y: middleSplit.portraitStack ? Math.max(0, middleSplit.height - height) : 0
+                width: middleSplit.portraitStack ? middleSplit.width : animatedWidth
+                height: middleSplit.portraitStack ? animatedHeight : middleSplit.height
+                visible: !win.compactShell && (middleSplit.portraitStack ? (animatedHeight > 0.5) : (animatedWidth > 0.5))
+
+                onPanelActiveChanged: syncRightPanelRetention()
+                onVisibleChanged: syncRightPanelRetention()
+                onActiveTargetWChanged: {
+                    if (panelActive)
+                        _retainedTargetW = activeTargetW
+                }
+                onActiveTargetHChanged: {
+                    if (panelActive)
+                        _retainedTargetH = activeTargetH
+                }
+                Component.onCompleted: syncRightPanelRetention()
+
+                Connections {
+                    target: win
+                    function onRightDrawerOpenChanged() { rightPanelSlot.syncRightPanelRetention() }
+                    function onFullAppQuickZapOpenChanged() { rightPanelSlot.syncRightPanelRetention() }
+                    function onStatsOpenChanged() { rightPanelSlot.syncRightPanelRetention() }
+                    function onFullAppChromeActiveChanged() { rightPanelSlot.syncRightPanelRetention() }
+                }
+
+                HoverHandler {
+                    id: rightPanelSlotHover
+                    blocking: false
+                }
+
+                // Keep inner panel rendered at full target dimensions while slot animates open/closed
+                Item {
+                    id: rightPanelContent
+                    x: 0
+                    y: 0
+                    width: middleSplit.portraitStack
+                           ? rightPanelSlot.width
+                           : Math.max(rightPanelSlot.width, rightPanelSlot._retainedTargetW)
+                    height: middleSplit.portraitStack
+                            ? Math.max(rightPanelSlot.height, rightPanelSlot._retainedTargetH)
+                            : rightPanelSlot.height
+
+                    readonly property bool quickZapRendered: (win.fullAppChromeActive && win.fullAppQuickZapOpen)
+                                                             || (rightPanelSlot.visible && rightPanelSlot._visibleRightPanelKind === "quickZap")
+                    readonly property bool drawerRendered: (win.fullAppChromeActive && win.rightDrawerOpen)
+                                                           || (rightPanelSlot.visible && rightPanelSlot._visibleRightPanelKind === "drawer")
+                    readonly property bool statsRendered: (win.fullAppChromeActive && win.statsOpen)
+                                                          || (rightPanelSlot.visible && !rightPanelSlot.panelActive && rightPanelSlot._retainedStatsOpen)
+                    readonly property real statsPanelH: statsRendered
+                        ? (quickZapRendered
+                           ? Math.min(dockedStats.implicitHeight, Math.max(0, Math.round(height * 0.42)))
+                           : Math.min(dockedStats.implicitHeight, height))
+                        : 0
+
+                    // Docked Top-Right Quick Channel Switcher placed at TOP of rightPanelSlot
+                    // so moving straight down from topRightChannelTrigger enters immediately.
+                    TopRightChannelMenu {
+                        id: dockedQuickZapMenu
+                        displayMode: "list"
+                        visible: rightPanelContent.quickZapRendered
+                        retainWhileClosing: rightPanelSlot.visible && rightPanelSlot._visibleRightPanelKind === "quickZap"
+                        isActiveList: win.fullAppChromeActive
+                        open: win.fullAppQuickZapOpen && win.fullAppChromeActive
+                        openedByHover: win._fullAppQuickZapByHover
+                        triggerHoveredExternal: topChromeBar.switcherHovered
+                        listHoveredExternal: rightPanelSlotHover.hovered
+                        x: 0
+                        y: 0
+                        width: parent.width
+                        height: Math.max(0, parent.height - rightPanelContent.statsPanelH)
+                        maxListHeight: height
+                        showAllChannelsFooter: true
+                        onCloseRequested: win.fullAppQuickZapOpen = false
+                        onOpenAllChannelsRequested: {
+                            win.fullAppQuickZapOpen = false
+                            win.openDrawerTab("channels")
+                        }
+                    }
+
+                    Item {
+                        id: rightStatsPanel
+                        objectName: "rightStatsPanel"
+                        visible: rightPanelContent.statsRendered
+                        x: 0
+                        y: rightPanelContent.quickZapRendered ? (parent.height - height) : 0
+                        width: parent.width
+                        height: rightPanelContent.statsPanelH
+                        clip: true
+
+                        StatsOverlay {
+                            id: dockedStats
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            docked: true
+                            shown: rightStatsPanel.visible
+                            onCloseRequested: win.statsOpen = false
+                        }
+                    }
+
+                    LiquidGlassDrawer {
+                        id: glassDrawer
+                        visible: rightPanelContent.drawerRendered
+                        x: 0
+                        y: rightPanelContent.statsPanelH
+                        width: parent.width
+                        height: Math.max(0, parent.height - rightPanelContent.statsPanelH)
+                        docked: true
+                        bottomDocked: middleSplit.portraitStack
+                        backdropSource: null
+                        open: win.fullAppChromeActive && win.rightDrawerOpen
+                        activeTab: win.rightDrawerTab
+                        pinned: win.drawerPinned
+                        onCloseRequested: {
+                            win.drawerPinned = false
+                            win.rightDrawerOpen = false
+                        }
+                        onTogglePinRequested: win.drawerPinned = !win.drawerPinned
+                        onTabSelected: function(tabId) {
+                            if (tabId === "bezz")
+                                bezz.ensureAgentReady()
+                            win.rightDrawerTab = tabId
+                            win.rightDrawerOpen = true
+                        }
+                        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+                        onOpenPlaylistEditorRequested: function(channelId) {
+                            win.ensureExpandedShell()
+                            if (backend.openPlaylistEditor(channelId))
+                                playlistEditorSheet.open()
+                        }
+                        onOpenSharePlaylistRequested: function(channelId) {
+                            win.ensureExpandedShell()
+                            sharePlaylistSheet.openForChannel(channelId)
+                        }
+                        onOpenAddPlaylistRequested: { win.ensureExpandedShell(); addSheet.open() }
+                        onOpenConsentRequested: { win.ensureExpandedShell(); bezzConsentSheet.open() }
+                        onOpenEnrollRequested: { win.ensureExpandedShell(); enrollSheet.open() }
+                    }
+
+                    Rectangle {
+                        visible: rightPanelContent.statsRendered && !rightPanelContent.drawerRendered && !rightPanelContent.quickZapRendered
+                        x: 0
+                        y: rightPanelContent.statsPanelH
+                        width: parent.width
+                        height: Math.max(0, parent.height - rightPanelContent.statsPanelH)
+                        color: theme.panelBg
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 1
+                            color: theme.hairline
+                            visible: !middleSplit.portraitStack
+                        }
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: 1
+                            color: theme.hairline
+                            visible: middleSplit.portraitStack
+                        }
+                    }
                 }
             }
         }
-    }
 
-    // 2d. VoD Seek OSD pill (brief feedback when pressing Left / Right)
-    GlassPanel {
-        backdropSource: stage
-        anchors.centerIn: parent
-        implicitWidth: seekOsdLabel.implicitWidth + 32
-        implicitHeight: 42
-        fillColor: theme.glassFillStrong
-        borderColor: theme.accentGlow
-        cornerRadius: 21
-        opacity: (win.seekOsdVisible && !win.modalOpen) ? 1.0 : 0.0
-        visible: opacity > 0.01
-        z: 19
-        Behavior on opacity { NumberAnimation { duration: Tokens.durationMicro } }
-
-        Text {
-            id: seekOsdLabel
-            anchors.centerIn: parent
-            text: win.seekOsdText
-            font.family: Tokens.monoFamily
-            font.pixelSize: 14
-            font.weight: Font.Bold
-            color: theme.foreground
+        BottomControlDock {
+            id: bottomControlDock
+            objectName: "bottomControlDock"
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: animatedHeight
+            active: win.fullAppChromeActive
+            isPlaying: stage.isPlaying
+            subtitleCount: stage.subtitleCount
+            activeSubtitleIndex: stage.activeSubtitleIndex
+            statsOpen: win.statsOpen
+            isCastActive: castManager.casting
+            onTogglePlayRequested: win.togglePlayPause()
+            onPreviousRequested: {
+                if (backend.currentIsSmart)
+                    backend.previousSmartTrack()
+                else
+                    backend.previousChannel()
+            }
+            onNextRequested: {
+                if (backend.currentIsSmart)
+                    backend.skipSmartTrack()
+                else
+                    backend.nextChannel()
+            }
+            onSeekToMsRequested: function(posMs) { stage.seekToMsSignal(posMs) }
+            onToggleSubtitlesRequested: stage.toggleSubtitlesSignal()
+            onToggleStatsRequested: win.statsOpen = !win.statsOpen
+            onOpenExplorerRequested: win.openDrawerTab("explorer")
+            onOpenCastRequested: { win.ensureExpandedShell(); castSheet.open() }
+            onToggleCompactRequested: win.toggleCompactShell()
+            onToggleFullscreenRequested: win.toggleFullscreen()
         }
     }
 
-    // 2e. Ultra-minimal corner restore pill when Zen / Minimize-All-UI mode is active.
-    GlassPanel {
-        id: zenRestorePill
-        objectName: "zenRestorePill"
-        backdropSource: stage
-        anchors.bottom: parent.bottom
-        anchors.right: win.rightToLeft ? undefined : parent.right
-        anchors.left: win.rightToLeft ? parent.left : undefined
-        anchors.margins: 16
-        implicitWidth: zenRow.implicitWidth + 14
-        implicitHeight: 38
-        cornerRadius: 19
-        opacity: (win.zenMode && backend.playbackRequested && (win.isFullscreen || !backend.homeMode) && !win.modalOpen && (win.hudActive || zenPillHover.hovered))
-                 ? (zenPillHover.hovered ? 1.0 : 0.62) : 0.0
-        visible: opacity > 0.01
-        z: 22
-        Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
-
-        RowLayout {
-            id: zenRow
-            anchors.centerIn: parent
-            spacing: 2
-
-            IconButton {
-                iconName: "eye"
-                iconSize: 15
-                buttonSize: 32
-                circular: true
-                tooltip: qsTr("Show player controls (X)")
-                onClicked: win.toggleZenMode()
-            }
-
-            IconButton {
-                iconName: "home"
-                iconSize: 14
-                buttonSize: 30
-                circular: true
-                tooltip: qsTr("Back to Home — keep playing (H)")
-                onClicked: win.returnHome()
-            }
-
-            IconButton {
-                iconName: "cast"
-                iconSize: 14
-                buttonSize: 30
-                circular: true
-                active: castManager.casting
-                tooltip: qsTr("Cast to TV or screen (C)")
-                onClicked: castSheet.open()
-            }
-
-            IconButton {
-                iconName: win.visibility === Window.FullScreen ? "minimize" : "fullscreen"
-                iconSize: 14
-                buttonSize: 30
-                circular: true
-                tooltip: qsTr("Toggle fullscreen (F)")
-                onClicked: win.toggleFullscreen()
-            }
-        }
-
-        // Top-layer non-blocking hover tracker (placed AFTER child IconButtons so Qt 6
-        // QQuickDeliveryAgent delivers hover here before child MouseAreas).
-        Item {
-            anchors.fill: parent
-            z: 50
-
-            HoverHandler {
-                id: zenPillHover
-                blocking: false
-            }
-        }
-    }
-
-    // 3. Unified Slide-Over Liquid Glass Drawer (Explorer | Channels | Bezz AI — Tier 4 of LiquidNavDock).
-    LiquidGlassDrawer {
-        id: glassDrawer
+    // Minimal & Fullscreen Overlay (strictly active ONLY in minimalPresentation && !modalOpen)
+    MinimalStageOverlay {
+        id: minimalStageOverlay
+        objectName: "minimalStageOverlay"
         anchors.fill: parent
-        z: 25
-        visible: !win.compactShell
-        backdropSource: stage
-        open: liquidDock.drawerOpen && !win.compactShell
-        activeTab: liquidDock.activeDrawerTab
-        pinned: liquidDock.pinnedTier >= 4
-        rightOffset: liquidDock.railWidth + liquidDock.edgeGap + 12
-        onCloseRequested: liquidDock.collapseFromDrawer()
-        onTogglePinRequested: liquidDock.togglePinCurrentTier()
-        onTabSelected: function(tabId) {
-            liquidDock.openToDrawer(tabId)
-        }
-        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
-        onOpenPlaylistEditorRequested: function(channelId) {
-            win.ensureExpandedShell()
-            if (backend.openPlaylistEditor(channelId))
-                playlistEditorSheet.open()
-        }
-        onOpenSharePlaylistRequested: function(channelId) {
-            win.ensureExpandedShell()
-            sharePlaylistSheet.openForChannel(channelId)
-        }
-        onOpenAddPlaylistRequested: { win.ensureExpandedShell(); addSheet.open() }
-        onOpenConsentRequested: { win.ensureExpandedShell(); bezzConsentSheet.open() }
-        onOpenEnrollRequested: { win.ensureExpandedShell(); enrollSheet.open() }
-    }
-
-    // 4. Signature 5-Tier Flowing Stream Right-Side Liquid Glass Navigation Dock (Consistent in EVERY view).
-    LiquidNavDock {
-        id: liquidDock
-        anchors.fill: parent
-        z: 30
-        visible: !win.compactShell && !win.modalOpen
-        backdropSource: stage
-        launchStageActive: win.ambientHomeActive
-        playing: stage.isPlaying
-        typingInDrawer: glassDrawer.typingActive
-        drawerHovered: glassDrawer.hovered
+        z: 20
+        active: win.minimalPresentation && !win.modalOpen
+        minimalMode: win.minimalMode
         fullscreenMode: win.isFullscreen
-        zenMode: win.zenMode
-        onToggleLaunchStageRequested: {
-            if (win.isFullscreen) {
-                win.showNormal()
-                win.ambientHomeActive = true
-            } else {
-                win.ambientHomeActive = !win.ambientHomeActive
-            }
-            win.pokeHud()
-        }
-        onOpenDrawerTabRequested: function(tabId) {
-            win._syncingDock = true
-            if (tabId === "bezz") {
-                bezz.ensureAgentReady()
-                win.drawerOpen = false
-                win.bezzOpen = true
-            } else {
-                win.bezzOpen = false
-                win.drawerOpen = true
-            }
-            win._syncingDock = false
-        }
-        onCloseDrawerRequested: {
-            win._syncingDock = true
-            win.drawerOpen = false
-            win.bezzOpen = false
-            win._syncingDock = false
-        }
-        onOpenCommandPaletteRequested: { win.ensureExpandedShell(); commandPalette.open() }
-        onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
-        onOpenSettingsRequested: { win.ensureExpandedShell(); settingsSheet.open() }
-        onSwitchSkinRequested: function(skinId) {
-            if (skin.setActiveSkinId(skinId))
-                backend.showToast(qsTr("Theme: %1").arg(skin.activeSkinName), "success")
-        }
-    }
-
-    // 6. Monospace "Stats for Nerds" telemetry HUD.
-    StatsOverlay {
-        id: statsOverlay
-        objectName: "statsOverlay"
-        z: 17
+        menuOpen: win.minimalQuickZapOpen
+        menuOpenedByHover: win._minimalQuickZapByHover
+        statsOpen: win.statsOpen
+        isPlaying: stage.isPlaying
+        isBuffering: stage.isBuffering
         backdropSource: stage
-        shown: win.statsOpen && !win.compactShell && !win.bezzOpen
-        anchors.top: parent.top
-        anchors.right: win.rightToLeft ? undefined : parent.right
-        anchors.left: win.rightToLeft ? parent.left : undefined
-        anchors.topMargin: 72
-        anchors.rightMargin: 18
-        anchors.leftMargin: 18
+        zapOsdVisible: win.zapOsdVisible
+        volOsdVisible: win.volOsdVisible
+        seekOsdVisible: win.seekOsdVisible
+        seekOsdText: win.seekOsdText
+        rightToLeft: win.rightToLeft
+        onTogglePlayRequested: win.togglePlayPause()
+        onToggleExpandRequested: win.toggleMinimalMode()
+        onToggleFullscreenRequested: win.toggleFullscreen()
+        onMenuOpenChangedRequested: function(isOpen, byHover) {
+            win.minimalQuickZapOpen = isOpen
+            win._minimalQuickZapByHover = byHover
+        }
     }
 
     // 6b. Floating non-blocking status toasts (parented to Overlay.overlay so toasts appear above open sheets!).
     ToastOverlay {
+        id: toastOverlay
+        objectName: "toastOverlay"
         parent: Basic.Overlay.overlay
         z: 1000
         anchors.top: parent ? parent.top : undefined
         anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
-        anchors.topMargin: 18
+        anchors.topMargin: win.fullAppChromeActive ? 4 : 18
+        compact: win.fullAppChromeActive
+        maxHeight: win.fullAppChromeActive ? Math.max(24, Math.min(38, topChromeBar.expandedHeight - 8)) : 0
         message: backend.toastText
         kind: backend.toastKind
         sequence: backend.toastSeq
@@ -1096,7 +1123,7 @@ Basic.ApplicationWindow {
                 bezz.respondElicitation(elicitationId, action, content)
             }
             onOpenUrlRequested: function(url) {
-                Qt.openUrlExternally(url)
+                backend.openExternalEcosystemUrl(url)
             }
         }
     }
@@ -1901,9 +1928,9 @@ Basic.ApplicationWindow {
                     { key: "/", desc: qsTr("Filter channels") },
                     { key: "F", desc: qsTr("Toggle fullscreen") },
                     { key: "H", desc: qsTr("Back to Home") },
-                    { key: "X", desc: qsTr("Minimize UI / Zen mode") },
+                    { key: "X", desc: qsTr("Toggle minimal player") },
                     { key: "Z", desc: qsTr("Full-bleed fill / aspect fit") },
-                    { key: "P", desc: qsTr("Toggle mini player") },
+                    { key: "P", desc: qsTr("Toggle floating PiP window") },
                     { key: "B", desc: qsTr("Toggle ambient glow") },
                     { key: "I", desc: qsTr("Toggle stream telemetry") },
                     { key: "M", desc: qsTr("Mute or unmute player") },

@@ -20,8 +20,10 @@
     <file>OmarchyUI/VolumeControl.qml</file>
     <file>OmarchyUI/CrossfadeImage.qml</file>
     <file alias="defaults/smart-channels.json">../assets/defaults/smart-channels.json</file>
-    <file>views/LiquidNavDock.qml</file>
-    <file>views/PlayerStageHud.qml</file>
+    <file>views/TopChromeBar.qml</file>
+    <file>views/BottomControlDock.qml</file>
+    <file>views/TopRightChannelMenu.qml</file>
+    <file>views/MinimalStageOverlay.qml</file>
     <file>views/LiquidGlassDrawer.qml</file>
     <file>views/CinemaStage.qml</file>
     <file>views/StatsOverlay.qml</file>

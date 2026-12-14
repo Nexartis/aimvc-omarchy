@@ -9,21 +9,28 @@ Item {
     property string kind: "info" // "info", "success", "error"
     property int sequence: 0
     property bool shown: false
+    property bool compact: false
+    property int maxHeight: 0
 
     readonly property int maxWidth: parent ? Math.max(220, parent.width - 28) : 520
+    readonly property int vPad: compact ? 8 : 16
+    readonly property int naturalHeight: Math.max(compact ? Math.min(38, Tokens.px(34)) : Tokens.px(38),
+                                                  toastRow.implicitHeight + vPad)
 
     implicitWidth: Math.min(toastRow.implicitWidth + 32, maxWidth)
-    implicitHeight: Math.max(Tokens.px(38), toastRow.implicitHeight + 16)
+    implicitHeight: maxHeight > 0 ? Math.min(naturalHeight, maxHeight) : naturalHeight
     visible: opacity > 0.01
     opacity: shown ? 1.0 : 0.0
     transform: Translate {
         y: root.shown ? 0 : -10
         Behavior on y {
+            enabled: !Tokens.reducedMotion
             NumberAnimation { duration: Tokens.durationNormal; easing.type: Easing.OutQuint }
         }
     }
 
     Behavior on opacity {
+        enabled: !Tokens.reducedMotion
         NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic }
     }
 
@@ -75,6 +82,7 @@ Item {
                 font.pixelSize: Tokens.fontBodySmall
                 font.weight: Font.Medium
                 color: theme.foreground
+                verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
             }
         }
