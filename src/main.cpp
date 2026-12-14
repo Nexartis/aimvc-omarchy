@@ -207,6 +207,7 @@ int main(int argc, char *argv[]) {
     CastManager castManager(&backend, !lookMode);
     CreatorUploadManager uploader(&backend);
     LocalVaultManager vault(&backend);
+    bezz.setVaultManager(&vault);
 
     // Automatically record OCME uploads & duplicate-DID detections into the Local Video Vault.
     QObject::connect(&uploader, &CreatorUploadManager::publishResultChanged, &vault, [&uploader, &vault] {

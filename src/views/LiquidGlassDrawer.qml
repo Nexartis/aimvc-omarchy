@@ -1678,6 +1678,7 @@ Item {
                             required property var modelData
                             readonly property bool isPlayingThis: vault.activeVaultPath === modelData.vaultPath
                             readonly property bool isUploaded: !!modelData.isUploaded
+                            readonly property bool isSelectedForShare: vault.selectedPaths.indexOf(modelData.vaultPath) >= 0
                             width: ListView.view.width
                             implicitHeight: 96
                             radius: 11
@@ -1851,6 +1852,32 @@ Item {
 
                                     Rectangle {
                                         implicitHeight: 22
+                                        implicitWidth: selLbl.implicitWidth + 10
+                                        radius: 6
+                                        color: isSelectedForShare ? Qt.rgba(0.55, 0.36, 0.96, 0.28) : Qt.rgba(1, 1, 1, 0.06)
+                                        border.width: 1
+                                        border.color: isSelectedForShare ? "#a78bfa" : Qt.rgba(1, 1, 1, 0.14)
+
+                                        Text {
+                                            id: selLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: isSelectedForShare ? "☑" : "☐"
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: isSelectedForShare ? "#ddd6fe" : theme.secondaryText
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: vault.toggleSelect(modelData.vaultPath)
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        implicitHeight: 22
                                         implicitWidth: togLbl.implicitWidth + 10
                                         radius: 6
                                         color: Qt.rgba(1, 1, 1, 0.06)
@@ -1875,6 +1902,124 @@ Item {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Compact E2EE Share Vault Action Bar (Creator Cubi + Thread Mesh)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: shareVaultCol.implicitHeight + 14
+                        radius: 10
+                        color: Qt.rgba(0.55, 0.36, 0.96, 0.10)
+                        border.width: 1
+                        border.color: Qt.rgba(0.65, 0.54, 0.98, 0.32)
+
+                        ColumnLayout {
+                            id: shareVaultCol
+                            anchors.fill: parent
+                            anchors.margins: 7
+                            spacing: 5
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    radius: 7
+                                    color: (vault.selectedCount > 0 && !vault.shareVaultBusy)
+                                           ? Qt.rgba(0.55, 0.36, 0.96, 0.34)
+                                           : Qt.rgba(1, 1, 1, 0.05)
+                                    border.width: 1
+                                    border.color: (vault.selectedCount > 0 && !vault.shareVaultBusy)
+                                                  ? "#a78bfa"
+                                                  : Qt.rgba(1, 1, 1, 0.12)
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: vault.selectedCount > 0
+                                              ? qsTr("Send %1 to Cubi Vault (E2EE)").arg(vault.selectedCount)
+                                              : qsTr("Select items to Share Vault")
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        color: vault.selectedCount > 0 ? "#ede9fe" : theme.secondaryText
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: vault.selectedCount > 0 && !vault.shareVaultBusy
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: vault.shareSelectedToCubi("", "", "")
+                                    }
+                                }
+
+                                Rectangle {
+                                    implicitHeight: 26
+                                    implicitWidth: pullLbl.implicitWidth + 14
+                                    radius: 7
+                                    color: Qt.rgba(0.22, 0.91, 1.0, 0.14)
+                                    border.width: 1
+                                    border.color: Qt.rgba(0.22, 0.91, 1.0, 0.38)
+
+                                    Text {
+                                        id: pullLbl
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: qsTr("Pull")
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        color: "#38e8ff"
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: !vault.shareVaultBusy
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: vault.pullFromCubi("", "")
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: vault.selectedCount > 0
+                                    implicitHeight: 26
+                                    implicitWidth: clrLbl.implicitWidth + 12
+                                    radius: 7
+                                    color: Qt.rgba(1, 1, 1, 0.06)
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                                    Text {
+                                        id: clrLbl
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: qsTr("Clear")
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        color: theme.secondaryText
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: vault.clearSelection()
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: vault.shareVaultStatus.length > 0 || vault.shareVaultError.length > 0
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: vault.shareVaultError.length > 0 ? vault.shareVaultError : vault.shareVaultStatus
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                color: vault.shareVaultError.length > 0 ? "#fbbf24" : "#c4b5fd"
+                                elide: Text.ElideRight
                             }
                         }
                     }

@@ -736,5 +736,18 @@
   "you@example.com": "dig@eksempel.dk",
   "• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.": "• Allerede i OCME? Indtast din e-mail for at godkende denne Omarchy-maskine én gang — din eksisterende konto og Creator DID forbliver uændrede.",
   "• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*": "• Ny i OCME? Ét klik aktiverer dit Open Commercial Media Ecosystem (OCME) Creator Pass & DID på musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org og cubicube.com — plus en 6-måneders Creator CubiCube®-prøveperiode + .link-domæne.*",
-  "← Playing: %1": "← Playing: %1"
+  "← Playing: %1": "← Playing: %1",
+  "Send %1 to Cubi Vault (E2EE)": "Send %1 til Cubi-boks (E2EE)",
+  "Select items to Share Vault": "Vælg elementer til delingsboks",
+  "Pull": "Hent",
+  "Blocked: Privacy Shield (local_only) is active.": "Blokeret: Privacy Shield (local_only) er aktiv.",
+  "Connect to Omarchy Rocks Ecosystem (Sentinel) to use Share Vault.": "Opret forbindelse til Omarchy Rocks Ecosystem (Sentinel) for at bruge Delingsboks.",
+  "Install the Nexartis Thread Mesh add-on (omarchy-vault) to transfer encrypted bundles.": "Installér Nexartis Thread Mesh-tilføjelsen (omarchy-vault) for at overføre krypterede pakker.",
+  "Encrypting & uploading %1 vault item(s) to Creator Cubi...": "Krypterer og uploader %1 boks-element(er) til Creator Cubi...",
+  "Encrypted bundle uploaded to Creator Cubi": "Krypteret pakke uploadet til Creator Cubi",
+  "Share Vault upload failed": "Upload fra Delingsboks mislykkedes",
+  "Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.": "Installér Nexartis Thread Mesh-tilføjelsen (omarchy-vault) for at hente krypterede pakker.",
+  "Pulling & decrypting waiting Creator Cubi vault bundles...": "Henter og dekrypterer ventende Creator Cubi-bokspakker...",
+  "Vault bundle decrypted into local Vault": "Bokspakke dekrypteret til lokal boks",
+  "Share Vault pull failed": "Hentning fra Delingsboks mislykkedes"
 }

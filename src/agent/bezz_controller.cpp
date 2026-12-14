@@ -14,6 +14,7 @@
 
 #include "backend.h"
 #include "cast/cast_manager.h"
+#include "local_vault_manager.h"
 #include "daemon/rocks_daemon.h"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
 #include "omarchy_kit/agent_mesh/mesh_client.hpp"
@@ -365,6 +366,10 @@ BezzController::~BezzController() {
 
 void BezzController::setCastManager(CastManager *castManager) {
     m_cast = castManager;
+}
+
+void BezzController::setVaultManager(LocalVaultManager *vaultManager) {
+    m_vault = vaultManager;
 }
 
 void BezzController::setSkinManager(SkinManager *skinManager) {
@@ -1298,6 +1303,23 @@ QJsonArray BezzController::mcpToolSpecs() {
              QStringLiteral("Scan approved local Omarchy studio roots (~/Media/djsquircle/sets, ~/Media, ~/Videos, localMediaDir) for finished master videos and auto-create or refresh deterministic Local Studio Smart Channels without touching user playlists."),
              {{QStringLiteral("silent"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
                                                       {QStringLiteral("description"), QStringLiteral("Suppress desktop toast notification (default true)")}}}}),
+        spec(QStringLiteral("bezz_vault_send"),
+             QStringLiteral("Encrypt selected local Vault items (X-Wing + per-chunk AES-256-GCM + SHA-256 Merkle) and upload to the user's Creator Cubi Vault via the Nexartis Thread Mesh add-on. Requires ecosystem Sentinel enrollment, clear Privacy Shield, and explicit ExceptionGate approval."),
+             {{QStringLiteral("paths"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                    {QStringLiteral("description"), QStringLiteral("Optional local Vault file paths to encrypt & upload; defaults to currently selected Vault items")},
+                                                    {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+              {QStringLiteral("cubiDomainId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                           {QStringLiteral("description"), QStringLiteral("Target Creator Cubi domain ID")}}},
+              {QStringLiteral("recipientKid"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                           {QStringLiteral("description"), QStringLiteral("Optional opaque target device/peer X-Wing kid")}}},
+              {QStringLiteral("summaryLabel"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                           {QStringLiteral("description"), QStringLiteral("Short human-readable label (<=160 chars)")}}}}),
+        spec(QStringLiteral("bezz_vault_pull"),
+             QStringLiteral("Pull, verify SHA-256 Merkle root, and decrypt waiting encrypted Share Vault bundles from Creator Cubi into the local Omarchy Vault. Requires clear Privacy Shield and explicit ExceptionGate approval."),
+             {{QStringLiteral("cubiDomainId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                           {QStringLiteral("description"), QStringLiteral("Creator Cubi domain ID")}}},
+              {QStringLiteral("bundleId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                       {QStringLiteral("description"), QStringLiteral("Optional specific bundle_id (vb_...) to pull")}}}}),
     };
 }
 
@@ -2143,6 +2165,49 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         };
     }
 
+    if (toolName == QStringLiteral("bezz_vault_send")) {
+        if (!m_vault)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
+        if (m_vault->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        if (!m_backend->enrolled() || !m_backend->hasCreatorSession())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("ecosystem_enrollment_required")}};
+        const QJsonArray pathsArr = args.value(QStringLiteral("paths")).toArray();
+        if (!pathsArr.isEmpty()) {
+            m_vault->clearSelection();
+            for (const QJsonValue &pv : pathsArr) {
+                const QString p = pv.toString().trimmed();
+                if (!p.isEmpty())
+                    m_vault->toggleSelect(p);
+            }
+        }
+        const bool started = m_vault->shareSelectedToCubi(
+            args.value(QStringLiteral("cubiDomainId")).toString(),
+            args.value(QStringLiteral("recipientKid")).toString(),
+            args.value(QStringLiteral("summaryLabel")).toString());
+        return {
+            {QStringLiteral("ok"), started},
+            {QStringLiteral("selectedCount"), m_vault->selectedCount()},
+            {QStringLiteral("status"), m_vault->shareVaultStatus()},
+            {QStringLiteral("error"), m_vault->shareVaultError()},
+        };
+    }
+
+    if (toolName == QStringLiteral("bezz_vault_pull")) {
+        if (!m_vault)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
+        if (m_vault->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        const bool started = m_vault->pullFromCubi(
+            args.value(QStringLiteral("cubiDomainId")).toString(),
+            args.value(QStringLiteral("bundleId")).toString());
+        return {
+            {QStringLiteral("ok"), started},
+            {QStringLiteral("status"), m_vault->shareVaultStatus()},
+            {QStringLiteral("error"), m_vault->shareVaultError()},
+        };
+    }
+
     if (toolName == QStringLiteral("bezz_list_cast_targets")) {
         if (!m_cast)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}};
@@ -2329,6 +2394,8 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         QStringLiteral("bezz_rate_community_playlist"),
         QStringLiteral("bezz_comment_community_playlist"),
         QStringLiteral("bezz_monitor_community_feed"),
+        QStringLiteral("bezz_vault_send"),
+        QStringLiteral("bezz_vault_pull"),
     };
 
     auto formatAsyncPayload = [](const QJsonObject &payload, bool isError) -> QJsonObject {
@@ -2359,7 +2426,9 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         spec.openWorldHint = kOpenWorld.contains(name);
         spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
                                 || name == QLatin1String("bezz_merge_playlists"));
-        spec.gateTier = (name == QLatin1String("bezz_remove_channel"))
+        spec.gateTier = (name == QLatin1String("bezz_remove_channel")
+                         || name == QLatin1String("bezz_vault_send")
+                         || name == QLatin1String("bezz_vault_pull"))
                             ? GateTier::ExceptionGate
                             : GateTier::AutoAllow;
 
@@ -2433,7 +2502,11 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
                     complete(formatAsyncPayload({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}}, true));
                     return;
                 }
-                if (toolName == QLatin1String("bezz_merge_playlists") && args.value(QStringLiteral("removeSource")).toBool(false)) {
+                const bool requiresExceptionGate =
+                    (toolName == QLatin1String("bezz_merge_playlists") && args.value(QStringLiteral("removeSource")).toBool(false))
+                    || toolName == QLatin1String("bezz_vault_send")
+                    || toolName == QLatin1String("bezz_vault_pull");
+                if (requiresExceptionGate) {
                     if (!gate) {
                         complete(formatAsyncPayload({
                             {QStringLiteral("ok"), false},
@@ -2448,10 +2521,14 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
                         const GateChallenge ch = gate->createChallenge(GateChallengeRequest{
                             GateTier::ExceptionGate,
                             toolName,
-                            QStringLiteral("destructive"),
+                            toolName.startsWith(QLatin1String("bezz_vault_"))
+                                ? QStringLiteral("external_egress")
+                                : QStringLiteral("destructive"),
                             QStringLiteral("personal"),
                             QStringLiteral("mcp.tool:") + toolName,
-                            QStringLiteral("Trusted UI approval required for destructive merge"),
+                            toolName.startsWith(QLatin1String("bezz_vault_"))
+                                ? QStringLiteral("Trusted UI approval required for encrypted Share Vault transfer")
+                                : QStringLiteral("Trusted UI approval required for destructive merge"),
                             args,
                         });
                         self->queueExceptionGateFromActionGate(ch.challengeId, toolName, args);

@@ -32,6 +32,11 @@ class LocalVaultManager : public QObject {
     Q_PROPERTY(QString lastSyncedAt READ lastSyncedAt NOTIFY vaultChanged)
     Q_PROPERTY(QString activeVaultPath READ activeVaultPath NOTIFY activeVideoChanged)
     Q_PROPERTY(QString vaultRootPath READ vaultRootPath CONSTANT)
+    Q_PROPERTY(QStringList selectedPaths READ selectedPaths NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(bool shareVaultBusy READ shareVaultBusy NOTIFY shareVaultStateChanged)
+    Q_PROPERTY(QString shareVaultStatus READ shareVaultStatus NOTIFY shareVaultStateChanged)
+    Q_PROPERTY(QString shareVaultError READ shareVaultError NOTIFY shareVaultStateChanged)
 
 public:
     explicit LocalVaultManager(Backend *backend, QObject *parent = nullptr);
@@ -52,6 +57,14 @@ public:
     QString lastSyncedAt() const { return m_lastSyncedAt; }
     QString activeVaultPath() const { return m_activeVaultPath; }
     QString vaultRootPath() const { return m_vaultRoot; }
+    QStringList selectedPaths() const { return m_selectedPaths; }
+    int selectedCount() const { return m_selectedPaths.size(); }
+    bool shareVaultBusy() const { return m_shareVaultBusy; }
+    QString shareVaultStatus() const { return m_shareVaultStatus; }
+    QString shareVaultError() const { return m_shareVaultError; }
+
+    void setPrivacyLockDir(const QString &lockDir);
+    bool isPrivacyShieldBlockingEgress() const;
 
     Q_INVOKABLE void reloadRegistry();
     Q_INVOKABLE void rescanProjects();
@@ -61,6 +74,15 @@ public:
     Q_INVOKABLE bool setOcmeStatus(const QString &sha256, const QString &status,
                                    const QString &contentDid = {}, const QString &mediaDid = {},
                                    const QString &splitSheetDid = {}, const QStringList &channels = {});
+    Q_INVOKABLE void toggleSelect(const QString &vaultPath);
+    Q_INVOKABLE bool isSelected(const QString &vaultPath) const;
+    Q_INVOKABLE void selectAllVisible();
+    Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE bool shareSelectedToCubi(const QString &cubiDomainId = {},
+                                         const QString &recipientKid = {},
+                                         const QString &summaryLabel = {});
+    Q_INVOKABLE bool pullFromCubi(const QString &cubiDomainId = {}, const QString &bundleId = {});
+    Q_INVOKABLE void abortShareVaultTransfer();
 
     // Automatically called when CreatorUploadManager completes an upload or detects
     // an existing OCME duplicate DID for a local video file.
@@ -74,17 +96,22 @@ signals:
     void rescanningChanged();
     void activeVideoChanged();
     void playbackStarted(const QString &vaultPath);
+    void selectionChanged();
+    void shareVaultStateChanged();
 
 private:
     void setupWatcher();
+    void setupPrivacyShieldWatcher();
     void rebuildFiltered();
     bool writeRegistryAtomic();
     QString resolveSyncToolPath() const;
+    QString resolveVaultCliPath() const;
     void syncVaultSmartPlaylist();
 
     QPointer<Backend> m_backend;
     QString m_vaultRoot;
     QString m_registryPath;
+    QString m_privacyLockDir;
     QJsonObject m_registryDoc;
     QJsonArray m_allVideos;
     QVariantList m_filteredVideos;
@@ -97,8 +124,14 @@ private:
     bool m_rescanning = false;
     QString m_lastSyncedAt;
     QString m_activeVaultPath;
+    QStringList m_selectedPaths;
+    bool m_shareVaultBusy = false;
+    QString m_shareVaultStatus;
+    QString m_shareVaultError;
 
     QFileSystemWatcher m_watcher;
+    QFileSystemWatcher m_shieldWatcher;
     QTimer m_reloadDebounce;
     QPointer<QProcess> m_syncProcess;
+    QPointer<QProcess> m_shareProcess;
 };

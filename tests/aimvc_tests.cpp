@@ -2658,7 +2658,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 27);
+        QCOMPARE(specs.size(), 29);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -4979,7 +4979,7 @@ private slots:
         PeerProvenance callerB = callerA;
         callerB.pid = ::getpid() + 1000;
 
-        // 1. Stateful 2025-11-25 initialize + Mcp-Session-Id + all 27 tools listed.
+        // 1. Stateful 2025-11-25 initialize + Mcp-Session-Id + all 29 tools listed.
         const QJsonObject init25 = daemon.dispatchMcpRpc(
             QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                         {QStringLiteral("id"), 1},
@@ -4996,7 +4996,7 @@ private slots:
                         {QStringLiteral("method"), QStringLiteral("tools/list")},
                         {QStringLiteral("params"), QJsonObject{}}},
             callerA, QString(), sid25);
-        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 27);
+        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 29);
 
         // 2. Stateless 2026-07-28 server/discover (no initialize required).
         const QJsonObject disc26 = daemon.dispatchMcpRpc(
@@ -7462,6 +7462,99 @@ private slots:
             QVERIFY(failBridge.waitForFinished(5000));
             QCOMPARE(failBridge.exitCode(), 1);
         }
+    }
+
+    void shareVaultSelectionShieldAndBezzGates() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString vaultRoot = tmp.filePath(QStringLiteral("vault"));
+        QDir().mkpath(vaultRoot);
+        const QString clipA = vaultRoot + QStringLiteral("/clip_a.mp4");
+        const QString clipB = vaultRoot + QStringLiteral("/clip_b.mp4");
+        for (const QString &p : {clipA, clipB}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("dummy-mp4-data");
+            f.close();
+        }
+        const QJsonObject reg{
+            {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T00:00:00Z")},
+            {QStringLiteral("videos"), QJsonArray{
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("v1")}, {QStringLiteral("sha256"), QStringLiteral("aaa")},
+                            {QStringLiteral("title"), QStringLiteral("Clip A")}, {QStringLiteral("vaultPath"), clipA},
+                            {QStringLiteral("filePath"), clipA}, {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
+                QJsonObject{{QStringLiteral("id"), QStringLiteral("v2")}, {QStringLiteral("sha256"), QStringLiteral("bbb")},
+                            {QStringLiteral("title"), QStringLiteral("Clip B")}, {QStringLiteral("vaultPath"), clipB},
+                            {QStringLiteral("filePath"), clipB}, {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
+            }},
+        };
+        {
+            QFile rf(vaultRoot + QStringLiteral("/vault-registry.json"));
+            QVERIFY(rf.open(QIODevice::WriteOnly));
+            rf.write(QJsonDocument(reg).toJson());
+        }
+
+        const QByteArray prevVaultEnv = qgetenv("OMARCHY_VAULT_ROOT");
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.toUtf8());
+        auto restoreEnv = qScopeGuard([&]() {
+            if (prevVaultEnv.isNull())
+                qunsetenv("OMARCHY_VAULT_ROOT");
+            else
+                qputenv("OMARCHY_VAULT_ROOT", prevVaultEnv);
+        });
+
+        LocalVaultManager vault(nullptr);
+        QCOMPARE(vault.totalCount(), 2);
+        QCOMPARE(vault.selectedCount(), 0);
+
+        vault.toggleSelect(clipA);
+        QCOMPARE(vault.selectedCount(), 1);
+        QVERIFY(vault.isSelected(clipA));
+        QVERIFY(!vault.isSelected(clipB));
+
+        vault.selectAllVisible();
+        QCOMPARE(vault.selectedCount(), 2);
+        QVERIFY(vault.isSelected(clipB));
+
+        // Active local_only Privacy Shield lock must fail-closed before any transfer starts.
+        const QString lockDir = tmp.filePath(QStringLiteral("privacy-locks"));
+        QDir().mkpath(lockDir);
+        ::chmod(lockDir.toUtf8().constData(), 0700);
+        vault.setPrivacyLockDir(lockDir);
+        QVERIFY(!vault.isPrivacyShieldBlockingEgress());
+
+        OmarchyKit::AgentMesh::PrivacyShieldLock shieldLock(lockDir);
+        QString shieldErr;
+        QVERIFY2(shieldLock.acquire(QStringLiteral("vault-test-shield"),
+                                    QStringLiteral("ctx-vault-test"),
+                                    OmarchyKit::Core::PrivacyTier::LocalOnly,
+                                    &shieldErr),
+                 qPrintable(shieldErr));
+        QVERIFY(vault.isPrivacyShieldBlockingEgress());
+        QVERIFY(!vault.shareSelectedToCubi(QStringLiteral("dom_test"), QStringLiteral("kid_test")));
+        QVERIFY(vault.shareVaultError().contains(QStringLiteral("Privacy Shield"), Qt::CaseInsensitive));
+        QVERIFY(!vault.pullFromCubi(QStringLiteral("dom_test")));
+
+        vault.clearSelection();
+        QCOMPARE(vault.selectedCount(), 0);
+
+        // Verify ShareVideoSheet defaults to private-by-default (shareWithShowrunners: false).
+        QFile sheetFile(QStringLiteral(":/views/ShareVideoSheet.qml"));
+        QVERIFY(sheetFile.open(QIODevice::ReadOnly));
+        const QString sheetSrc = QString::fromUtf8(sheetFile.readAll());
+        QVERIFY(sheetSrc.contains(QStringLiteral("property bool shareWithShowrunners: false")));
+
+        // Verify Bezz MCP tool registry includes bezz_vault_send & bezz_vault_pull and refuses under Privacy Shield.
+        Backend backend;
+        BezzController bezz(&backend);
+        bezz.setVaultManager(&vault);
+        const QJsonObject sendRes = bezz.invokeMcpTool(
+            QStringLiteral("bezz_vault_send"),
+            QJsonObject{{QStringLiteral("paths"), QJsonArray{clipA}}, {QStringLiteral("cubiDomainId"), QStringLiteral("dom_test")}});
+        QVERIFY(!sendRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(sendRes.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
+        shieldLock.release();
+        QVERIFY(!vault.isPrivacyShieldBlockingEgress());
     }
 };
 

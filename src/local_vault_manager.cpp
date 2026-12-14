@@ -6,10 +6,12 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include "backend.h"
 #include "connectors/content_connector.h"
+#include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 
 namespace {
 
@@ -49,6 +51,7 @@ LocalVaultManager::LocalVaultManager(Backend *backend, QObject *parent)
     connect(&m_reloadDebounce, &QTimer::timeout, this, &LocalVaultManager::reloadRegistry);
 
     setupWatcher();
+    setupPrivacyShieldWatcher();
     reloadRegistry();
 }
 
@@ -443,4 +446,230 @@ void LocalVaultManager::recordOcmeUploadByFileOrHash(const QString &sha256, cons
             return;
         }
     }
+}
+
+void LocalVaultManager::setPrivacyLockDir(const QString &lockDir) {
+    m_privacyLockDir = lockDir.trimmed();
+    setupPrivacyShieldWatcher();
+}
+
+void LocalVaultManager::setupPrivacyShieldWatcher() {
+    if (!m_shieldWatcher.directories().isEmpty())
+        m_shieldWatcher.removePaths(m_shieldWatcher.directories());
+    const QString lockDir = m_privacyLockDir.isEmpty()
+        ? OmarchyKit::AgentMesh::PrivacyShieldLock::defaultLockDir()
+        : m_privacyLockDir;
+    if (QFileInfo::exists(lockDir))
+        m_shieldWatcher.addPath(lockDir);
+    disconnect(&m_shieldWatcher, nullptr, this, nullptr);
+    connect(&m_shieldWatcher, &QFileSystemWatcher::directoryChanged, this, [this]() {
+        if (m_shareVaultBusy && isPrivacyShieldBlockingEgress())
+            abortShareVaultTransfer();
+    });
+}
+
+bool LocalVaultManager::isPrivacyShieldBlockingEgress() const {
+    const auto insp = OmarchyKit::AgentMesh::PrivacyShieldLock::inspectLockDir(
+        m_privacyLockDir, /*unlinkStale=*/false);
+    if (insp.dirInvalidOrUnreadable)
+        return true;
+    for (const auto &lk : insp.activeLocks) {
+        const auto tier = OmarchyKit::Core::parsePrivacyTier(lk.tier);
+        if (tier == OmarchyKit::Core::PrivacyTier::LocalOnly)
+            return true;
+    }
+    return false;
+}
+
+void LocalVaultManager::toggleSelect(const QString &vaultPath) {
+    const QString clean = vaultPath.trimmed();
+    if (clean.isEmpty())
+        return;
+    const int idx = m_selectedPaths.indexOf(clean);
+    if (idx >= 0)
+        m_selectedPaths.removeAt(idx);
+    else
+        m_selectedPaths.append(clean);
+    emit selectionChanged();
+}
+
+bool LocalVaultManager::isSelected(const QString &vaultPath) const {
+    return m_selectedPaths.contains(vaultPath.trimmed());
+}
+
+void LocalVaultManager::selectAllVisible() {
+    m_selectedPaths.clear();
+    for (const QVariant &v : m_filteredVideos) {
+        const QString vp = v.toMap().value(QStringLiteral("vaultPath")).toString().trimmed();
+        if (!vp.isEmpty() && !m_selectedPaths.contains(vp))
+            m_selectedPaths.append(vp);
+    }
+    emit selectionChanged();
+}
+
+void LocalVaultManager::clearSelection() {
+    if (m_selectedPaths.isEmpty())
+        return;
+    m_selectedPaths.clear();
+    emit selectionChanged();
+}
+
+QString LocalVaultManager::resolveVaultCliPath() const {
+    const QString envPath = qEnvironmentVariable("OMARCHY_VAULT_CLI").trimmed();
+    if (!envPath.isEmpty() && QFileInfo::exists(envPath))
+        return envPath;
+    const QString localBin = QDir::homePath() + QStringLiteral("/.local/bin/omarchy-vault");
+    if (QFileInfo::exists(localBin))
+        return localBin;
+    return QStandardPaths::findExecutable(QStringLiteral("omarchy-vault"));
+}
+
+void LocalVaultManager::abortShareVaultTransfer() {
+    if (m_shareProcess) {
+        m_shareProcess->kill();
+        m_shareProcess->deleteLater();
+        m_shareProcess = nullptr;
+    }
+    if (m_shareVaultBusy) {
+        m_shareVaultBusy = false;
+        m_shareVaultError = QStringLiteral("Transfer aborted (Privacy Shield active or canceled)");
+        m_shareVaultStatus.clear();
+        emit shareVaultStateChanged();
+    }
+}
+
+bool LocalVaultManager::shareSelectedToCubi(const QString &cubiDomainId,
+                                            const QString &recipientKid,
+                                            const QString &summaryLabel) {
+    if (m_shareVaultBusy || m_selectedPaths.isEmpty())
+        return false;
+    // Fail-closed Privacy Shield guard before any network egress.
+    if (isPrivacyShieldBlockingEgress()) {
+        m_shareVaultError = tr("Blocked: Privacy Shield (local_only) is active.");
+        m_shareVaultStatus.clear();
+        emit shareVaultStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_shareVaultError, QStringLiteral("warning"));
+        return false;
+    }
+    // Ecosystem playlist-hub / Sentinel enrollment gate.
+    if (m_backend && (!m_backend->enrolled() || !m_backend->hasCreatorSession())) {
+        m_shareVaultError = tr("Connect to Omarchy Rocks Ecosystem (Sentinel) to use Share Vault.");
+        m_shareVaultStatus.clear();
+        emit shareVaultStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_shareVaultError, QStringLiteral("warning"));
+        return false;
+    }
+
+    const QString cli = resolveVaultCliPath();
+    if (cli.isEmpty()) {
+        m_shareVaultError = tr("Install the Nexartis Thread Mesh add-on (omarchy-vault) to transfer encrypted bundles.");
+        m_shareVaultStatus.clear();
+        emit shareVaultStateChanged();
+        if (m_backend)
+            m_backend->showToast(m_shareVaultError, QStringLiteral("info"));
+        return false;
+    }
+
+    QStringList args{QStringLiteral("send")};
+    if (!cubiDomainId.trimmed().isEmpty())
+        args << QStringLiteral("--domain-id") << cubiDomainId.trimmed();
+    if (!recipientKid.trimmed().isEmpty())
+        args << QStringLiteral("--recipient-kid") << recipientKid.trimmed();
+    if (!summaryLabel.trimmed().isEmpty())
+        args << QStringLiteral("--label") << summaryLabel.trimmed().left(160);
+    if (!m_privacyLockDir.isEmpty())
+        args << QStringLiteral("--privacy-lock-dir") << m_privacyLockDir;
+    for (const QString &p : m_selectedPaths)
+        args << p;
+
+    m_shareVaultBusy = true;
+    m_shareVaultError.clear();
+    m_shareVaultStatus = tr("Encrypting & uploading %1 vault item(s) to Creator Cubi...").arg(m_selectedPaths.size());
+    emit shareVaultStateChanged();
+
+    auto *proc = new QProcess(this);
+    m_shareProcess = proc;
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                proc->deleteLater();
+                if (m_shareProcess == proc)
+                    m_shareProcess = nullptr;
+                m_shareVaultBusy = false;
+                if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                    m_shareVaultStatus = out.isEmpty() ? tr("Encrypted bundle uploaded to Creator Cubi") : out.left(140);
+                    m_shareVaultError.clear();
+                    clearSelection();
+                    if (m_backend)
+                        m_backend->showToast(m_shareVaultStatus, QStringLiteral("success"));
+                } else {
+                    m_shareVaultStatus.clear();
+                    m_shareVaultError = err.isEmpty() ? tr("Share Vault upload failed") : err.left(160);
+                    if (m_backend)
+                        m_backend->showToast(m_shareVaultError, QStringLiteral("warning"));
+                }
+                emit shareVaultStateChanged();
+            });
+    proc->start(cli, args);
+    return true;
+}
+
+bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString &bundleId) {
+    if (m_shareVaultBusy)
+        return false;
+    if (isPrivacyShieldBlockingEgress()) {
+        m_shareVaultError = tr("Blocked: Privacy Shield (local_only) is active.");
+        m_shareVaultStatus.clear();
+        emit shareVaultStateChanged();
+        return false;
+    }
+    const QString cli = resolveVaultCliPath();
+    if (cli.isEmpty()) {
+        m_shareVaultError = tr("Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.");
+        emit shareVaultStateChanged();
+        return false;
+    }
+
+    QStringList args{QStringLiteral("pull"), QStringLiteral("--dest"), m_vaultRoot + QStringLiteral("/incoming")};
+    if (!cubiDomainId.trimmed().isEmpty())
+        args << QStringLiteral("--domain-id") << cubiDomainId.trimmed();
+    if (!bundleId.trimmed().isEmpty())
+        args << QStringLiteral("--bundle-id") << bundleId.trimmed();
+    if (!m_privacyLockDir.isEmpty())
+        args << QStringLiteral("--privacy-lock-dir") << m_privacyLockDir;
+
+    m_shareVaultBusy = true;
+    m_shareVaultError.clear();
+    m_shareVaultStatus = tr("Pulling & decrypting waiting Creator Cubi vault bundles...");
+    emit shareVaultStateChanged();
+
+    auto *proc = new QProcess(this);
+    m_shareProcess = proc;
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+                const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                proc->deleteLater();
+                if (m_shareProcess == proc)
+                    m_shareProcess = nullptr;
+                m_shareVaultBusy = false;
+                if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                    m_shareVaultStatus = out.isEmpty() ? tr("Vault bundle decrypted into local Vault") : out.left(140);
+                    m_shareVaultError.clear();
+                    rescanProjects();
+                    if (m_backend)
+                        m_backend->showToast(m_shareVaultStatus, QStringLiteral("success"));
+                } else {
+                    m_shareVaultStatus.clear();
+                    m_shareVaultError = err.isEmpty() ? tr("Share Vault pull failed") : err.left(160);
+                    if (m_backend)
+                        m_backend->showToast(m_shareVaultError, QStringLiteral("warning"));
+                }
+                emit shareVaultStateChanged();
+            });
+    proc->start(cli, args);
+    return true;
 }

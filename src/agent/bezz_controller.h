@@ -28,6 +28,7 @@
 
 class Backend;
 class CastManager;
+class LocalVaultManager;
 class QQuickWindow;
 class SkinManager;
 
@@ -98,6 +99,7 @@ public:
     ~BezzController() override;
 
     void setCastManager(CastManager *castManager);
+    void setVaultManager(LocalVaultManager *vaultManager);
     void setSkinManager(SkinManager *skinManager);
     void setTrustedUiWindow(QQuickWindow *window, bool forceTrustedInTests = false);
     void setMeshSocketPath(const QString &socketPath);
@@ -267,6 +269,7 @@ private:
     AppIdentity m_identity;
     QPointer<Backend> m_backend;
     QPointer<CastManager> m_cast;
+    QPointer<LocalVaultManager> m_vault;
     QPointer<SkinManager> m_skin;
     QPointer<QQuickWindow> m_trustedUiWindow;
     bool m_forceTrustedUiInTests = false;

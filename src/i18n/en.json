@@ -736,5 +736,18 @@
   "you@example.com": "you@example.com",
   "• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.": "• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.",
   "• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*": "• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*",
-  "← Playing: %1": "← Playing: %1"
+  "← Playing: %1": "← Playing: %1",
+  "Send %1 to Cubi Vault (E2EE)": "Send %1 to Cubi Vault (E2EE)",
+  "Select items to Share Vault": "Select items to Share Vault",
+  "Pull": "Pull",
+  "Blocked: Privacy Shield (local_only) is active.": "Blocked: Privacy Shield (local_only) is active.",
+  "Connect to Omarchy Rocks Ecosystem (Sentinel) to use Share Vault.": "Connect to Omarchy Rocks Ecosystem (Sentinel) to use Share Vault.",
+  "Install the Nexartis Thread Mesh add-on (omarchy-vault) to transfer encrypted bundles.": "Install the Nexartis Thread Mesh add-on (omarchy-vault) to transfer encrypted bundles.",
+  "Encrypting & uploading %1 vault item(s) to Creator Cubi...": "Encrypting & uploading %1 vault item(s) to Creator Cubi...",
+  "Encrypted bundle uploaded to Creator Cubi": "Encrypted bundle uploaded to Creator Cubi",
+  "Share Vault upload failed": "Share Vault upload failed",
+  "Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.": "Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.",
+  "Pulling & decrypting waiting Creator Cubi vault bundles...": "Pulling & decrypting waiting Creator Cubi vault bundles...",
+  "Vault bundle decrypted into local Vault": "Vault bundle decrypted into local Vault",
+  "Share Vault pull failed": "Share Vault pull failed"
 }
