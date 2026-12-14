@@ -1303,6 +1303,16 @@ QJsonArray BezzController::mcpToolSpecs() {
              QStringLiteral("Scan approved local Omarchy studio roots (~/Media/djsquircle/sets, ~/Media, ~/Videos, localMediaDir) for finished master videos and auto-create or refresh deterministic Local Studio Smart Channels without touching user playlists."),
              {{QStringLiteral("silent"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
                                                       {QStringLiteral("description"), QStringLiteral("Suppress desktop toast notification (default true)")}}}}),
+        spec(QStringLiteral("bezz_vault_list"),
+             QStringLiteral("List and filter locally indexed Omarchy Vault videos (read-only) with SHA-256, project, duration, resolution, and OCME upload status so agents can curate clips before Share Vault transfers."),
+             {{QStringLiteral("filterMode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional filter: all, not_uploaded, or uploaded")}}},
+              {QStringLiteral("project"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"), QStringLiteral("Optional exact project slug filter (e.g. dj-squircle-sets, voyager-suite)")}}},
+              {QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                    {QStringLiteral("description"), QStringLiteral("Optional case-insensitive substring or SHA-256 prefix filter")}}},
+              {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                                    {QStringLiteral("description"), QStringLiteral("Maximum items to return (1-100, default 25)")}}}}),
         spec(QStringLiteral("bezz_vault_send"),
              QStringLiteral("Encrypt selected local Vault items (X-Wing + per-chunk AES-256-GCM + SHA-256 Merkle) and upload to the user's Creator Cubi Vault via the Nexartis Thread Mesh add-on. Requires ecosystem Sentinel enrollment, clear Privacy Shield, and explicit ExceptionGate approval."),
              {{QStringLiteral("paths"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
@@ -2165,6 +2175,17 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         };
     }
 
+    if (toolName == QStringLiteral("bezz_vault_list")) {
+        if (!m_vault)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
+        const int limit = args.contains(QStringLiteral("limit")) ? args.value(QStringLiteral("limit")).toInt(25) : 25;
+        return m_vault->queryVideosForMcp(
+            args.value(QStringLiteral("filterMode")).toString(),
+            args.value(QStringLiteral("project")).toString(),
+            args.value(QStringLiteral("query")).toString(),
+            limit);
+    }
+
     if (toolName == QStringLiteral("bezz_vault_send")) {
         if (!allowSafeWrite())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
@@ -2394,6 +2415,7 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
         QStringLiteral("bezz_list_cast_targets"),
+        QStringLiteral("bezz_vault_list"),
     };
     static const QSet<QString> kOpenWorld{
         QStringLiteral("bezz_search_sources"),

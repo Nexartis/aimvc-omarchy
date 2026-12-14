@@ -1,5 +1,6 @@
 #include "local_vault_manager.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -40,6 +41,22 @@ bool isSafeCliId(const QString &value, int maxLen = 128) {
             return false;
     }
     return true;
+}
+
+bool isSafeCliUrl(const QString &value) {
+    if (!isSafeCliScalar(value, 2048))
+        return false;
+    const QUrl url(value.trimmed());
+    if (!url.isValid() || !url.userInfo().isEmpty() || url.hasFragment())
+        return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("https"))
+        return !url.host().isEmpty();
+    if (scheme == QLatin1String("http")) {
+        const QString h = url.host().toLower();
+        return h == QLatin1String("127.0.0.1") || h == QLatin1String("localhost") || h == QLatin1String("::1");
+    }
+    return false;
 }
 
 QString formatDurationShort(double sec) {
@@ -209,6 +226,12 @@ void LocalVaultManager::rebuildFiltered() {
 }
 
 QString LocalVaultManager::resolveSyncToolPath() const {
+    const QString appDirCandidate = QCoreApplication::applicationDirPath() + QStringLiteral("/omarchy-vault-sync");
+    if (QFileInfo::exists(appDirCandidate))
+        return appDirCandidate;
+    const QString pathExe = QStandardPaths::findExecutable(QStringLiteral("omarchy-vault-sync"));
+    if (!pathExe.isEmpty())
+        return pathExe;
     const QStringList candidates = {
         QDir::homePath() + QStringLiteral("/.local/bin/omarchy-vault-sync"),
         QDir::homePath() + QStringLiteral("/Work/mvc-omarchy-tv/aimvc-omarchy/scripts/omarchy-vault-sync.py"),
@@ -648,6 +671,12 @@ bool LocalVaultManager::shareSelectedToCubi(const QString &cubiDomainId,
         return false;
 
     QStringList args{QStringLiteral("send")};
+    const QString cubiUrl = qEnvironmentVariable("OMARCHY_CUBI_URL").trimmed();
+    if (!cubiUrl.isEmpty() && isSafeCliUrl(cubiUrl))
+        args << QStringLiteral("--cubi-url") << cubiUrl;
+    const QString relayUrl = qEnvironmentVariable("OMARCHY_PLAYLISTS_API_URL").trimmed();
+    if (!relayUrl.isEmpty() && isSafeCliUrl(relayUrl))
+        args << QStringLiteral("--relay-url") << relayUrl;
     if (!cubiDomainId.trimmed().isEmpty()) {
         if (!isSafeCliId(cubiDomainId)) {
             m_shareVaultError = tr("Share Vault upload failed");
@@ -734,6 +763,14 @@ bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString 
     }
 
     QStringList args{QStringLiteral("pull"), QStringLiteral("--dest"), m_vaultRoot + QStringLiteral("/incoming")};
+    const QString cubiUrl = qEnvironmentVariable("OMARCHY_CUBI_URL").trimmed();
+    if (!cubiUrl.isEmpty() && isSafeCliUrl(cubiUrl))
+        args << QStringLiteral("--cubi-url") << cubiUrl;
+    const QString envKeyPath = qEnvironmentVariable("OMARCHY_VAULT_XWING_KEY_PATH").trimmed();
+    const QString defaultKeyPath = QDir::homePath() + QStringLiteral("/.config/omarchy-rocks/vault-xwing.key.json");
+    const QString effectiveKeyPath = !envKeyPath.isEmpty() ? envKeyPath : (QFileInfo::exists(defaultKeyPath) ? defaultKeyPath : QString());
+    if (!effectiveKeyPath.isEmpty() && isSafeCliScalar(effectiveKeyPath, 512))
+        args << QStringLiteral("--key") << effectiveKeyPath;
     if (!cubiDomainId.trimmed().isEmpty()) {
         if (!isSafeCliId(cubiDomainId)) {
             m_shareVaultError = tr("Share Vault pull failed");
@@ -749,7 +786,10 @@ bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString 
             return false;
         }
         const QString ptrCandidate = m_vaultRoot + QStringLiteral("/pointers/") + bundleId.trimmed() + QStringLiteral(".json");
-        args << QStringLiteral("--pointer") << ptrCandidate;
+        if (QFileInfo::exists(ptrCandidate))
+            args << QStringLiteral("--pointer") << ptrCandidate;
+        else
+            args << QStringLiteral("--bundle-id") << bundleId.trimmed();
     }
     if (!m_privacyLockDir.isEmpty())
         args << QStringLiteral("--privacy-lock-dir") << m_privacyLockDir;
@@ -785,4 +825,73 @@ bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString 
             });
     proc->start(cli, args);
     return true;
+}
+
+QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode,
+                                                 const QString &project,
+                                                 const QString &query,
+                                                 int limit) {
+    if (m_allVideos.isEmpty() && QFileInfo::exists(m_registryPath))
+        reloadRegistry();
+
+    const QString normMode = filterMode.trimmed().toLower();
+    const QString normProject = project.trimmed().toLower();
+    const QString normQuery = query.trimmed().toLower();
+    const int cappedLimit = qBound(1, limit, 100);
+
+    QJsonArray items;
+    int matchedTotal = 0;
+    for (const QJsonValue &v : m_allVideos) {
+        const QJsonObject obj = v.toObject();
+        const QString status = obj.value(QStringLiteral("ocmeStatus")).toString(QStringLiteral("not_uploaded"));
+        if (normMode == QLatin1String("uploaded") && status != QLatin1String("uploaded"))
+            continue;
+        if (normMode == QLatin1String("not_uploaded") && status == QLatin1String("uploaded"))
+            continue;
+
+        const QString proj = obj.value(QStringLiteral("project")).toString();
+        if (!normProject.isEmpty() && proj.toLower() != normProject)
+            continue;
+
+        const QString title = obj.value(QStringLiteral("title")).toString();
+        const QString sha = obj.value(QStringLiteral("sha256")).toString();
+        if (!normQuery.isEmpty()
+            && !title.toLower().contains(normQuery)
+            && !proj.toLower().contains(normQuery)
+            && !sha.toLower().startsWith(normQuery)) {
+            continue;
+        }
+
+        ++matchedTotal;
+        if (items.size() >= cappedLimit)
+            continue;
+
+        const QString vp = resolvePlayableVaultPath(obj);
+        items.append(QJsonObject{
+            {QStringLiteral("title"), title},
+            {QStringLiteral("project"), proj},
+            {QStringLiteral("sha256"), sha},
+            {QStringLiteral("vaultPath"), vp},
+            {QStringLiteral("filePath"), obj.value(QStringLiteral("filePath")).toString()},
+            {QStringLiteral("durationSec"), obj.value(QStringLiteral("durationSec")).toDouble()},
+            {QStringLiteral("width"), obj.value(QStringLiteral("width")).toInt()},
+            {QStringLiteral("height"), obj.value(QStringLiteral("height")).toInt()},
+            {QStringLiteral("sizeBytes"), obj.value(QStringLiteral("sizeBytes")).toInteger()},
+            {QStringLiteral("ocmeStatus"), status},
+            {QStringLiteral("ocmeContentDid"), obj.value(QStringLiteral("ocmeContentDid")).toString()},
+            {QStringLiteral("selected"), isSelected(vp)},
+        });
+    }
+
+    return QJsonObject{
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("vaultRoot"), m_vaultRoot},
+        {QStringLiteral("lastSyncedAt"), m_lastSyncedAt},
+        {QStringLiteral("totalCount"), m_totalCount},
+        {QStringLiteral("uploadedCount"), m_uploadedCount},
+        {QStringLiteral("notUploadedCount"), m_notUploadedCount},
+        {QStringLiteral("matchedCount"), matchedTotal},
+        {QStringLiteral("returnedCount"), static_cast<int>(items.size())},
+        {QStringLiteral("items"), items},
+    };
 }

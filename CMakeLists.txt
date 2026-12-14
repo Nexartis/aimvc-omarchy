@@ -216,6 +216,7 @@ set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM
 
 include(GNUInstallDirs)
 install(TARGETS omarchy-rocks RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS scripts/omarchy-vault-sync.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME omarchy-vault-sync)
 install(CODE "
   set(_bin_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
   foreach(_alias aimvc aimvc-omarchy)

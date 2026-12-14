@@ -2658,7 +2658,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 29);
+        QCOMPARE(specs.size(), 30);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -4979,7 +4979,7 @@ private slots:
         PeerProvenance callerB = callerA;
         callerB.pid = ::getpid() + 1000;
 
-        // 1. Stateful 2025-11-25 initialize + Mcp-Session-Id + all 29 tools listed.
+        // 1. Stateful 2025-11-25 initialize + Mcp-Session-Id + all 30 tools listed.
         const QJsonObject init25 = daemon.dispatchMcpRpc(
             QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                         {QStringLiteral("id"), 1},
@@ -4996,7 +4996,7 @@ private slots:
                         {QStringLiteral("method"), QStringLiteral("tools/list")},
                         {QStringLiteral("params"), QJsonObject{}}},
             callerA, QString(), sid25);
-        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 29);
+        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 30);
 
         // 2. Stateless 2026-07-28 server/discover (no initialize required).
         const QJsonObject disc26 = daemon.dispatchMcpRpc(
@@ -7481,10 +7481,12 @@ private slots:
             {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T00:00:00Z")},
             {QStringLiteral("videos"), QJsonArray{
                 QJsonObject{{QStringLiteral("id"), QStringLiteral("v1")}, {QStringLiteral("sha256"), QStringLiteral("aaa")},
-                            {QStringLiteral("title"), QStringLiteral("Clip A")}, {QStringLiteral("vaultPath"), clipA},
+                            {QStringLiteral("title"), QStringLiteral("Clip A")}, {QStringLiteral("project"), QStringLiteral("voyager-suite")},
+                            {QStringLiteral("vaultPath"), clipA},
                             {QStringLiteral("filePath"), clipA}, {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
                 QJsonObject{{QStringLiteral("id"), QStringLiteral("v2")}, {QStringLiteral("sha256"), QStringLiteral("bbb")},
-                            {QStringLiteral("title"), QStringLiteral("Clip B")}, {QStringLiteral("vaultPath"), clipB},
+                            {QStringLiteral("title"), QStringLiteral("Clip B")}, {QStringLiteral("project"), QStringLiteral("dj-squircle-sets")},
+                            {QStringLiteral("vaultPath"), clipB},
                             {QStringLiteral("filePath"), clipB}, {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
             }},
         };
@@ -7549,12 +7551,25 @@ private slots:
         const QString sheetSrc = QString::fromUtf8(sheetFile.readAll());
         QVERIFY(sheetSrc.contains(QStringLiteral("property bool shareWithShowrunners: false")));
 
-        // Verify Bezz MCP tool registry includes bezz_vault_send & bezz_vault_pull,
-        // refuses under observe mode (allowSafeWrite), and refuses under Privacy Shield in copilot mode.
+        // Verify Bezz MCP tool registry includes bezz_vault_list, bezz_vault_send & bezz_vault_pull,
+        // allows read-only bezz_vault_list even in observe mode, refuses writes under observe mode
+        // (allowSafeWrite), and refuses egress under Privacy Shield in codrive mode.
         Backend backend;
         BezzController bezz(&backend);
         bezz.setVaultManager(&vault);
         bezz.setDrivingMode(QStringLiteral("observe"));
+
+        const QJsonObject listRes = bezz.invokeMcpTool(
+            QStringLiteral("bezz_vault_list"),
+            QJsonObject{{QStringLiteral("filterMode"), QStringLiteral("not_uploaded")},
+                        {QStringLiteral("project"), QStringLiteral("voyager-suite")},
+                        {QStringLiteral("limit"), 10}});
+        QVERIFY(listRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(listRes.value(QStringLiteral("returnedCount")).toInt(), 1);
+        QCOMPARE(listRes.value(QStringLiteral("items")).toArray().at(0).toObject().value(QStringLiteral("title")).toString(),
+                 QStringLiteral("Clip A"));
+        QCOMPARE(vault.filterMode(), QStringLiteral("all"));
+
         const QJsonObject observeRes = bezz.invokeMcpTool(
             QStringLiteral("bezz_vault_send"),
             QJsonObject{{QStringLiteral("paths"), QJsonArray{clipA}}, {QStringLiteral("cubiDomainId"), QStringLiteral("dom_test")}});

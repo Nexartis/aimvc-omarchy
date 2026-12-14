@@ -84,6 +84,12 @@ public:
     Q_INVOKABLE bool pullFromCubi(const QString &cubiDomainId = {}, const QString &bundleId = {});
     Q_INVOKABLE void abortShareVaultTransfer();
 
+    // Read-only MCP query helper (never mutates UI filterMode, searchQuery, or selection).
+    QJsonObject queryVideosForMcp(const QString &filterMode = {},
+                                  const QString &project = {},
+                                  const QString &query = {},
+                                  int limit = 25);
+
     // Automatically called when CreatorUploadManager completes an upload or detects
     // an existing OCME duplicate DID for a local video file.
     void recordOcmeUploadByFileOrHash(const QString &sha256, const QString &filePath,
