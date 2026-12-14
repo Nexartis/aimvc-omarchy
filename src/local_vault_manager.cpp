@@ -1,0 +1,446 @@
+#include "local_vault_manager.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QUrl>
+
+#include "backend.h"
+#include "connectors/content_connector.h"
+
+namespace {
+
+constexpr auto kVaultPlaylistId = "smart-local-omarchy-vault";
+
+QString formatDurationShort(double sec) {
+    const int total = qMax(0, qRound(sec));
+    const int m = total / 60;
+    const int s = total % 60;
+    return QStringLiteral("%1:%2").arg(m).arg(s, 2, 10, QLatin1Char('0'));
+}
+
+QString formatSizeMb(qint64 bytes) {
+    if (bytes <= 0)
+        return QString();
+    const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+    return QStringLiteral("%1 MB").arg(mb, 0, 'f', mb >= 10.0 ? 1 : 2);
+}
+
+QString resolvePlayableVaultPath(const QJsonObject &obj) {
+    const QString vp = obj.value(QStringLiteral("vaultPath")).toString().trimmed();
+    if (!vp.isEmpty() && QFileInfo::exists(vp))
+        return vp;
+    return obj.value(QStringLiteral("filePath")).toString().trimmed();
+}
+
+} // namespace
+
+LocalVaultManager::LocalVaultManager(Backend *backend, QObject *parent)
+    : QObject(parent), m_backend(backend) {
+    const QString envRoot = qEnvironmentVariable("OMARCHY_VAULT_ROOT").trimmed();
+    m_vaultRoot = envRoot.isEmpty() ? (QDir::homePath() + QStringLiteral("/Media/omarchy-vault")) : envRoot;
+    m_registryPath = m_vaultRoot + QStringLiteral("/vault-registry.json");
+
+    m_reloadDebounce.setSingleShot(true);
+    m_reloadDebounce.setInterval(200);
+    connect(&m_reloadDebounce, &QTimer::timeout, this, &LocalVaultManager::reloadRegistry);
+
+    setupWatcher();
+    reloadRegistry();
+}
+
+void LocalVaultManager::setupWatcher() {
+    QDir().mkpath(m_vaultRoot);
+    if (!m_watcher.directories().contains(m_vaultRoot))
+        m_watcher.addPath(m_vaultRoot);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+        m_reloadDebounce.start();
+    });
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &) {
+        m_reloadDebounce.start();
+    });
+}
+
+void LocalVaultManager::setFilterMode(const QString &mode) {
+    const QString norm = mode.trimmed().toLower();
+    QString next = QStringLiteral("all");
+    if (norm == QStringLiteral("not_uploaded") || norm == QStringLiteral("uploaded"))
+        next = norm;
+    if (m_filterMode == next)
+        return;
+    m_filterMode = next;
+    rebuildFiltered();
+    emit filterChanged();
+    emit vaultChanged();
+}
+
+void LocalVaultManager::setSearchQuery(const QString &query) {
+    if (m_searchQuery == query)
+        return;
+    m_searchQuery = query;
+    rebuildFiltered();
+    emit filterChanged();
+    emit vaultChanged();
+}
+
+void LocalVaultManager::reloadRegistry() {
+    QFile f(m_registryPath);
+    if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
+        m_allVideos = QJsonArray();
+        m_totalCount = 0;
+        m_uploadedCount = 0;
+        m_notUploadedCount = 0;
+        m_lastSyncedAt.clear();
+        rebuildFiltered();
+        emit vaultChanged();
+        return;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return;
+
+    m_registryDoc = doc.object();
+    m_allVideos = m_registryDoc.value(QStringLiteral("videos")).toArray();
+    m_lastSyncedAt = m_registryDoc.value(QStringLiteral("updatedAt")).toString();
+
+    int uploaded = 0;
+    for (const QJsonValue &v : m_allVideos) {
+        if (v.toObject().value(QStringLiteral("ocmeStatus")).toString() == QStringLiteral("uploaded"))
+            ++uploaded;
+    }
+    m_totalCount = static_cast<int>(m_allVideos.size());
+    m_uploadedCount = uploaded;
+    m_notUploadedCount = qMax(0, m_totalCount - uploaded);
+
+    rebuildFiltered();
+    emit vaultChanged();
+}
+
+void LocalVaultManager::rebuildFiltered() {
+    QVariantList out;
+    const QString q = m_searchQuery.trimmed().toLower();
+
+    for (const QJsonValue &val : m_allVideos) {
+        const QJsonObject obj = val.toObject();
+        const QString status = obj.value(QStringLiteral("ocmeStatus")).toString(QStringLiteral("not_uploaded"));
+        if (m_filterMode == QStringLiteral("uploaded") && status != QStringLiteral("uploaded"))
+            continue;
+        if (m_filterMode == QStringLiteral("not_uploaded") && status == QStringLiteral("uploaded"))
+            continue;
+
+        const QString title = obj.value(QStringLiteral("title")).toString();
+        const QString project = obj.value(QStringLiteral("project")).toString();
+        const QString worldId = obj.value(QStringLiteral("worldId")).toString();
+        const QString filePath = obj.value(QStringLiteral("filePath")).toString();
+        const QString vaultPath = resolvePlayableVaultPath(obj);
+        const QString contentDid = obj.value(QStringLiteral("ocmeContentDid")).toString();
+
+        if (!q.isEmpty()) {
+            const QString hay = (title + QLatin1Char(' ') + project + QLatin1Char(' ') + worldId + QLatin1Char(' ')
+                                 + filePath + QLatin1Char(' ') + contentDid)
+                                    .toLower();
+            if (!hay.contains(q))
+                continue;
+        }
+
+        const QString thumbPath = obj.value(QStringLiteral("thumbnailPath")).toString();
+        const QString thumbUrl = (!thumbPath.isEmpty() && QFileInfo::exists(thumbPath))
+                                     ? QUrl::fromLocalFile(thumbPath).toString()
+                                     : QString();
+        const double dur = obj.value(QStringLiteral("durationSec")).toDouble(0.0);
+        const int w = obj.value(QStringLiteral("width")).toInt(0);
+        const int h = obj.value(QStringLiteral("height")).toInt(0);
+        const qint64 sz = static_cast<qint64>(obj.value(QStringLiteral("sizeBytes")).toDouble(0.0));
+
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), obj.value(QStringLiteral("id")).toString());
+        row.insert(QStringLiteral("sha256"), obj.value(QStringLiteral("sha256")).toString());
+        row.insert(QStringLiteral("title"), title);
+        row.insert(QStringLiteral("project"), project);
+        row.insert(QStringLiteral("worldId"), worldId);
+        row.insert(QStringLiteral("filePath"), filePath);
+        row.insert(QStringLiteral("vaultPath"), vaultPath);
+        row.insert(QStringLiteral("thumbnailUrl"), thumbUrl);
+        row.insert(QStringLiteral("durationSec"), dur);
+        row.insert(QStringLiteral("durationLabel"), formatDurationShort(dur));
+        row.insert(QStringLiteral("resolutionLabel"), (w > 0 && h > 0) ? QStringLiteral("%1p").arg(h) : QString());
+        row.insert(QStringLiteral("sizeLabel"), formatSizeMb(sz));
+        row.insert(QStringLiteral("ocmeStatus"), status);
+        row.insert(QStringLiteral("isUploaded"), status == QStringLiteral("uploaded"));
+        row.insert(QStringLiteral("ocmeContentDid"), contentDid);
+        row.insert(QStringLiteral("uploadedAt"), obj.value(QStringLiteral("uploadedAt")).toString());
+        row.insert(QStringLiteral("hasAudio"), obj.value(QStringLiteral("hasAudio")).toBool(true));
+        out.append(row);
+    }
+
+    m_filteredVideos = out;
+}
+
+QString LocalVaultManager::resolveSyncToolPath() const {
+    const QStringList candidates = {
+        QDir::homePath() + QStringLiteral("/.local/bin/omarchy-vault-sync"),
+        QDir::homePath() + QStringLiteral("/Work/mvc-omarchy-tv/aimvc-omarchy/scripts/omarchy-vault-sync.py"),
+    };
+    for (const QString &c : candidates) {
+        if (QFileInfo::exists(c))
+            return c;
+    }
+    return QString();
+}
+
+void LocalVaultManager::rescanProjects() {
+    if (m_rescanning)
+        return;
+
+    const QString tool = resolveSyncToolPath();
+    if (tool.isEmpty()) {
+        reloadRegistry();
+        if (m_backend)
+            m_backend->showToast(tr("Reloaded local Vault (%1 videos)").arg(m_totalCount));
+        return;
+    }
+
+    m_rescanning = true;
+    emit rescanningChanged();
+
+    auto *proc = new QProcess(this);
+    m_syncProcess = proc;
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int exitCode, QProcess::ExitStatus) {
+                proc->deleteLater();
+                m_rescanning = false;
+                emit rescanningChanged();
+                reloadRegistry();
+                if (m_backend) {
+                    if (exitCode == 0) {
+                        m_backend->showToast(
+                            tr("Vault synced · %1 videos (%2 pending OCME)").arg(m_totalCount).arg(m_notUploadedCount),
+                            QStringLiteral("success"));
+                    } else {
+                        m_backend->showToast(tr("Vault rescan finished with warnings"), QStringLiteral("warning"));
+                    }
+                }
+            });
+    proc->start(QStringLiteral("python3"), {tool});
+}
+
+void LocalVaultManager::syncVaultSmartPlaylist() {
+    if (!m_backend || m_allVideos.isEmpty())
+        return;
+
+    SmartChannel sc;
+    sc.id = QString::fromLatin1(kVaultPlaylistId);
+    sc.title = QStringLiteral("Omarchy Video Vault · Local Masters");
+    sc.subtitle = QStringLiteral("%1 videos · %2 pending OCME").arg(m_totalCount).arg(m_notUploadedCount);
+    sc.description = QStringLiteral("Consolidated local videos across all projects with OCME upload tracking.");
+    sc.genre = QStringLiteral("Local Vault");
+    sc.mood = QStringLiteral("Studio");
+    sc.folder = QStringLiteral("Local Studio");
+    sc.tags = {QStringLiteral("local"), QStringLiteral("vault"), QStringLiteral("ocme")};
+    sc.playMode = QStringLiteral("sequential");
+    sc.connectors = {QStringLiteral("local")};
+    sc.featured = true;
+    sc.featuredRank = 1;
+
+    for (const QJsonValue &val : m_allVideos) {
+        const QJsonObject obj = val.toObject();
+        const QString playPath = resolvePlayableVaultPath(obj);
+        if (playPath.isEmpty() || !QFileInfo::exists(playPath))
+            continue;
+
+        MediaItem item;
+        item.id = obj.value(QStringLiteral("id")).toString();
+        item.connector = QStringLiteral("local");
+        item.title = obj.value(QStringLiteral("title")).toString();
+        const QString proj = obj.value(QStringLiteral("project")).toString();
+        const bool uploaded = obj.value(QStringLiteral("ocmeStatus")).toString() == QStringLiteral("uploaded");
+        item.creator = proj + (uploaded ? QStringLiteral(" · ON OCME ✓") : QStringLiteral(" · NOT ON OCME"));
+        item.durationSec = qRound(obj.value(QStringLiteral("durationSec")).toDouble(0.0));
+        const QString thumbPath = obj.value(QStringLiteral("thumbnailPath")).toString();
+        if (!thumbPath.isEmpty() && QFileInfo::exists(thumbPath))
+            item.thumbnailUrl = QUrl::fromLocalFile(thumbPath).toString();
+        item.sourceUri = QUrl::fromLocalFile(playPath).toString();
+        item.playableUrl = item.sourceUri;
+        item.channelRef = proj;
+        item.live = false;
+        sc.items.append(item);
+    }
+
+    if (!sc.items.isEmpty())
+        m_backend->saveSmartChannel(sc);
+}
+
+bool LocalVaultManager::playVideo(const QString &vaultOrFilePath) {
+    if (!m_backend)
+        return false;
+
+    const QString target = vaultOrFilePath.trimmed();
+    if (target.isEmpty())
+        return false;
+
+    // Ensure local media connector is enabled so Vault files play immediately.
+    if (m_backend->connectors() && !m_backend->connectors()->localMediaEnabled())
+        m_backend->connectors()->setLocalMediaEnabled(true);
+
+    syncVaultSmartPlaylist();
+
+    int matchIdx = -1;
+    QString matchedVaultPath;
+    for (int i = 0; i < m_allVideos.size(); ++i) {
+        const QJsonObject obj = m_allVideos.at(i).toObject();
+        const QString vp = resolvePlayableVaultPath(obj);
+        const QString fp = obj.value(QStringLiteral("filePath")).toString();
+        if (vp == target || fp == target || obj.value(QStringLiteral("id")).toString() == target) {
+            matchIdx = i;
+            matchedVaultPath = vp;
+            break;
+        }
+    }
+
+    if (matchIdx < 0)
+        return false;
+
+    m_activeVaultPath = matchedVaultPath;
+    emit activeVideoChanged();
+
+    const bool ok = m_backend->playSmartChannelTrack(QString::fromLatin1(kVaultPlaylistId), matchIdx, false);
+    if (ok)
+        emit playbackStarted(matchedVaultPath);
+    return ok;
+}
+
+bool LocalVaultManager::playLatest() {
+    if (m_allVideos.isEmpty())
+        reloadRegistry();
+    if (m_allVideos.isEmpty())
+        return false;
+    const QString firstPath = resolvePlayableVaultPath(m_allVideos.first().toObject());
+    return playVideo(firstPath);
+}
+
+bool LocalVaultManager::writeRegistryAtomic() {
+    int uploaded = 0;
+    int queued = 0;
+    for (const QJsonValue &v : m_allVideos) {
+        const QString s = v.toObject().value(QStringLiteral("ocmeStatus")).toString();
+        if (s == QStringLiteral("uploaded"))
+            ++uploaded;
+        else if (s == QStringLiteral("queued"))
+            ++queued;
+    }
+
+    m_registryDoc.insert(QStringLiteral("schema"), QStringLiteral("omarchy.local-video-vault/v1"));
+    m_registryDoc.insert(QStringLiteral("updatedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    m_registryDoc.insert(QStringLiteral("vaultRoot"), m_vaultRoot);
+    m_registryDoc.insert(QStringLiteral("totalVideos"), static_cast<int>(m_allVideos.size()));
+    m_registryDoc.insert(QStringLiteral("uploadedCount"), uploaded);
+    m_registryDoc.insert(QStringLiteral("queuedCount"), queued);
+    m_registryDoc.insert(QStringLiteral("notUploadedCount"), qMax(0, static_cast<int>(m_allVideos.size()) - uploaded));
+    m_registryDoc.insert(QStringLiteral("videos"), m_allVideos);
+
+    QDir().mkpath(m_vaultRoot);
+    QSaveFile save(m_registryPath);
+    if (!save.open(QIODevice::WriteOnly))
+        return false;
+    save.write(QJsonDocument(m_registryDoc).toJson(QJsonDocument::Indented));
+    if (!save.commit())
+        return false;
+
+    m_totalCount = static_cast<int>(m_allVideos.size());
+    m_uploadedCount = uploaded;
+    m_notUploadedCount = qMax(0, m_totalCount - uploaded);
+    m_lastSyncedAt = m_registryDoc.value(QStringLiteral("updatedAt")).toString();
+    rebuildFiltered();
+    emit vaultChanged();
+    return true;
+}
+
+bool LocalVaultManager::toggleOcmeStatus(const QString &sha256) {
+    const QString key = sha256.trimmed().toLower();
+    for (int i = 0; i < m_allVideos.size(); ++i) {
+        const QJsonObject obj = m_allVideos.at(i).toObject();
+        if (obj.value(QStringLiteral("sha256")).toString().toLower() == key) {
+            const bool isUp = obj.value(QStringLiteral("ocmeStatus")).toString() == QStringLiteral("uploaded");
+            return setOcmeStatus(key, isUp ? QStringLiteral("not_uploaded") : QStringLiteral("uploaded"));
+        }
+    }
+    return false;
+}
+
+bool LocalVaultManager::setOcmeStatus(const QString &sha256, const QString &status,
+                                      const QString &contentDid, const QString &mediaDid,
+                                      const QString &splitSheetDid, const QStringList &channels) {
+    const QString key = sha256.trimmed().toLower();
+    if (key.isEmpty())
+        return false;
+    QString norm = status.trimmed().toLower();
+    if (norm != QStringLiteral("uploaded") && norm != QStringLiteral("queued"))
+        norm = QStringLiteral("not_uploaded");
+
+    bool modified = false;
+    for (int i = 0; i < m_allVideos.size(); ++i) {
+        QJsonObject obj = m_allVideos.at(i).toObject();
+        if (obj.value(QStringLiteral("sha256")).toString().toLower() != key)
+            continue;
+        obj.insert(QStringLiteral("ocmeStatus"), norm);
+        if (norm == QStringLiteral("uploaded")) {
+            if (!contentDid.isEmpty())
+                obj.insert(QStringLiteral("ocmeContentDid"), contentDid);
+            if (!mediaDid.isEmpty())
+                obj.insert(QStringLiteral("ocmeMediaDid"), mediaDid);
+            if (!splitSheetDid.isEmpty())
+                obj.insert(QStringLiteral("ocmeSplitSheetDid"), splitSheetDid);
+            if (!channels.isEmpty()) {
+                QJsonArray chArr;
+                for (const QString &ch : channels)
+                    chArr.append(ch);
+                obj.insert(QStringLiteral("ocmeChannels"), chArr);
+            }
+            if (obj.value(QStringLiteral("uploadedAt")).toString().isEmpty())
+                obj.insert(QStringLiteral("uploadedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        } else {
+            obj.insert(QStringLiteral("uploadedAt"), QString());
+        }
+        m_allVideos.replace(i, obj);
+        modified = true;
+        break;
+    }
+
+    if (!modified)
+        return false;
+
+    const bool ok = writeRegistryAtomic();
+    if (ok && m_backend) {
+        m_backend->showToast(
+            norm == QStringLiteral("uploaded")
+                ? tr("Marked uploaded to OCME (%1 remaining)").arg(m_notUploadedCount)
+                : tr("Marked pending OCME upload (%1 remaining)").arg(m_notUploadedCount),
+            norm == QStringLiteral("uploaded") ? QStringLiteral("success") : QStringLiteral("info"));
+    }
+    return ok;
+}
+
+void LocalVaultManager::recordOcmeUploadByFileOrHash(const QString &sha256, const QString &filePath,
+                                                     const QString &contentDid, const QString &mediaDid,
+                                                     const QString &splitSheetDid, const QStringList &channels) {
+    const QString key = sha256.trimmed().toLower();
+    const QString canonTarget = filePath.isEmpty() ? QString() : QFileInfo(filePath).canonicalFilePath();
+
+    for (int i = 0; i < m_allVideos.size(); ++i) {
+        const QJsonObject obj = m_allVideos.at(i).toObject();
+        const QString itemSha = obj.value(QStringLiteral("sha256")).toString().toLower();
+        const QString itemPath = obj.value(QStringLiteral("filePath")).toString();
+        const QString itemVault = resolvePlayableVaultPath(obj);
+        if ((!key.isEmpty() && itemSha == key)
+            || (!canonTarget.isEmpty()
+                && (QFileInfo(itemPath).canonicalFilePath() == canonTarget
+                    || QFileInfo(itemVault).canonicalFilePath() == canonTarget))) {
+            setOcmeStatus(itemSha, QStringLiteral("uploaded"), contentDid, mediaDid, splitSheetDid, channels);
+            return;
+        }
+    }
+}

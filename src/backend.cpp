@@ -4106,6 +4106,10 @@ void Backend::handleIpcCommand(const QString &command) {
             tuneChannelById(id);
     } else if (trimmed.startsWith(QStringLiteral("import:"))) {
         previewImportFromString(trimmed.mid(7).trimmed());
+    } else if (trimmed == QStringLiteral("vault")) {
+        emit openVaultRequested(false);
+    } else if (trimmed == QStringLiteral("vault-play")) {
+        emit openVaultRequested(true);
     }
     emit raiseWindowRequested();
 }

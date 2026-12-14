@@ -529,6 +529,7 @@ signals:
     void externalSeekRequested(qint64 positionMs);
     void externalSeekDeltaRequested(qint64 deltaMs);
     void raiseWindowRequested();
+    void openVaultRequested(bool playLatest);
 
 private:
     struct UndoSnapshot {

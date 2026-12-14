@@ -135,6 +135,30 @@ Basic.ApplicationWindow {
         win.rightDrawerOpen = true
     }
 
+    function openVaultTab(playLatest) {
+        openDrawerTab("channels")
+        glassDrawer.channelsSubTab = "vault"
+        vault.reloadRegistry()
+        if (playLatest) {
+            win.ambientHomeActive = false
+            vault.playLatest()
+        }
+    }
+
+    Connections {
+        target: backend
+        function onOpenVaultRequested(playLatest) {
+            win.openVaultTab(playLatest)
+        }
+    }
+
+    Connections {
+        target: vault
+        function onPlaybackStarted() {
+            win.ambientHomeActive = false
+        }
+    }
+
     function toggleDrawerTab(tabId) {
         if (win.fullAppChromeActive && win.rightDrawerOpen && win.rightDrawerTab === tabId) {
             win.rightDrawerOpen = false
@@ -461,6 +485,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "Shift+P"; enabled: !win.typing; onActivated: backend.previousSmartTrack() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.openDrawerTab("channels"); glassDrawer.focusChannelsSearch() } }
     Shortcut { sequence: "G"; enabled: !win.typing; onActivated: win.toggleDrawerTab("channels") }
+    Shortcut { sequence: "V"; enabled: !win.typing; onActivated: win.openVaultTab(false) }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
     Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: win.statsOpen = !win.statsOpen }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleCompactShell() }
@@ -901,6 +926,12 @@ Basic.ApplicationWindow {
                             win.rightDrawerOpen = true
                         }
                         onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+                        onOpenUploadVaultVideoRequested: function(filePath) {
+                            win.ensureExpandedShell()
+                            uploader.reset()
+                            shareVideoSheet.open()
+                            uploader.selectVideoFile(filePath)
+                        }
                         onOpenPlaylistEditorRequested: function(channelId) {
                             win.ensureExpandedShell()
                             if (backend.openPlaylistEditor(channelId))

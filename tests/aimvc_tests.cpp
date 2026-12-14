@@ -53,6 +53,7 @@
 #include "connectors/content_connector.h"
 #include "daemon/rocks_daemon.h"
 #include "hls_live_edge_proxy.h"
+#include "local_vault_manager.h"
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
@@ -1089,6 +1090,7 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         CreatorUploadManager uploader(&backend);
+        LocalVaultManager vault(&backend);
         bezz.setCastManager(&castManager);
         DesktopWindowController desktopWin;
 
@@ -1679,6 +1681,7 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         CreatorUploadManager uploader(&backend);
+        LocalVaultManager vault(&backend);
         bezz.setCastManager(&castManager);
         bezz.setSkinManager(&skin);
         DesktopWindowController desktopWin;
@@ -1714,6 +1717,7 @@ private slots:
         engine.rootContext()->setContextProperty("bezz", &bezz);
         engine.rootContext()->setContextProperty("castManager", &castManager);
         engine.rootContext()->setContextProperty("uploader", &uploader);
+        engine.rootContext()->setContextProperty("vault", &vault);
         engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2151,6 +2155,7 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         CreatorUploadManager uploader(&backend);
+        LocalVaultManager vault(&backend);
         bezz.setCastManager(&castManager);
         bezz.setSkinManager(&skin);
         DesktopWindowController desktopWin;
@@ -2170,6 +2175,7 @@ private slots:
         engine.rootContext()->setContextProperty("bezz", &bezz);
         engine.rootContext()->setContextProperty("castManager", &castManager);
         engine.rootContext()->setContextProperty("uploader", &uploader);
+        engine.rootContext()->setContextProperty("vault", &vault);
         engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());

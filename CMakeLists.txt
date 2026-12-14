@@ -180,6 +180,8 @@ add_library(omarchy_rocks_core STATIC
   src/daemon/rocks_cli.cpp
   src/upload/creator_upload_manager.h
   src/upload/creator_upload_manager.cpp
+  src/local_vault_manager.h
+  src/local_vault_manager.cpp
 )
 target_include_directories(omarchy_rocks_core PUBLIC src)
 target_link_libraries(omarchy_rocks_core PUBLIC
