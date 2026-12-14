@@ -7552,7 +7552,7 @@ private slots:
         // Verify Bezz MCP tool registry includes bezz_vault_send & bezz_vault_pull,
         // refuses under observe mode (allowSafeWrite), and refuses under Privacy Shield in copilot mode.
         Backend backend;
-        BezzController bezz(&backend);
+        BezzController bezz(&backend, tmp.path(), tmp.path(), /*mockHost=*/true, /*startServer=*/false);
         bezz.setVaultManager(&vault);
         bezz.setDrivingMode(QStringLiteral("observe"));
         const QJsonObject observeRes = bezz.invokeMcpTool(
