@@ -57,6 +57,16 @@ bool isSafeCliId(const QString &value, int maxLen = 128) {
     return true;
 }
 
+bool isSafeItemId(const QString &value) {
+    static const QRegularExpression re(QStringLiteral("\\Alpi_[A-Za-z0-9_-]{4,64}\\z"));
+    return re.match(value).hasMatch();
+}
+
+bool isSafeVaultScope(const QString &value) {
+    static const QRegularExpression re(QStringLiteral("\\A(?:op|org|dom):[A-Za-z0-9._-]{1,96}\\z"));
+    return re.match(value).hasMatch();
+}
+
 bool isSafeCliUrl(const QString &value) {
     const QString s = value.trimmed();
     if (s.isEmpty() || s.size() > 2048 || s.startsWith(QLatin1Char('-')))
@@ -227,6 +237,7 @@ sqlite3 *openLinkedPlaylistsDb(const QString &dbPath, const QString &keyPath) {
     }
     (void)sqlite3_exec(db, "PRAGMA cipher_memory_security = ON;", nullptr, nullptr, nullptr);
     (void)sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
+    sqlite3_busy_timeout(db, 3000);
     (void)::chmod(QFile::encodeName(dbPath + QStringLiteral("-wal")).constData(), 0600);
     (void)::chmod(QFile::encodeName(dbPath + QStringLiteral("-shm")).constData(), 0600);
     const char *ddl =
@@ -526,11 +537,11 @@ bool LinkedPlaylistManager::verifySignedManifestEnvelope(const QJsonObject &sign
             if (errorOut) *errorOut = QStringLiteral("monotonic_epoch_rollback_rejected");
             return false;
         }
-        if (parsed->epoch == previous->epoch && parsed->revision <= previous->revision) {
+        if (parsed->revision <= previous->revision) {
             if (errorOut) *errorOut = QStringLiteral("monotonic_revision_rollback_rejected");
             return false;
         }
-        if (parsed->revision > 1 && parsed->epoch == previous->epoch) {
+        {
             const QString prevSha = previous->sha256Hex();
             if (!parsed->parentRevisionSha256.has_value() || *parsed->parentRevisionSha256 != prevSha) {
                 if (errorOut) *errorOut = QStringLiteral("parent_revision_sha256_chain_broken");
@@ -538,6 +549,10 @@ bool LinkedPlaylistManager::verifySignedManifestEnvelope(const QJsonObject &sign
             }
         }
         if (previous->syncMode == QLatin1String("single_owner")) {
+            if (parsed->syncMode != QLatin1String("single_owner")) {
+                if (errorOut) *errorOut = QStringLiteral("one_way_read_only_subscriber");
+                return false;
+            }
             QString prevOwnerKid;
             for (const auto &m : previous->members) {
                 if (m.role == QLatin1String("owner")) {
@@ -547,6 +562,16 @@ bool LinkedPlaylistManager::verifySignedManifestEnvelope(const QJsonObject &sign
             }
             if (!prevOwnerKid.isEmpty() && parsed->authorKid != prevOwnerKid) {
                 if (errorOut) *errorOut = QStringLiteral("one_way_read_only_subscriber");
+                return false;
+            }
+        }
+        // Sticky tombstones: previously tombstoned item IDs must never be dropped.
+        QSet<QString> nextTombs;
+        for (const auto &t : parsed->tombstones)
+            nextTombs.insert(t.itemId);
+        for (const auto &pt : previous->tombstones) {
+            if (!nextTombs.contains(pt.itemId)) {
+                if (errorOut) *errorOut = QStringLiteral("sticky_tombstone_removed");
                 return false;
             }
         }
@@ -1234,6 +1259,13 @@ QVariantMap LinkedPlaylistManager::acceptOrSyncSignedManifest(const QJsonObject 
             if (!OmarchyKit::Core::FsUtil::writeAtomicFile(ptrPath, QJsonDocument(ptrJson).toJson(QJsonDocument::Compact), false))
                 return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("pointer_write_failed")}};
 
+            if (!isSafeItemId(item.itemId)) {
+                return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_item_id")}};
+            }
+            const QString safeScope = vaultScope.trimmed().isEmpty() ? QStringLiteral("op:local") : vaultScope.trimmed();
+            if (!isSafeVaultScope(safeScope)) {
+                return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_vault_scope")}};
+            }
             const QString itemDest = destRoot + QLatin1Char('/') + item.itemId;
             OmarchyKit::Core::FsUtil::ensurePrivateDir0700(itemDest);
 
@@ -1241,7 +1273,7 @@ QVariantMap LinkedPlaylistManager::acceptOrSyncSignedManifest(const QJsonObject 
             QStringList args{
                 QStringLiteral("vault-pull"),
                 QStringLiteral("--vault-url"), vaultUrl.trimmed(),
-                QStringLiteral("--vault-scope"), vaultScope.trimmed().isEmpty() ? QStringLiteral("op:local") : vaultScope.trimmed(),
+                QStringLiteral("--vault-scope"), safeScope,
                 QStringLiteral("--key"), m_deviceKeyPath,
                 QStringLiteral("--pointer"), ptrPath,
                 QStringLiteral("--dest"), itemDest,
@@ -1409,23 +1441,57 @@ QVariantMap LinkedPlaylistManager::revokeMember(const QString &playlistId, const
         next.authorKid = m_deviceKid;
         next.members = kept;
 
+        // Unwrap existing epoch DEK so pre-existing vault_blob items can be re-wrapped onto next.epoch.
+        QString unwrapErr;
+        auto oldEpochDekOpt = unwrapLocalEpochDek(existing, &unwrapErr);
+        if (!oldEpochDekOpt.has_value())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), unwrapErr.isEmpty() ? QStringLiteral("epoch_dek_unwrap_failed") : unwrapErr}};
+        QByteArray oldEpochDek = *oldEpochDekOpt;
+        SecretByteArrayGuard oldGuard(oldEpochDek);
+
         QByteArray newEpochDek = randomBytes(32);
         SecretByteArrayGuard guard(newEpochDek);
+
+        // Re-wrap every existing vault_blob item's item_dek onto newEpochDek at next.epoch so
+        // remaining members can still decrypt pre-existing items cleanly.
+        for (auto &it : next.items) {
+            if (it.kind != QLatin1String("vault_blob") || !it.vaultRef.has_value())
+                continue;
+            QString itemErr;
+            auto itemDekOpt = MediaCompanionCrypto::unwrapItemDekWithEpochDek(
+                oldEpochDek, it.vaultRef->epochWrappedItemDekB64, pid, existing.epoch, it.itemId, &itemErr);
+            if (!itemDekOpt.has_value()) {
+                return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), itemErr.isEmpty() ? QStringLiteral("item_dek_unwrap_failed") : itemErr}};
+            }
+            QByteArray itemDek = *itemDekOpt;
+            SecretByteArrayGuard itemGuard(itemDek);
+            const auto rewrappedItem = MediaCompanionCrypto::wrapItemDekWithEpochDek(
+                newEpochDek, itemDek, pid, next.epoch, it.itemId, {}, &itemErr);
+            if (!rewrappedItem.has_value()) {
+                return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), itemErr.isEmpty() ? QStringLiteral("item_dek_rewrap_failed") : itemErr}};
+            }
+            it.vaultRef->epochWrappedItemDekB64 = *rewrappedItem;
+        }
+
         const QString ctxSha = epochContextManifestSha(pid, next.epoch);
         for (auto &m : next.members) {
             if (m.kid == m_deviceKid && m_xwingKeys.isValid()) {
                 const auto wrapped = VaultBundleCrypto::wrapDekForRecipientXWing(
                     newEpochDek, m_xwingKeys.publicKey1216(), epochWrapBundleId(pid), ctxSha);
-                if (wrapped.has_value())
-                    m.wrappedEpochDekB64 = *wrapped;
-            } else if (m_memberXWingPubs.contains(m.kid)) {
+                if (!wrapped.has_value())
+                    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("owner_epoch_dek_wrap_failed")}};
+                m.wrappedEpochDekB64 = *wrapped;
+            } else {
+                if (!m_memberXWingPubs.contains(m.kid))
+                    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_member_xwing_pubkey")}};
                 const QByteArray pub1216 = QByteArray::fromBase64(m_memberXWingPubs.value(m.kid).toLatin1());
-                if (pub1216.size() == XWingKem::kPublicKeyBytes) {
-                    const auto wrapped = VaultBundleCrypto::wrapDekForRecipientXWing(
-                        newEpochDek, pub1216, epochWrapBundleId(pid), ctxSha);
-                    if (wrapped.has_value())
-                        m.wrappedEpochDekB64 = *wrapped;
-                }
+                if (pub1216.size() != XWingKem::kPublicKeyBytes)
+                    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_member_xwing_pubkey")}};
+                const auto wrapped = VaultBundleCrypto::wrapDekForRecipientXWing(
+                    newEpochDek, pub1216, epochWrapBundleId(pid), ctxSha);
+                if (!wrapped.has_value())
+                    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("member_epoch_dek_wrap_failed")}};
+                m.wrappedEpochDekB64 = *wrapped;
             }
         }
 
@@ -1690,6 +1756,8 @@ bool LinkedPlaylistManager::startSyncPullProcess(const QString &playlistId,
                                                  const LinkedPlaylistItemV1 &item,
                                                  const QString &priority) {
     if (!item.vaultRef.has_value() || isPrivacyShieldBlockingEgress())
+        return false;
+    if (!isSafePlaylistId(playlistId) || !isSafeItemId(item.itemId))
         return false;
     const QString cli = resolveVaultCliPath();
     if (cli.isEmpty())

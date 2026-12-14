@@ -31,24 +31,71 @@ if (typeof globalThis.crypto.subtle.timingSafeEqual !== 'function') {
 	});
 }
 
-const { default: contentVaultWorker, ContentVaultDO } = await import(
-	'/home/tony/Projects/voyager-edge/content-vault/worker.js'
-);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+function resolveFirstExisting(envVar, candidates) {
+	if (process.env[envVar] && fs.existsSync(process.env[envVar])) {
+		return path.resolve(process.env[envVar]);
+	}
+	for (const candidate of candidates) {
+		if (candidate && fs.existsSync(candidate)) {
+			return path.resolve(candidate);
+		}
+	}
+	return null;
+}
+
+const VOYAGER_WORKER_PATH = resolveFirstExisting('VOYAGER_EDGE_WORKER_PATH', [
+	path.resolve(REPO_ROOT, '..', 'voyager-edge', 'content-vault', 'worker.js'),
+	path.resolve(REPO_ROOT, '..', '..', 'voyager-edge', 'content-vault', 'worker.js'),
+	path.resolve(os.homedir(), 'Projects', 'voyager-edge', 'content-vault', 'worker.js'),
+	path.resolve(os.homedir(), 'Work', 'voyager-edge', 'content-vault', 'worker.js')
+]);
+const VAULT_WIRE_PATH = resolveFirstExisting('NEXARTIS_VAULT_WIRE_PATH', [
+	path.resolve(REPO_ROOT, '..', 'nexartis-media-core', 'packages', 'vault-wire', 'src', 'index.ts'),
+	path.resolve(REPO_ROOT, '..', '..', 'nexartis-media-core', 'packages', 'vault-wire', 'src', 'index.ts'),
+	path.resolve(os.homedir(), 'Projects', 'nexartis-media-core', 'packages', 'vault-wire', 'src', 'index.ts'),
+	path.resolve(os.homedir(), 'Work', 'nexartis-media-core', 'packages', 'vault-wire', 'src', 'index.ts')
+]);
+if (!VOYAGER_WORKER_PATH || !VAULT_WIRE_PATH) {
+	throw new Error(
+		'Missing sibling checkouts: set VOYAGER_EDGE_WORKER_PATH and NEXARTIS_VAULT_WIRE_PATH to run this E2E script.'
+	);
+}
+
+const { default: contentVaultWorker, ContentVaultDO } = await import(VOYAGER_WORKER_PATH);
 const {
 	decryptChunkedCiphertextToStream,
 	exportEd25519RawPubB64,
 	unwrapDekForRecipientXWing
-} = await import('/home/tony/Projects/nexartis-media-core/packages/vault-wire/src/index.ts');
+} = await import(VAULT_WIRE_PATH);
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
 const ROCKS_BIN = path.join(REPO_ROOT, 'build', 'omarchy-rocks');
 const MESHD_BIN = path.join(os.homedir(), '.local', 'bin', 'omarchy-meshd');
 const VAULT_CLI = path.join(os.homedir(), '.local', 'bin', 'omarchy-vault');
 const VAULT_SYNC_PY = path.join(REPO_ROOT, 'scripts', 'omarchy-vault-sync.py');
 
-const SAMPLE_CLIP_1 = '/home/tony/Media/ocme-open-media-kit/open-media-preroll-cosmos/open-media-preroll-cosmos-broadcast-1080p-23lufs.mp4';
-const SAMPLE_CLIP_2 = '/home/tony/Media/ocme-open-media-kit/open-media-preroll-archive-lab/open-media-preroll-archive-lab-broadcast-1080p-23lufs.mp4';
+const SAMPLE_CLIP_1 =
+	resolveFirstExisting('OMARCHY_E2E_CLIP_1', [
+		path.resolve(
+			os.homedir(),
+			'Media',
+			'ocme-open-media-kit',
+			'open-media-preroll-cosmos',
+			'open-media-preroll-cosmos-broadcast-1080p-23lufs.mp4'
+		)
+	]) ?? '';
+const SAMPLE_CLIP_2 =
+	resolveFirstExisting('OMARCHY_E2E_CLIP_2', [
+		path.resolve(
+			os.homedir(),
+			'Media',
+			'ocme-open-media-kit',
+			'open-media-preroll-archive-lab',
+			'open-media-preroll-archive-lab-broadcast-1080p-23lufs.mp4'
+		)
+	]) ?? '';
 
 class MockR2Bucket {
 	constructor() {

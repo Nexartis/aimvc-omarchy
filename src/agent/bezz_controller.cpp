@@ -2627,6 +2627,8 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
     static const QSet<QString> kSensitiveRead{
         QStringLiteral("bezz_search_library"),
         QStringLiteral("bezz_vault_list"),
+        QStringLiteral("bezz_vault_transfers"),
+        QStringLiteral("bezz_playlist_link_status"),
     };
     static const QSet<QString> kOpenWorld{
         QStringLiteral("bezz_search_sources"),
@@ -2860,7 +2862,21 @@ OmarchyKit::AgentMesh::AcpServer::PromptHandler BezzController::createAcpPromptH
             if (perr.error == QJsonParseError::NoError && pdoc.isObject()) {
                 const QJsonObject intent = pdoc.object();
                 if (intent.value(QStringLiteral("schema")).toString() == QLatin1String("omarchy.a2a-vault-intent/v1")) {
-                    const QJsonObject res = self->handleA2aVaultIntent(intent);
+                    const QString act = intent.value(QStringLiteral("action")).toString().trimmed();
+                    const bool isReadOnlyIntent = (act == QLatin1String("vault.list")
+                                                   || act == QLatin1String("playlist.link.status"));
+                    if (!isReadOnlyIntent
+                        && (session.mode == QLatin1String("observe") || !self->allowSafeWrite())) {
+                        const QJsonObject denied{
+                            {QStringLiteral("ok"), false},
+                            {QStringLiteral("action"), act},
+                            {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")},
+                        };
+                        emitChunk(QString::fromUtf8(QJsonDocument(denied).toJson(QJsonDocument::Compact)));
+                        finish(true, QStringLiteral("end_turn"));
+                        return;
+                    }
+                    const QJsonObject res = self->handleA2aVaultIntent(intent, /*fromRemoteMesh=*/false);
                     emitChunk(QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact)));
                     finish(true, QStringLiteral("end_turn"));
                     return;
@@ -3800,13 +3816,10 @@ QVariantMap BezzController::dropScreeningMarker(const QString &verdict,
 
     QString resolvedSha = assetSha256.trimmed().toLower();
     if (resolvedSha.isEmpty() && !m_vault->activeVaultPath().isEmpty()) {
-        if (const auto resolved = m_vault->resolveOpaqueContentRef(m_vault->activeVaultPath()); resolved.has_value())
-            resolvedSha = resolved->value(QStringLiteral("sha256")).toString().trimmed().toLower();
+        resolvedSha = m_vault->resolveSha256ByVaultPath(m_vault->activeVaultPath());
     }
-    if (resolvedSha.isEmpty() && !m_vault->allKnownSha256s().isEmpty())
-        resolvedSha = m_vault->allKnownSha256s().first();
 
-    static const QRegularExpression kHex64Re(QStringLiteral("^[0-9a-f]{64}$"));
+    static const QRegularExpression kHex64Re(QStringLiteral("\\A[0-9a-f]{64}\\z"));
     if (!kHex64Re.match(resolvedSha).hasMatch()) {
         return {
             {QStringLiteral("ok"), false},
@@ -3814,7 +3827,9 @@ QVariantMap BezzController::dropScreeningMarker(const QString &verdict,
         };
     }
 
-    const qint64 effectiveTimecodeMs = qMax<qint64>(0, timecodeMs);
+    const qint64 effectiveTimecodeMs = (timecodeMs >= 0)
+                                           ? timecodeMs
+                                           : (m_backend ? qMax<qint64>(0, m_backend->mediaPositionMs()) : 0);
     OmarchyKit::Crypto::ScreeningMarkerV1 marker;
     marker.markerId = QStringLiteral("sm_") + QString::fromLatin1(OmarchyKit::Crypto::randomBytes(12).toHex());
     marker.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
@@ -3861,12 +3876,12 @@ QVariantMap BezzController::dropScreeningMarker(const QString &verdict,
     return {
         {QStringLiteral("ok"), true},
         {QStringLiteral("markerId"), validated->markerId},
-        {QStringLiteral("markerPath"), markerPath},
+        {QStringLiteral("assetSha256"), validated->assetSha256},
         {QStringLiteral("marker"), validated->toJson().toVariantMap()},
     };
 }
 
-QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent) {
+QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool fromRemoteMesh) {
     if (intent.value(QStringLiteral("schema")).toString() != QLatin1String("omarchy.a2a-vault-intent/v1")) {
         return {
             {QStringLiteral("ok"), false},
@@ -3881,6 +3896,23 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent) {
     }
 
     const QString action = intent.value(QStringLiteral("action")).toString().trimmed();
+    // SECURITY: Remote Thread Mesh peers MUST NEVER remotely trigger local private library dumps,
+    // encrypt/upload local private videos to attacker-supplied Vault URLs, revoke local members,
+    // or force allow_loopback=true SSRF against localhost services without operator approval.
+    if (fromRemoteMesh) {
+        if (action == QLatin1String("vault.list")
+            || action == QLatin1String("playlist.link.propose_one_way")
+            || action == QLatin1String("playlist.link.add_items")
+            || action == QLatin1String("playlist.link.revoke")) {
+            return {
+                {QStringLiteral("ok"), false},
+                {QStringLiteral("action"), action},
+                {QStringLiteral("error"), QStringLiteral("remote_mesh_approval_required")},
+            };
+        }
+    }
+    const bool allowLoopbackPolicy = !fromRemoteMesh
+                                     || qEnvironmentVariableIntValue("OMARCHY_ALLOW_TEST_MESH_LOOPBACK") == 1;
     const bool privacyBlocked = m_privacyShieldActive
                                 || m_vault->isPrivacyShieldBlockingEgress()
                                 || m_linkedPlaylists->isPrivacyShieldBlockingEgress();
@@ -4089,9 +4121,10 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent) {
             intent.value(QStringLiteral("vaultUrl")).toString());
         const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
             intent.value(QStringLiteral("vaultScope")).toString());
-        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
-            intent.value(QStringLiteral("allowLoopback")).toBool(false));
-        const bool pullBlobsNow = intent.value(QStringLiteral("pull_blobs")).toBool(true);
+        const bool allowLoopback = allowLoopbackPolicy
+                                   && intent.value(QStringLiteral("allow_loopback")).toBool(
+                                       intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const bool pullBlobsNow = !fromRemoteMesh && intent.value(QStringLiteral("pull_blobs")).toBool(true);
         const QString pinnedAuthorPub = intent.value(QStringLiteral("author_ed25519_pub_b64")).toString(
             intent.value(QStringLiteral("pinnedAuthorPubB64")).toString()).trimmed();
 
@@ -4232,7 +4265,7 @@ int BezzController::processMeshVaultInbox() {
         if (intent.value(QStringLiteral("role")).toString() == QLatin1String("reply"))
             continue;
 
-        QJsonObject reply = handleA2aVaultIntent(intent);
+        QJsonObject reply = handleA2aVaultIntent(intent, /*fromRemoteMesh=*/true);
         reply.remove(QStringLiteral("signedManifest"));
         reply.insert(QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1"));
         reply.insert(QStringLiteral("role"), QStringLiteral("reply"));

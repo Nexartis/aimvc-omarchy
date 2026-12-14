@@ -218,7 +218,7 @@ public:
                                                 const QString &cubicleThreadId = {},
                                                 const QString &assetSha256 = {},
                                                 qint64 timecodeMs = -1);
-    Q_INVOKABLE QJsonObject handleA2aVaultIntent(const QJsonObject &intent);
+    Q_INVOKABLE QJsonObject handleA2aVaultIntent(const QJsonObject &intent, bool fromRemoteMesh = false);
     Q_INVOKABLE int processMeshVaultInbox();
     Q_INVOKABLE bool triggerExceptionGateForTool(const QString &toolName, const QVariantMap &args,
                                                  const QString &summary = {});

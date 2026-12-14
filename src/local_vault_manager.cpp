@@ -449,7 +449,6 @@ QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode, cons
     }
     return {
         {QStringLiteral("ok"), true},
-        {QStringLiteral("vaultRoot"), m_vaultRoot},
         {QStringLiteral("totalCount"), m_totalCount},
         {QStringLiteral("uploadedCount"), m_uploadedCount},
         {QStringLiteral("notUploadedCount"), m_notUploadedCount},
@@ -466,14 +465,36 @@ std::optional<QJsonObject> LocalVaultManager::resolveOpaqueContentRef(const QStr
         return std::nullopt;
     if (key.startsWith(QStringLiteral("vault_ref:")))
         key = key.mid(10);
+    if (key.isEmpty())
+        return std::nullopt;
     for (const QJsonValue &val : m_allVideos) {
         const QJsonObject obj = val.toObject();
         const QString sha = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
         const QString id = obj.value(QStringLiteral("id")).toString().trimmed().toLower();
-        if ((!sha.isEmpty() && (sha == key || sha.startsWith(key))) || id == key)
+        if ((!sha.isEmpty() && (sha == key || (key.size() >= 12 && sha.startsWith(key)))) || id == key)
             return obj;
     }
     return std::nullopt;
+}
+
+QString LocalVaultManager::resolveSha256ByVaultPath(const QString &vaultOrFilePath) const {
+    const QString target = vaultOrFilePath.trimmed();
+    if (target.isEmpty())
+        return {};
+    const QString canonTarget = QFileInfo(target).canonicalFilePath();
+    for (const QJsonValue &val : m_allVideos) {
+        const QJsonObject obj = val.toObject();
+        const QString vp = obj.value(QStringLiteral("vaultPath")).toString().trimmed();
+        const QString fp = obj.value(QStringLiteral("filePath")).toString().trimmed();
+        if (vp == target || fp == target
+            || (!canonTarget.isEmpty() && (QFileInfo(vp).canonicalFilePath() == canonTarget
+                                           || QFileInfo(fp).canonicalFilePath() == canonTarget))) {
+            const QString sha = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (sha.size() == 64)
+                return sha;
+        }
+    }
+    return {};
 }
 
 QStringList LocalVaultManager::allKnownSha256s() const {
@@ -524,11 +545,11 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
         {QStringLiteral("mtimeEpoch"), static_cast<double>(fi.lastModified().toSecsSinceEpoch())},
         {QStringLiteral("modifiedAt"), nowIso},
         {QStringLiteral("durationSec"), durationSec},
-        {QStringLiteral("width"), 1920},
-        {QStringLiteral("height"), 1080},
-        {QStringLiteral("videoCodec"), QStringLiteral("h264")},
-        {QStringLiteral("audioCodec"), QStringLiteral("aac")},
-        {QStringLiteral("hasAudio"), true},
+        {QStringLiteral("width"), 0},
+        {QStringLiteral("height"), 0},
+        {QStringLiteral("videoCodec"), QString()},
+        {QStringLiteral("audioCodec"), QString()},
+        {QStringLiteral("hasAudio"), false},
         {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")},
         {QStringLiteral("ocmeContentDid"), QString()},
         {QStringLiteral("ocmeMediaDid"), QString()},

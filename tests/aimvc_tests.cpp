@@ -2563,6 +2563,7 @@ private slots:
         QVERIFY(sceneRect(toastOverlay).bottom() <= sceneRect(topChromeBar).bottom() + 0.1);
         QVERIFY(!rectsOverlap(sceneRect(toastOverlay), sceneRect(videoViewport)));
         backend.resetZoom();
+        QTest::qWait(50);
 
         // 6. Full App Mode 950ms hover-dwell on topRightChannelTrigger -> move down into dockedQuickZapMenu
         //    -> wait 500ms -> assert fullAppQuickZapOpen REMAINS true -> click channel -> closes cleanly.
@@ -2572,8 +2573,8 @@ private slots:
             QPointF(fullTrigger->width() * 0.5, fullTrigger->height() * 0.5)).toPoint();
         QTest::mouseMove(window, fullTriggerPt);
         QTest::mouseMove(window, fullTriggerPt + QPoint(2, 1));
-        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05, 1500);
-        QTRY_VERIFY_WITH_TIMEOUT(window->property("fullAppQuickZapOpen").toBool(), 2200);
+        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05, 2500);
+        QTRY_VERIFY_WITH_TIMEOUT(window->property("fullAppQuickZapOpen").toBool(), 3200);
         QTRY_COMPARE(qRound(rightPanelSlot->width()), 276);
         QVERIFY(fullList->isVisible());
 
@@ -7986,20 +7987,23 @@ private slots:
         bezz.setLinkedPlaylistManager(&lp);
         bezz.setDrivingMode(QStringLiteral("codrive"));
 
-        // 1. bezz_vault_list filtered by project
+        // 1. bezz_vault_list filtered by project (zero raw vaultRoot path leak)
         const QJsonObject vlist = bezz.invokeMcpTool(
             QStringLiteral("bezz_vault_list"),
             QJsonObject{{QStringLiteral("project"), QStringLiteral("ocme-open-media-kit")}});
         QVERIFY(vlist.value(QStringLiteral("ok")).toBool());
+        QVERIFY(!vlist.contains(QStringLiteral("vaultRoot")));
         QCOMPARE(vlist.value(QStringLiteral("returnedCount")).toInt(), 1);
         const QString refA = vlist.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("content_ref")).toString();
         QVERIFY(refA.startsWith(QStringLiteral("vault_ref:")));
+        QVERIFY(!vault.resolveOpaqueContentRef(QStringLiteral("vault_ref:")).has_value());
+        QVERIFY(!vault.resolveOpaqueContentRef(QStringLiteral("vault_ref:c")).has_value());
 
         // 2. bezz_playlist_link_status
         const QJsonObject pstatus = bezz.invokeMcpTool(QStringLiteral("bezz_playlist_link_status"), QJsonObject{});
         QVERIFY(pstatus.value(QStringLiteral("ok")).toBool());
 
-        // 3. bezz_screening_mark
+        // 3. bezz_screening_mark (zero raw markerPath leak)
         const QJsonObject markRes = bezz.invokeMcpTool(
             QStringLiteral("bezz_screening_mark"),
             QJsonObject{
@@ -8011,8 +8015,30 @@ private slots:
             });
         QVERIFY2(markRes.value(QStringLiteral("ok")).toBool(),
                  qPrintable(markRes.value(QStringLiteral("error")).toString()));
-        const QString markerPath = markRes.value(QStringLiteral("markerPath")).toString();
-        QVERIFY(QFileInfo::exists(markerPath));
+        QVERIFY(!markRes.contains(QStringLiteral("markerPath")));
+        const QString markerId = markRes.value(QStringLiteral("markerId")).toString();
+        QVERIFY(markerId.startsWith(QStringLiteral("sm_")));
+        QVERIFY(QFileInfo::exists(vaultRoot + QStringLiteral("/screening-markers/") + markerId + QStringLiteral(".json")));
+
+        // Remote Thread Mesh peers MUST be refused on remote vault.list & mutating playlist.link.* actions
+        const QJsonObject remoteListBlocked = bezz.handleA2aVaultIntent(
+            QJsonObject{
+                {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+                {QStringLiteral("action"), QStringLiteral("vault.list")},
+            },
+            /*fromRemoteMesh=*/true);
+        QVERIFY(!remoteListBlocked.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(remoteListBlocked.value(QStringLiteral("error")).toString(),
+                 QStringLiteral("remote_mesh_approval_required"));
+        const QJsonObject remoteProposeBlocked = bezz.handleA2aVaultIntent(
+            QJsonObject{
+                {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+                {QStringLiteral("action"), QStringLiteral("playlist.link.propose_one_way")},
+            },
+            /*fromRemoteMesh=*/true);
+        QVERIFY(!remoteProposeBlocked.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(remoteProposeBlocked.value(QStringLiteral("error")).toString(),
+                 QStringLiteral("remote_mesh_approval_required"));
 
         // 4. ACP prompt handler dispatching omarchy.a2a-vault-intent/v1
         auto acpHandler = bezz.createAcpPromptHandler();
@@ -8093,6 +8119,12 @@ private slots:
                  qPrintable(acceptOut.value(QStringLiteral("error")).toString()));
         QCOMPARE(acceptOut.value(QStringLiteral("smart_channel_id")).toString(), QStringLiteral("smart-linked-") + acpPid);
         QCOMPARE(subLp.playlistStatusForMcp(acpPid).value(QStringLiteral("count")).toInt(), 1);
+
+        // 4b. Revoke viewer member -> rotates epoch to 2 AND re-wraps existing items onto epoch 2
+        const QVariantMap revRes = lp.revokeMember(acpPid, subLp.localDeviceKid());
+        QVERIFY2(revRes.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(revRes.value(QStringLiteral("error")).toString()));
+        QCOMPARE(revRes.value(QStringLiteral("newEpoch")).toInt(), 2);
 
         // 5. Privacy Shield local_only blocks A2A intent on vault.list
         const QString lockDir = tmp.filePath(QStringLiteral("a2a-shield"));

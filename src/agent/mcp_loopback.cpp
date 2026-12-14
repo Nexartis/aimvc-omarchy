@@ -49,7 +49,9 @@ bool isReadOnlyBezzTool(const QString &name) {
 
 bool isSensitiveReadBezzTool(const QString &name) {
     return name == QLatin1String("bezz_search_library")
-           || name == QLatin1String("bezz_vault_list");
+           || name == QLatin1String("bezz_vault_list")
+           || name == QLatin1String("bezz_vault_transfers")
+           || name == QLatin1String("bezz_playlist_link_status");
 }
 
 bool isOpenWorldBezzTool(const QString &name) {
