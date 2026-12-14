@@ -749,5 +749,15 @@
   "Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.": "Installér Nexartis Thread Mesh-tilføjelsen (omarchy-vault) for at hente krypterede pakker.",
   "Pulling & decrypting waiting Creator Cubi vault bundles...": "Henter og dekrypterer ventende Creator Cubi-bokspakker...",
   "Vault bundle decrypted into local Vault": "Bokspakke dekrypteret til lokal boks",
-  "Share Vault pull failed": "Hentning fra Delingsboks mislykkedes"
+  "Share Vault pull failed": "Hentning fra Delingsboks mislykkedes",
+  "Linked playlists unavailable": "Linkede playlister ikke tilgængelige",
+  "Linked playlist accepted (Metadata Only): %1": "Linket playliste accepteret (kun metadata): %1",
+  "Linked playlist link rejected: %1": "Linket playliste-link afvist: %1",
+  "Drop screening marker (note / pass / fix / reject)": "Indsæt screeningsmarkør (note / godkendt / ret / afvist)",
+  "Linked (%1)": "Linket (%1)",
+  "One-Way": "Envejs",
+  "Shared": "Delt",
+  "%1/%2 local · rev %3 · epoch %4": "%1/%2 lokal · rev %3 · epoke %4",
+  "Download All": "Download alle",
+  "Free Cache": "Frigør cache"
 }

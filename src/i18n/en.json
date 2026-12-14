@@ -749,5 +749,15 @@
   "Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.": "Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.",
   "Pulling & decrypting waiting Creator Cubi vault bundles...": "Pulling & decrypting waiting Creator Cubi vault bundles...",
   "Vault bundle decrypted into local Vault": "Vault bundle decrypted into local Vault",
-  "Share Vault pull failed": "Share Vault pull failed"
+  "Share Vault pull failed": "Share Vault pull failed",
+  "Linked playlists unavailable": "Linked playlists unavailable",
+  "Linked playlist accepted (Metadata Only): %1": "Linked playlist accepted (Metadata Only): %1",
+  "Linked playlist link rejected: %1": "Linked playlist link rejected: %1",
+  "Drop screening marker (note / pass / fix / reject)": "Drop screening marker (note / pass / fix / reject)",
+  "Linked (%1)": "Linked (%1)",
+  "One-Way": "One-Way",
+  "Shared": "Shared",
+  "%1/%2 local · rev %3 · epoch %4": "%1/%2 local · rev %3 · epoch %4",
+  "Download All": "Download All",
+  "Free Cache": "Free Cache"
 }

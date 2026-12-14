@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <optional>
 
 class Backend;
 
@@ -67,6 +68,13 @@ public:
     void setPrivacyLockDir(const QString &lockDir);
     bool isPrivacyShieldBlockingEgress() const;
     QJsonArray searchPrivateLibraryOpaque(const QString &query = {}, int limit = 25) const;
+    QJsonObject queryVideosForMcp(const QString &filterMode = {}, const QString &project = {},
+                                    const QString &query = {}, int limit = 25) const;
+    std::optional<QJsonObject> resolveOpaqueContentRef(const QString &refOrSha) const;
+    bool registerPulledMediaFile(const QString &filePath, const QString &sha256,
+                                 const QString &title = {}, const QString &project = {},
+                                 double durationSec = 0.0);
+    QStringList allKnownSha256s() const;
 
     Q_INVOKABLE void reloadRegistry();
     Q_INVOKABLE void rescanProjects();
