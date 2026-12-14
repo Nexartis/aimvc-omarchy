@@ -547,6 +547,10 @@ Basic.ApplicationWindow {
     }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); addSheet.open() } }
+    Shortcut { sequence: "Shift+M"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("note", "general", "") }
+    Shortcut { sequence: "Shift+1"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("approved", "general", "") }
+    Shortcut { sequence: "Shift+2"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("needs_fix", "general", "") }
+    Shortcut { sequence: "Shift+3"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("rejected", "general", "") }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: { if (!castSheet.opened) win.ensureExpandedShell(); castSheet.opened ? castSheet.close() : castSheet.open() } }
     Shortcut { sequence: "U"; enabled: !win.typing; onActivated: { if (!shareVideoSheet.opened) win.ensureExpandedShell(); shareVideoSheet.opened ? shareVideoSheet.close() : shareVideoSheet.open() } }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); settingsSheet.open() } }
@@ -1969,6 +1973,7 @@ Basic.ApplicationWindow {
                     { key: "R", desc: qsTr("Reload stream") },
                     { key: "C", desc: qsTr("Cast to TV or screen") },
                     { key: "U", desc: qsTr("Have a video to share? (Upload)") },
+                    { key: "Shift+M / 1–3", desc: qsTr("Drop screening marker (note / pass / fix / reject)") },
                     { key: "A / S", desc: qsTr("Add M3U / Settings") },
                     { key: "? / Q", desc: qsTr("Shortcuts / Quit") }
                 ]

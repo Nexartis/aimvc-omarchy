@@ -32,6 +32,7 @@
 #include "platform/skin_manager.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
+#include "linked_playlist_manager.h"
 #include "local_vault_manager.h"
 #include "upload/creator_upload_manager.h"
 
@@ -207,7 +208,10 @@ int main(int argc, char *argv[]) {
     CastManager castManager(&backend, !lookMode);
     CreatorUploadManager uploader(&backend);
     LocalVaultManager vault(&backend);
+    LinkedPlaylistManager linkedPlaylists(&backend, &vault);
     bezz.setVaultManager(&vault);
+    bezz.setLinkedPlaylistManager(&linkedPlaylists);
+    backend.setLinkedPlaylistManager(&linkedPlaylists);
 
     // Automatically record OCME uploads & duplicate-DID detections into the Local Video Vault.
     QObject::connect(&uploader, &CreatorUploadManager::publishResultChanged, &vault, [&uploader, &vault] {
@@ -241,10 +245,15 @@ int main(int argc, char *argv[]) {
     if (!lookMode)
         mpris.registerOnSessionBus();
 
-    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, [&mpris, &bezz] {
-        mpris.setPrivacyRedacted(bezz.privacyShieldActive());
-    });
-    mpris.setPrivacyRedacted(bezz.privacyShieldActive());
+    auto syncPrivacyRedaction = [&mpris, &bezz, &backend] {
+        const bool shieldOn = bezz.privacyShieldActive();
+        if (shieldOn)
+            backend.vaultStreamProxy()->purgeAllSensitiveState();
+        mpris.setPrivacyRedacted(shieldOn || backend.currentIsPrivateVaultStream());
+    };
+    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, syncPrivacyRedaction);
+    QObject::connect(&backend, &Backend::localPlaybackUrlChanged, &mpris, syncPrivacyRedaction);
+    syncPrivacyRedaction();
 
     auto syncIdle = [&idleInhibitor, &backend] {
         idleInhibitor.setActive(backend.playing());
@@ -311,6 +320,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("castManager", &castManager);
     engine.rootContext()->setContextProperty("uploader", &uploader);
     engine.rootContext()->setContextProperty("vault", &vault);
+    engine.rootContext()->setContextProperty("linkedPlaylists", &linkedPlaylists);
     engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
