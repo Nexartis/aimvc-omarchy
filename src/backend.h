@@ -15,6 +15,7 @@
 #include "channel_model.h"
 #include "connectors/content_connector.h"
 #include "hls_live_edge_proxy.h"
+#include "vault_stream_proxy.h"
 #include "ocme_directory_client.h"
 #include "ocme_guide_poller.h"
 #include "platform/audio_meter.h"
@@ -64,6 +65,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(QUrl localPlaybackUrl READ localPlaybackUrl NOTIFY localPlaybackUrlChanged)
+    Q_PROPERTY(bool currentIsPrivateVaultStream READ currentIsPrivateVaultStream NOTIFY localPlaybackUrlChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
     Q_PROPERTY(bool homeMode READ homeMode WRITE setHomeMode NOTIFY homeModeChanged)
     Q_PROPERTY(QUrl currentPrerollUrl READ currentPrerollUrl NOTIFY prerollChanged)
@@ -192,6 +194,10 @@ public:
     QString configDir() const { return m_configDir; }
     ConnectorManager *connectors() { return &m_connectors; }
     PlaylistHubClient *playlistHub() { return &m_playlistHub; }
+    VaultStreamProxy *vaultStreamProxy() { return &m_vaultStreamProxy; }
+    bool currentIsPrivateVaultStream() const;
+    bool playVaultStream(const VaultStreamProxy::StreamSpec &spec, const QString &title,
+                         const QString &subtitle = QString());
     QString communityFeedCursor() const { return m_communityFeedCursor; }
     void setCommunityFeedCursor(const QString &cursorIso);
     void persistSettings() const { saveConfig(); }
@@ -571,6 +577,8 @@ private:
     DeviceIdentity m_deviceIdentity;
     QNetworkAccessManager m_network;
     HlsLiveEdgeProxy m_hlsProxy;
+    VaultStreamProxy m_vaultStreamProxy;
+    QString m_activeVaultSlotId;
     OcmeDirectoryClient m_ocmeClient;
     OcmeGuidePoller m_guidePoller;
     AudioMeter m_audioMeter;

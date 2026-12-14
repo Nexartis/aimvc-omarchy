@@ -54,6 +54,7 @@
 #include "daemon/rocks_daemon.h"
 #include "hls_live_edge_proxy.h"
 #include "local_vault_manager.h"
+#include "vault_stream_proxy.h"
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
@@ -7675,6 +7676,351 @@ private slots:
         QVERIFY2(taintedPayload.contains(QStringLiteral("exception_gate_required")), qPrintable(taintedPayload));
         QVERIFY2(taintedPayload.contains(QStringLiteral("\"taint_escalated\":true")), qPrintable(taintedPayload));
         daemon.stop();
+    }
+
+    void vaultStreamProxyRamVerifiedAndFailClosedGuards() {
+        using OmarchyKit::Crypto::VaultBundleCrypto;
+        using OmarchyKit::Crypto::VaultMerkleProof;
+
+        // 1. Pure HTTP Range parser invariants
+        {
+            const auto none = VaultStreamProxy::parseRangeHeader({}, 1000);
+            QCOMPARE(none.status, VaultStreamProxy::RangeParseStatus::None);
+
+            const auto exact = VaultStreamProxy::parseRangeHeader("bytes=100-199", 1000);
+            QCOMPARE(exact.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(exact.range.start, 100);
+            QCOMPARE(exact.range.end, 199);
+
+            const auto openEnd = VaultStreamProxy::parseRangeHeader("bytes=900-", 1000);
+            QCOMPARE(openEnd.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(openEnd.range.start, 900);
+            QCOMPARE(openEnd.range.end, 999);
+
+            const auto suffix = VaultStreamProxy::parseRangeHeader("bytes=-50", 1000);
+            QCOMPARE(suffix.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(suffix.range.start, 950);
+            QCOMPARE(suffix.range.end, 999);
+
+            const auto clamped = VaultStreamProxy::parseRangeHeader("bytes=950-5000", 1000);
+            QCOMPARE(clamped.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(clamped.range.start, 950);
+            QCOMPARE(clamped.range.end, 999);
+
+            QCOMPARE(VaultStreamProxy::parseRangeHeader("bytes=0-10, 20-30", 1000).status,
+                     VaultStreamProxy::RangeParseStatus::Invalid);
+            QCOMPARE(VaultStreamProxy::parseRangeHeader("bytes=1000-", 1000).status,
+                     VaultStreamProxy::RangeParseStatus::Unsatisfiable);
+            QCOMPARE(VaultStreamProxy::parseRangeHeader("bytes=-0", 1000).status,
+                     VaultStreamProxy::RangeParseStatus::Unsatisfiable);
+        }
+
+        // 2. Build a real multi-chunk encrypted vault bundle (10 x 64 KiB chunks + tail = 640 KiB + 1234 B)
+        //    so we test cross-chunk ranges AND bounded 8-chunk LRU eviction!
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const qint64 chunkSize = 64 * 1024;
+        QByteArray plaintext(10 * chunkSize + 1234, Qt::Uninitialized);
+        for (int i = 0; i < plaintext.size(); ++i)
+            plaintext[i] = static_cast<char>((i * 31 + 17) & 0xFF);
+
+        const QString plainPath = tmp.filePath(QStringLiteral("plain.bin"));
+        const QString ctPath = tmp.filePath(QStringLiteral("cipher.bin"));
+        {
+            QFile f(plainPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(plaintext), plaintext.size());
+        }
+
+        const QByteArray dek32(32, '\x42');
+        const QString bundleId = QStringLiteral("vb_stage2_test_0001");
+        const QString domainId = QStringLiteral("op:test_operator");
+        const QString manifestSha = QString::fromLatin1(
+            QCryptographicHash::hash(QByteArrayLiteral("stage2-manifest"), QCryptographicHash::Sha256).toHex());
+
+        const auto enc = VaultBundleCrypto::encryptFileToChunkedCiphertext(
+            plainPath, ctPath, dek32, bundleId, domainId, manifestSha, chunkSize);
+        QVERIFY2(enc.ok, qPrintable(enc.error));
+        QCOMPARE(enc.totalChunks, 11);
+
+        QByteArray allCt;
+        {
+            QFile f(ctPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            allCt = f.readAll();
+        }
+        QVector<QByteArray> chunkCiphertexts;
+        QVector<QByteArray> leafHashes32;
+        qint64 off = 0;
+        for (const auto &ci : enc.chunks) {
+            const QByteArray slice = allCt.mid(off, ci.ciphertextBytes);
+            off += ci.ciphertextBytes;
+            chunkCiphertexts.append(slice);
+            leafHashes32.append(VaultBundleCrypto::computeChunkLeafHash32(ci.chunkIndex, slice));
+        }
+        QCOMPARE(VaultBundleCrypto::computeMerkleRootSha256Hex(leafHashes32), enc.ciphertextMerkleSha256);
+
+        // 3. Direct unit check of verifyAndDecryptChunk + tamper detection
+        VaultStreamProxy::StreamSpec baseSpec;
+        baseSpec.slotId = QStringLiteral("vault_clip_01");
+        baseSpec.bundleId = bundleId;
+        baseSpec.domainId = domainId;
+        baseSpec.vaultGrant = QStringLiteral("vg1.test_grant_token_secret");
+        baseSpec.dek32 = dek32;
+        baseSpec.manifestSha256 = manifestSha;
+        baseSpec.ciphertextMerkleSha256 = enc.ciphertextMerkleSha256;
+        baseSpec.chunkSizeBytes = chunkSize;
+        baseSpec.totalChunks = enc.totalChunks;
+        baseSpec.plaintextTotalBytes = plaintext.size();
+        baseSpec.mimeType = QByteArrayLiteral("video/mp4");
+        baseSpec.allowLoopback = true;
+
+        const auto proof2 = VaultBundleCrypto::buildChunkMerkleProof(leafHashes32, 2);
+        QVERIFY(proof2.has_value());
+        {
+            const auto okRes = VaultStreamProxy::verifyAndDecryptChunk(baseSpec, 2, chunkCiphertexts[2], *proof2);
+            QVERIFY2(okRes.ok, qPrintable(okRes.error));
+            QCOMPARE(okRes.plaintext, plaintext.mid(2 * chunkSize, chunkSize));
+
+            // Tampered ciphertext byte fails Merkle leaf verification before decrypt
+            QByteArray badCt = chunkCiphertexts[2];
+            badCt[10] ^= 0x55;
+            const auto badCtRes = VaultStreamProxy::verifyAndDecryptChunk(baseSpec, 2, badCt, *proof2);
+            QVERIFY(!badCtRes.ok);
+            QCOMPARE(badCtRes.error, QStringLiteral("merkle_leaf_mismatch"));
+
+            // Wrong domainId / AAD fails AEAD authentication
+            VaultStreamProxy::StreamSpec badDomain = baseSpec;
+            badDomain.domainId = QStringLiteral("op:attacker");
+            const auto badAadRes = VaultStreamProxy::verifyAndDecryptChunk(badDomain, 2, chunkCiphertexts[2], *proof2);
+            QVERIFY(!badAadRes.ok);
+            QCOMPARE(badAadRes.error, QStringLiteral("aead_auth_failed"));
+        }
+
+        // 4. Mock upstream Voyager Content Vault server enforcing Authorization: VaultGrant header
+        QTcpServer upstream;
+        QVERIFY(upstream.listen(QHostAddress::LocalHost, 0));
+        bool tamperChunkFive = false;
+        int seenGrantHeaderCount = 0;
+        bool sawForbiddenQueryGrant = false;
+        QObject::connect(&upstream, &QTcpServer::newConnection, &upstream, [&] {
+            while (QTcpSocket *s = upstream.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(s, &QTcpSocket::readyRead, s, [&, s, buf] {
+                    buf->append(s->readAll());
+                    const int endIdx = buf->indexOf("\r\n\r\n");
+                    if (endIdx < 0)
+                        return;
+                    const QList<QByteArray> lines = buf->left(endIdx).split('\n');
+                    const QList<QByteArray> parts = lines.first().trimmed().split(' ');
+                    const QString target = QString::fromUtf8(parts.value(1));
+                    if (target.contains(QStringLiteral("grant=")) || target.contains(QStringLiteral("token=")))
+                        sawForbiddenQueryGrant = true;
+
+                    QByteArray authHeader;
+                    for (int i = 1; i < lines.size(); ++i) {
+                        const QByteArray ln = lines.at(i).trimmed();
+                        if (ln.toLower().startsWith("authorization:"))
+                            authHeader = ln.mid(14).trimmed();
+                    }
+                    if (authHeader != QByteArrayLiteral("VaultGrant vg1.test_grant_token_secret")) {
+                        s->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\nConnection: close\r\n\r\nno\r\n");
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    ++seenGrantHeaderCount;
+
+                    const QString prefix = QStringLiteral("/v1/vault/bundles/") + bundleId;
+                    if (target.startsWith(prefix + QStringLiteral("/chunks/"))) {
+                        const qint64 idx = target.mid((prefix + QStringLiteral("/chunks/")).size()).toLongLong();
+                        QByteArray body = chunkCiphertexts.at(static_cast<int>(idx));
+                        if (tamperChunkFive && idx == 5)
+                            body[0] ^= 0xFF;
+                        const QByteArray hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+                                               + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+                        s->write(hdr + body);
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    if (target.startsWith(prefix + QStringLiteral("/merkle-proof?chunk="))) {
+                        const qint64 idx = target.mid((prefix + QStringLiteral("/merkle-proof?chunk=")).size()).toLongLong();
+                        const auto pr = VaultBundleCrypto::buildChunkMerkleProof(leafHashes32, idx);
+                        QJsonArray sibs;
+                        for (const auto &st : pr->siblings) {
+                            sibs.append(QJsonObject{{QStringLiteral("position"), st.position},
+                                                    {QStringLiteral("sha256"), st.sha256Hex}});
+                        }
+                        const QJsonObject j{
+                            {QStringLiteral("ok"), true},
+                            {QStringLiteral("bundle_id"), bundleId},
+                            {QStringLiteral("chunk_index"), static_cast<double>(pr->chunkIndex)},
+                            {QStringLiteral("total_chunks"), static_cast<double>(pr->totalChunks)},
+                            {QStringLiteral("leaf_sha256"), pr->leafSha256Hex},
+                            {QStringLiteral("root_sha256"), pr->rootSha256Hex},
+                            {QStringLiteral("siblings"), sibs},
+                        };
+                        const QByteArray body = QJsonDocument(j).toJson(QJsonDocument::Compact);
+                        const QByteArray hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                               + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+                        s->write(hdr + body);
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    s->write("HTTP/1.1 404 Not Found\r\nContent-Length: 3\r\nConnection: close\r\n\r\n404");
+                    s->disconnectFromHost();
+                });
+            }
+        });
+
+        QTemporaryDir lockDir;
+        QVERIFY(lockDir.isValid());
+        baseSpec.bundleBaseUrl = QUrl(QStringLiteral("http://127.0.0.1:%1/v1/vault/bundles/%2")
+                                          .arg(upstream.serverPort())
+                                          .arg(bundleId));
+
+        VaultStreamProxy proxy;
+        proxy.setPrivacyLockDir(lockDir.path());
+        const QUrl proxyUrl = proxy.registerStream(baseSpec);
+        QVERIFY(proxyUrl.isValid());
+        QVERIFY(VaultStreamProxy::isVaultProxyUrl(proxyUrl));
+        // Opaque URL: never leaks bundleId, grant, or manifest hash
+        QVERIFY(!proxyUrl.toString().contains(bundleId));
+        QVERIFY(!proxyUrl.toString().contains(baseSpec.vaultGrant));
+        QVERIFY(!proxyUrl.toString().contains(manifestSha));
+
+        auto rawHttp = [&](const QByteArray &reqBytes) -> QByteArray {
+            QTcpSocket c;
+            c.connectToHost(QHostAddress::LocalHost, proxy.port());
+            if (!c.waitForConnected(2000))
+                return {};
+            c.write(reqBytes);
+            c.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (c.state() != QAbstractSocket::UnconnectedState && t.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (c.bytesAvailable() > 0)
+                    resp.append(c.readAll());
+            }
+            resp.append(c.readAll());
+            return resp;
+        };
+
+        const QByteArray hostLine = QByteArrayLiteral("Host: 127.0.0.1:") + QByteArray::number(proxy.port()) + "\r\n";
+        const QByteArray pathBytes = proxyUrl.path().toUtf8();
+
+        // 5. Reject Origin header, wrong Host, bad token, and query strings
+        QVERIFY(rawHttp("GET " + pathBytes + " HTTP/1.1\r\n" + hostLine + "Origin: https://evil.example\r\n\r\n")
+                    .startsWith("HTTP/1.1 403"));
+        QVERIFY(rawHttp("GET " + pathBytes + " HTTP/1.1\r\nHost: evil.example\r\n\r\n").startsWith("HTTP/1.1 403"));
+        QVERIFY(rawHttp("GET " + pathBytes + "?grant=leak HTTP/1.1\r\n" + hostLine + "\r\n").startsWith("HTTP/1.1 400"));
+        QVERIFY(rawHttp("GET /vault/0000000000000000000000000000000000000000000000000000000000000000/slot/vault_clip_01/r1 HTTP/1.1\r\n"
+                        + hostLine + "\r\n")
+                    .startsWith("HTTP/1.1 403"));
+        // Reject newline-injected mimeType/slotId (PCRE2 $ newline smuggling) & out-of-range JSON proof indices
+        {
+            VaultStreamProxy::StreamSpec nlSpec = baseSpec;
+            nlSpec.mimeType = QByteArrayLiteral("video/mp4\n");
+            QVERIFY(!VaultStreamProxy::isValidSpec(nlSpec));
+            nlSpec.mimeType = QByteArrayLiteral("video/mp4");
+            nlSpec.slotId = QStringLiteral("vault_clip_01\n");
+            QVERIFY(!VaultStreamProxy::isValidSpec(nlSpec));
+            QVERIFY(!VaultStreamProxy::parseMerkleProofJson(
+                         R"({"ok":true,"chunk_index":1e20,"total_chunks":1,"leaf_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","root_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","siblings":[]})",
+                         bundleId)
+                         .has_value());
+        }
+
+        // 6. HEAD returns 200 with exact Content-Length & Accept-Ranges without fetching upstream
+        const QByteArray headResp = rawHttp("HEAD " + pathBytes + " HTTP/1.1\r\n" + hostLine + "\r\n");
+        QVERIFY(headResp.startsWith("HTTP/1.1 200 OK\r\n"));
+        QVERIFY(headResp.contains("Accept-Ranges: bytes\r\n"));
+        QVERIFY(headResp.contains("Content-Length: " + QByteArray::number(plaintext.size()) + "\r\n"));
+        QCOMPARE(seenGrantHeaderCount, 0);
+
+        // 7. Cross-chunk HTTP 206 Range request spans chunks 0, 1, 2 and matches plaintext byte-for-byte
+        const qint64 rStart = chunkSize - 512;
+        const qint64 rEnd = 2 * chunkSize + 1023;
+        const QByteArray r206 = rawHttp("GET " + pathBytes + " HTTP/1.1\r\n" + hostLine
+                                        + "Range: bytes=" + QByteArray::number(rStart) + "-" + QByteArray::number(rEnd)
+                                        + "\r\n\r\n");
+        const int sep = r206.indexOf("\r\n\r\n");
+        QVERIFY(sep > 0);
+        const QByteArray hdr206 = r206.left(sep);
+        const QByteArray body206 = r206.mid(sep + 4);
+        QVERIFY(hdr206.startsWith("HTTP/1.1 206 Partial Content\r\n"));
+        QVERIFY(hdr206.contains("Content-Range: bytes " + QByteArray::number(rStart) + "-" + QByteArray::number(rEnd)
+                                + "/" + QByteArray::number(plaintext.size())));
+        QCOMPARE(body206, plaintext.mid(rStart, (rEnd - rStart) + 1));
+        QVERIFY(seenGrantHeaderCount >= 6);
+        QVERIFY(!sawForbiddenQueryGrant);
+
+        // 8. Full stream traverses all 11 chunks -> bounded 8-chunk RAM LRU never exceeds kMaxCachedChunks!
+        const QByteArray fullResp = rawHttp("GET " + pathBytes + " HTTP/1.1\r\n" + hostLine + "\r\n");
+        const int fullSep = fullResp.indexOf("\r\n\r\n");
+        QVERIFY(fullSep > 0);
+        QVERIFY(fullResp.left(fullSep).startsWith("HTTP/1.1 200 OK\r\n"));
+        QCOMPARE(fullResp.mid(fullSep + 4), plaintext);
+        QCOMPARE(proxy.cachedChunkCount(), VaultStreamProxy::kMaxCachedChunks);
+
+        // 9. Tampered upstream chunk fails closed with 502 and emits chunkVerificationFailed
+        proxy.clearSlot(baseSpec.slotId);
+        QCOMPARE(proxy.cachedChunkCount(), 0);
+        const QUrl proxyUrl2 = proxy.registerStream(baseSpec);
+        tamperChunkFive = true;
+        QSignalSpy failSpy(&proxy, &VaultStreamProxy::chunkVerificationFailed);
+        const QByteArray tamperResp = rawHttp("GET " + proxyUrl2.path().toUtf8() + " HTTP/1.1\r\n" + hostLine
+                                              + "Range: bytes=" + QByteArray::number(5 * chunkSize) + "-"
+                                              + QByteArray::number(5 * chunkSize + 127) + "\r\n\r\n");
+        QVERIFY(tamperResp.startsWith("HTTP/1.1 502"));
+        QCOMPARE(failSpy.count(), 1);
+        tamperChunkFive = false;
+
+        // 10. PrivacyShieldLock (`local_only`) immediately denies with 403 and purges all RAM cache & slots
+        ::chmod(lockDir.path().toUtf8().constData(), 0700);
+        OmarchyKit::AgentMesh::PrivacyShieldLock shield(lockDir.path());
+        QString shieldErr;
+        QVERIFY2(shield.acquire(QStringLiteral("test-vault-stream-shield"),
+                                QStringLiteral("ctx-vault-stream"),
+                                OmarchyKit::Core::PrivacyTier::LocalOnly,
+                                &shieldErr),
+                 qPrintable(shieldErr));
+        const QByteArray shieldedResp = rawHttp("GET " + proxyUrl2.path().toUtf8() + " HTTP/1.1\r\n" + hostLine + "\r\n");
+        QVERIFY(shieldedResp.startsWith("HTTP/1.1 403"));
+        QVERIFY(shieldedResp.contains("X-Omarchy-Privacy-Shield: local_only"));
+        QCOMPARE(proxy.cachedChunkCount(), 0);
+        QVERIFY(!proxy.hasSlot(baseSpec.slotId));
+        shield.release();
+
+        // 11. Backend + CastManager fail-closed LAN Cast refusal on private encrypted vault stream
+        QTemporaryDir cfgDir;
+        Backend be(cfgDir.path());
+        be.vaultStreamProxy()->setPrivacyLockDir(lockDir.path());
+        QVERIFY(be.playVaultStream(baseSpec, QStringLiteral("Top Secret Cut"), QStringLiteral("Voyager Vault")));
+        QVERIFY(be.currentIsPrivateVaultStream());
+        CastManager castMgr(&be, /*enableNetworkDiscovery=*/false);
+        QVERIFY(!castMgr.startLanWebCast());
+        QVERIFY(!castMgr.casting());
+        QVERIFY(castMgr.statusMessage().contains(QStringLiteral("Private encrypted vault"), Qt::CaseInsensitive));
+        be.stopPlayback();
+        QVERIFY(!be.currentIsPrivateVaultStream());
+        QVERIFY(!be.vaultStreamProxy()->hasSlot(baseSpec.slotId));
+
+        // 12. MprisService never caches or republishes private vault metadata on D-Bus when redaction turns off
+        {
+            MprisService mpris;
+            mpris.setPrivacyRedacted(true);
+            mpris.setPlaybackState(QStringLiteral("Playing"), QStringLiteral("vault_clip_01"),
+                                   QStringLiteral("Top Secret Cut"), QStringLiteral("Voyager Vault"),
+                                   false, QString(), 60000000, true);
+            QCOMPARE(mpris.metadata().value(QStringLiteral("xesam:title")).toString(),
+                     QStringLiteral("Omarchy Rocks — Private Session"));
+            // Turning redaction off before next non-private state MUST NOT republish "Top Secret Cut"!
+            mpris.setPrivacyRedacted(false);
+            QVERIFY(!mpris.metadata().value(QStringLiteral("xesam:title")).toString().contains(QStringLiteral("Top Secret")));
+            QCOMPARE(mpris.playbackStatus(), QStringLiteral("Stopped"));
+        }
     }
 };
 

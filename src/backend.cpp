@@ -2746,7 +2746,43 @@ void Backend::clearMediaTelemetry() {
         emit telemetryChanged();
 }
 
+bool Backend::currentIsPrivateVaultStream() const {
+    return VaultStreamProxy::isVaultProxyUrl(m_activeStreamUrl)
+           || VaultStreamProxy::isVaultProxyUrl(m_localPlaybackUrl);
+}
+
+bool Backend::playVaultStream(const VaultStreamProxy::StreamSpec &spec, const QString &title,
+                              const QString &subtitle) {
+    const QUrl proxyUrl = m_vaultStreamProxy.registerStream(spec);
+    if (!proxyUrl.isValid() || proxyUrl.isEmpty())
+        return false;
+
+    ++m_requestGen;
+    m_sessionRefreshTimer.stop();
+    m_currentIndex = -1;
+    m_adHocTitle = title.trimmed().isEmpty() ? QStringLiteral("Private Vault Stream") : title.trimmed();
+    m_adHocSubtitle = subtitle.trimmed();
+    m_playbackRequested = true;
+    m_loading = false;
+    m_errorText.clear();
+    clearMediaTelemetry();
+
+    if (!m_activeVaultSlotId.isEmpty() && m_activeVaultSlotId != spec.slotId.trimmed())
+        m_vaultStreamProxy.clearSlot(m_activeVaultSlotId);
+    m_activeVaultSlotId = spec.slotId.trimmed();
+
+    setActiveStreamUrl(proxyUrl, /*useLiveEdgeProxy=*/false);
+    emit currentChannelChanged();
+    emit smartTrackChanged();
+    emit statusChanged();
+    return true;
+}
+
 void Backend::setActiveStreamUrl(const QUrl &url, bool useLiveEdgeProxy, bool silentRefresh) {
+    if (!VaultStreamProxy::isVaultProxyUrl(url) && !m_activeVaultSlotId.isEmpty()) {
+        m_vaultStreamProxy.clearSlot(m_activeVaultSlotId);
+        m_activeVaultSlotId.clear();
+    }
     const bool activeChanged = (m_activeStreamUrl != url);
     m_activeStreamUrl = url;
 
