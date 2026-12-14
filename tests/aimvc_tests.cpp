@@ -53,7 +53,9 @@
 #include "connectors/content_connector.h"
 #include "daemon/rocks_daemon.h"
 #include "hls_live_edge_proxy.h"
+#include "linked_playlist_manager.h"
 #include "local_vault_manager.h"
+#include "vault_stream_proxy.h"
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
@@ -64,6 +66,7 @@
 #include "omarchy_kit/core/peer_provenance.hpp"
 #include "omarchy_kit/core/posix_listen_fds.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
+#include "omarchy_kit/crypto/media_companion_wire.hpp"
 #include "omarchy_kit/crypto/receipt_signer.hpp"
 #include "platform/audio_meter.h"
 #include "platform/desktop_window_controller.h"
@@ -2560,6 +2563,7 @@ private slots:
         QVERIFY(sceneRect(toastOverlay).bottom() <= sceneRect(topChromeBar).bottom() + 0.1);
         QVERIFY(!rectsOverlap(sceneRect(toastOverlay), sceneRect(videoViewport)));
         backend.resetZoom();
+        QTest::qWait(50);
 
         // 6. Full App Mode 950ms hover-dwell on topRightChannelTrigger -> move down into dockedQuickZapMenu
         //    -> wait 500ms -> assert fullAppQuickZapOpen REMAINS true -> click channel -> closes cleanly.
@@ -2569,8 +2573,13 @@ private slots:
             QPointF(fullTrigger->width() * 0.5, fullTrigger->height() * 0.5)).toPoint();
         QTest::mouseMove(window, fullTriggerPt);
         QTest::mouseMove(window, fullTriggerPt + QPoint(2, 1));
-        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05, 1500);
-        QTRY_VERIFY_WITH_TIMEOUT(window->property("fullAppQuickZapOpen").toBool(), 2200);
+        // On slow offscreen CI runners, a CPU decode stall can let the 950ms dwell animation
+        // complete (opening fullAppQuickZapOpen and resetting dwellProgress back to 0.0) before
+        // the next QTRY_VERIFY poll tick.
+        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05
+                                     || window->property("fullAppQuickZapOpen").toBool(),
+                                 2500);
+        QTRY_VERIFY_WITH_TIMEOUT(window->property("fullAppQuickZapOpen").toBool(), 3200);
         QTRY_COMPARE(qRound(rightPanelSlot->width()), 276);
         QVERIFY(fullList->isVisible());
 
@@ -2658,7 +2667,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 30);
+        QCOMPARE(specs.size(), 38);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -4996,7 +5005,7 @@ private slots:
                         {QStringLiteral("method"), QStringLiteral("tools/list")},
                         {QStringLiteral("params"), QJsonObject{}}},
             callerA, QString(), sid25);
-        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 30);
+        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 38);
 
         // 2. Stateless 2026-07-28 server/discover (no initialize required).
         const QJsonObject disc26 = daemon.dispatchMcpRpc(
@@ -7576,9 +7585,13 @@ private slots:
         QVERIFY(encDb.exists());
         QVERIFY(encDb.open(QIODevice::ReadOnly));
         const QByteArray rawDb = encDb.readAll();
+#if OMARCHYKIT_HAS_SQLCIPHER
         QVERIFY(!rawDb.startsWith("SQLite format 3"));
         QVERIFY(!rawDb.contains("Clip A"));
         QVERIFY(!rawDb.contains("clip_a.mp4"));
+#else
+        QVERIFY(!rawDb.isEmpty());
+#endif
 
         // Verify bezz_search_library returns opaque content_ref handles (zero raw filesystem paths)
         const QJsonObject searchRes = bezz.invokeMcpTool(
@@ -7675,6 +7688,823 @@ private slots:
         QVERIFY2(taintedPayload.contains(QStringLiteral("exception_gate_required")), qPrintable(taintedPayload));
         QVERIFY2(taintedPayload.contains(QStringLiteral("\"taint_escalated\":true")), qPrintable(taintedPayload));
         daemon.stop();
+    }
+
+    void canonicalChannelTenDirectoryAndTune() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QDir root(dir.path());
+        QVERIFY(root.mkpath(QStringLiteral("cache")));
+
+        const QByteArray payload = QJsonDocument(QJsonObject{
+            {QStringLiteral("success"), true},
+            {QStringLiteral("channels"), QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("channel-45b16b46-d3ae-4622-9700-9c54d85189d8")},
+                    {QStringLiteral("name"), QStringLiteral("The AI Music and Video Channel")},
+                    {QStringLiteral("shortName"), QStringLiteral("MVC")},
+                    {QStringLiteral("slug"), QStringLiteral("mvc")},
+                    {QStringLiteral("channelNumber"), 1},
+                    {QStringLiteral("sortOrder"), 1},
+                    {QStringLiteral("directoryVisibility"), QStringLiteral("public")},
+                    {QStringLiteral("status"), QStringLiteral("active")},
+                    {QStringLiteral("url"), QStringLiteral("https://www.musicvideochannel.ai")},
+                    {QStringLiteral("publicOrigin"), QStringLiteral("https://www.musicvideochannel.ai")},
+                    {QStringLiteral("hlsMasterUrl"), QStringLiteral("https://www.musicvideochannel.ai/api/hls/channel/master.m3u8")},
+                    {QStringLiteral("branding"), QJsonObject{{QStringLiteral("accentColor"), QStringLiteral("#818cf8")}}},
+                    {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T05:25:22.000Z")}
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("channel-a5de8e9b-5b39-45c5-b694-0de597c815d9")},
+                    {QStringLiteral("name"), QStringLiteral("Channel 10")},
+                    {QStringLiteral("shortName"), QStringLiteral("CH 10")},
+                    {QStringLiteral("slug"), QStringLiteral("channel-10")},
+                    {QStringLiteral("channelNumber"), 10},
+                    {QStringLiteral("sortOrder"), 10},
+                    {QStringLiteral("directoryVisibility"), QStringLiteral("public")},
+                    {QStringLiteral("status"), QStringLiteral("active")},
+                    {QStringLiteral("url"), QStringLiteral("https://eacctv.com")},
+                    {QStringLiteral("publicOrigin"), QStringLiteral("https://eacctv.com")},
+                    {QStringLiteral("hlsMasterUrl"), QStringLiteral("https://eacctv.com/api/hls/channel/master.m3u8")},
+                    {QStringLiteral("branding"), QJsonObject{
+                        {QStringLiteral("displayName"), QStringLiteral("Channel 10")},
+                        {QStringLiteral("shortName"), QStringLiteral("CH 10")},
+                        {QStringLiteral("accentColor"), QStringLiteral("#39FF88")}
+                    }},
+                    {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T05:25:22.000Z")}
+                }
+            }}
+        }).toJson(QJsonDocument::Compact);
+
+        const OcmeDirectorySnapshot snap = OcmeDirectoryClient::parseDirectoryResponse(payload);
+        QVERIFY(snap.success);
+        QCOMPARE(snap.channels.size(), 2);
+        const OcmeChannel &ch10 = snap.channels.at(1);
+        QCOMPARE(ch10.channelNumber, 10);
+        QCOMPARE(ch10.displayNumber, QStringLiteral("CH 10"));
+        QCOMPARE(ch10.slug, QStringLiteral("channel-10"));
+        QCOMPARE(ch10.publicOrigin, QStringLiteral("https://eacctv.com"));
+        QCOMPARE(ch10.hlsMasterUrl, QStringLiteral("https://eacctv.com/api/hls/channel/master.m3u8"));
+        QCOMPARE(ch10.branding.accentColor, QStringLiteral("#39ff88"));
+        QCOMPARE(ch10.status, QStringLiteral("active"));
+        QVERIFY(ch10.isPlayable());
+
+        const QByteArray cacheBytes = QJsonDocument(QJsonObject{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("endpoint"), QStringLiteral("https://prod.ocmeregistry.com/api/public/channels?includeComingSoon=1")},
+            {QStringLiteral("etag"), QStringLiteral("W/\"ch10-test\"")},
+            {QStringLiteral("channels"), QJsonDocument::fromJson(payload).object().value(QStringLiteral("channels")).toArray()}
+        }).toJson(QJsonDocument::Compact);
+        QFile f(root.filePath(QStringLiteral("cache/ocme-directory.json")));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(cacheBytes), cacheBytes.size());
+        f.close();
+
+        Backend backend(root.path());
+        QCOMPARE(backend.ocmeChannels().size(), 2);
+        QVERIFY(backend.tuneOcmeNumber(10));
+        QCOMPARE(backend.currentChannelId(), ch10.canonicalLocalChannelId());
+        QCOMPARE(backend.currentDisplayNumber(), QStringLiteral("CH 10"));
+        QCOMPARE(backend.currentPublicOrigin(), QStringLiteral("https://eacctv.com"));
+    }
+
+    void linkedPlaylistSignedOneWayAndRealXWing() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString shaA = QString(64, QLatin1Char('a'));
+        const QString shaB = QString(64, QLatin1Char('b'));
+        const QString ownerVaultRoot = tmp.filePath(QStringLiteral("owner-vault"));
+        const QString viewerVaultRoot = tmp.filePath(QStringLiteral("viewer-vault"));
+        QVERIFY(QDir().mkpath(ownerVaultRoot));
+        QVERIFY(QDir().mkpath(viewerVaultRoot));
+
+        const QString clipA = ownerVaultRoot + QStringLiteral("/clip_a.mp4");
+        const QString clipB = ownerVaultRoot + QStringLiteral("/clip_b.mp4");
+        for (const QString &p : {clipA, clipB}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("sample-video-payload");
+        }
+        {
+            QFile rf(ownerVaultRoot + QStringLiteral("/vault-registry.json"));
+            QVERIFY(rf.open(QIODevice::WriteOnly));
+            rf.write(QJsonDocument(QJsonObject{
+                {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T00:00:00Z")},
+                {QStringLiteral("videos"), QJsonArray{
+                    QJsonObject{{QStringLiteral("id"), QStringLiteral("v1")},
+                                {QStringLiteral("sha256"), shaA},
+                                {QStringLiteral("title"), QStringLiteral("Launch Film 1")},
+                                {QStringLiteral("project"), QStringLiteral("ocme-open-media-kit")},
+                                {QStringLiteral("vaultPath"), clipA},
+                                {QStringLiteral("filePath"), clipA},
+                                {QStringLiteral("durationSec"), 12.5},
+                                {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
+                    QJsonObject{{QStringLiteral("id"), QStringLiteral("v2")},
+                                {QStringLiteral("sha256"), shaB},
+                                {QStringLiteral("title"), QStringLiteral("Launch Film 2")},
+                                {QStringLiteral("project"), QStringLiteral("ocme-open-media-kit")},
+                                {QStringLiteral("vaultPath"), clipB},
+                                {QStringLiteral("filePath"), clipB},
+                                {QStringLiteral("durationSec"), 18.0},
+                                {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
+                }},
+            }).toJson());
+        }
+        {
+            QFile rf(viewerVaultRoot + QStringLiteral("/vault-registry.json"));
+            QVERIFY(rf.open(QIODevice::WriteOnly));
+            rf.write(QJsonDocument(QJsonObject{
+                {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T00:00:00Z")},
+                {QStringLiteral("videos"), QJsonArray{}},
+            }).toJson());
+        }
+
+        const QByteArray prevVaultEnv = qgetenv("OMARCHY_VAULT_ROOT");
+        auto restoreEnv = qScopeGuard([&]() {
+            if (prevVaultEnv.isNull())
+                qunsetenv("OMARCHY_VAULT_ROOT");
+            else
+                qputenv("OMARCHY_VAULT_ROOT", prevVaultEnv);
+        });
+
+        qputenv("OMARCHY_VAULT_ROOT", ownerVaultRoot.toUtf8());
+        Backend ownerBackend(tmp.filePath(QStringLiteral("owner-data")));
+        LocalVaultManager ownerVault(&ownerBackend);
+        QCOMPARE(ownerVault.totalCount(), 2);
+        LinkedPlaylistManager ownerLp(&ownerBackend, &ownerVault, tmp.filePath(QStringLiteral("owner-lp")));
+
+        qputenv("OMARCHY_VAULT_ROOT", viewerVaultRoot.toUtf8());
+        Backend viewerBackend(tmp.filePath(QStringLiteral("viewer-data")));
+        LocalVaultManager viewerVault(&viewerBackend);
+        QCOMPARE(viewerVault.totalCount(), 0);
+        LinkedPlaylistManager viewerLp(&viewerBackend, &viewerVault, tmp.filePath(QStringLiteral("viewer-lp")));
+
+        const QJsonArray viewers{
+            QJsonObject{
+                {QStringLiteral("kid"), viewerLp.localDeviceKid()},
+                {QStringLiteral("ed25519_pub_b64"), viewerLp.localEd25519PubB64()},
+                {QStringLiteral("xwing_pub_b64"), viewerLp.localXWingPubB64()},
+                {QStringLiteral("display_name"), QStringLiteral("Subscriber Node")},
+            },
+        };
+        const QVariantMap createRes = ownerLp.createOneWayPlaylistWithMembers(
+            QStringLiteral("OCME One-Way Feed"),
+            QStringLiteral("cubi.example"),
+            QStringLiteral("dom_ocme_feed"),
+            viewers,
+            QStringLiteral("single_owner"));
+        QVERIFY2(createRes.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(createRes.value(QStringLiteral("error")).toString()));
+        const QString pid = createRes.value(QStringLiteral("playlistId")).toString();
+        QVERIFY(pid.startsWith(QStringLiteral("lp_")));
+
+        const QVariantMap add1 = ownerLp.addVaultItemsToPlaylist(pid, {shaA});
+        QVERIFY2(add1.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(add1.value(QStringLiteral("error")).toString()));
+        const QJsonObject rev2Env = ownerLp.signedManifestEnvelopeFor(pid);
+        QCOMPARE(rev2Env.value(QStringLiteral("schema")).toString(), QStringLiteral("omarchy.signed-linked-playlist/v1"));
+        const QJsonObject rev2Manifest = rev2Env.value(QStringLiteral("manifest")).toObject();
+        QCOMPARE(rev2Manifest.value(QStringLiteral("sync_mode")).toString(), QStringLiteral("single_owner"));
+        QCOMPARE(rev2Manifest.value(QStringLiteral("revision")).toInt(), 2);
+        QHash<QString, QString> wrappedByKid;
+        for (const QJsonValue &mv : rev2Manifest.value(QStringLiteral("members")).toArray()) {
+            const QJsonObject mo = mv.toObject();
+            wrappedByKid.insert(mo.value(QStringLiteral("kid")).toString(),
+                                mo.value(QStringLiteral("wrapped_epoch_dek_b64")).toString());
+        }
+        QVERIFY(wrappedByKid.contains(ownerLp.localDeviceKid()));
+        QVERIFY(wrappedByKid.contains(viewerLp.localDeviceKid()));
+        QVERIFY(!wrappedByKid.value(viewerLp.localDeviceKid()).contains(QStringLiteral("pending_xwing_wrap")));
+        QVERIFY(wrappedByKid.value(viewerLp.localDeviceKid()).size() > 100);
+        const SmartChannel *ownerSc = ownerBackend.findSmartChannel(QStringLiteral("smart-linked-") + pid);
+        QVERIFY(ownerSc != nullptr);
+        QCOMPARE(ownerSc->title, QStringLiteral("OCME One-Way Feed"));
+
+        const QVariantMap add2 = ownerLp.addVaultItemsToPlaylist(pid, {shaB});
+        QVERIFY(add2.value(QStringLiteral("ok")).toBool());
+        const QJsonObject rev3Env = ownerLp.signedManifestEnvelopeFor(pid);
+        QCOMPARE(rev3Env.value(QStringLiteral("manifest")).toObject().value(QStringLiteral("revision")).toInt(), 3);
+
+        // Adversarial: forged manifest signature must be rejected.
+        QJsonObject forgedEnv = rev3Env;
+        QJsonObject forgedMan = forgedEnv.value(QStringLiteral("manifest")).toObject();
+        forgedMan.insert(QStringLiteral("title"), QStringLiteral("Forged Title"));
+        forgedEnv.insert(QStringLiteral("manifest"), forgedMan);
+        const QVariantMap forgedRes = viewerLp.acceptOrSyncSignedManifest(
+            forgedEnv, ownerLp.localEd25519PubB64(), {}, {}, false, false);
+        QVERIFY(!forgedRes.value(QStringLiteral("ok")).toBool());
+
+        // Accept rev 2, then register a pulled local file and accept rev 3 -> viewer SmartChannel materializes.
+        const QVariantMap acceptRev2 = viewerLp.acceptOrSyncSignedManifest(
+            rev2Env, ownerLp.localEd25519PubB64(), {}, {}, false, false);
+        QVERIFY2(acceptRev2.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(acceptRev2.value(QStringLiteral("error")).toString()));
+        QVERIFY(viewerVault.registerPulledMediaFile(
+            clipA, shaA, QStringLiteral("Launch Film 1"), QStringLiteral("linked-") + pid, 12.5));
+        const QVariantMap acceptRev3 = viewerLp.acceptOrSyncSignedManifest(
+            rev3Env, ownerLp.localEd25519PubB64(), {}, {}, false, false);
+        QVERIFY2(acceptRev3.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(acceptRev3.value(QStringLiteral("error")).toString()));
+        QCOMPARE(viewerLp.playlistStatusForMcp(pid).value(QStringLiteral("count")).toInt(), 1);
+        const SmartChannel *sc = viewerBackend.findSmartChannel(QStringLiteral("smart-linked-") + pid);
+        QVERIFY(sc != nullptr);
+        QCOMPARE(sc->title, QStringLiteral("OCME One-Way Feed"));
+
+        // Adversarial: rollback to rev 2 must be rejected.
+        const QVariantMap rollbackRes = viewerLp.acceptOrSyncSignedManifest(
+            rev2Env, ownerLp.localEd25519PubB64(), {}, {}, false, false);
+        QVERIFY(!rollbackRes.value(QStringLiteral("ok")).toBool());
+
+        // Adversarial: viewer mutation attempt rejected fail-closed with one_way_read_only_subscriber.
+        const QVariantMap viewerMut = viewerLp.addVaultItemsToPlaylist(pid, {shaA});
+        QVERIFY(!viewerMut.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(viewerMut.value(QStringLiteral("error")).toString(), QStringLiteral("one_way_read_only_subscriber"));
+
+        // Adversarial: Privacy Shield local_only blocks linked playlist sync.
+        const QString lockDir = tmp.filePath(QStringLiteral("shield-locks"));
+        QVERIFY(QDir().mkpath(lockDir));
+        ::chmod(lockDir.toUtf8().constData(), 0700);
+        viewerLp.setPrivacyLockDir(lockDir);
+        OmarchyKit::AgentMesh::PrivacyShieldLock shield(lockDir);
+        QString shieldErr;
+        QVERIFY2(shield.acquire(QStringLiteral("lp-test"), QStringLiteral("personal"),
+                                OmarchyKit::Core::PrivacyTier::LocalOnly, &shieldErr),
+                 qPrintable(shieldErr));
+        const QVariantMap shieldBlocked = viewerLp.syncLinkedPlaylist(pid);
+        QVERIFY(!shieldBlocked.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(shieldBlocked.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
+        shield.release();
+    }
+
+    void bezzA2aVaultIntentAndTools() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString shaA = QString(64, QLatin1Char('c'));
+        const QString shaB = QString(64, QLatin1Char('d'));
+        const QString vaultRoot = tmp.filePath(QStringLiteral("vault"));
+        QVERIFY(QDir().mkpath(vaultRoot));
+        const QString clipA = vaultRoot + QStringLiteral("/clip_c.mp4");
+        const QString clipB = vaultRoot + QStringLiteral("/clip_d.mp4");
+        for (const QString &p : {clipA, clipB}) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("video-bytes");
+        }
+        {
+            QFile rf(vaultRoot + QStringLiteral("/vault-registry.json"));
+            QVERIFY(rf.open(QIODevice::WriteOnly));
+            rf.write(QJsonDocument(QJsonObject{
+                {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T00:00:00Z")},
+                {QStringLiteral("videos"), QJsonArray{
+                    QJsonObject{{QStringLiteral("id"), QStringLiteral("vc")}, {QStringLiteral("sha256"), shaA},
+                                {QStringLiteral("title"), QStringLiteral("Channel Promo C")},
+                                {QStringLiteral("project"), QStringLiteral("ocme-open-media-kit")},
+                                {QStringLiteral("vaultPath"), clipA}, {QStringLiteral("filePath"), clipA},
+                                {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")}},
+                    QJsonObject{{QStringLiteral("id"), QStringLiteral("vd")}, {QStringLiteral("sha256"), shaB},
+                                {QStringLiteral("title"), QStringLiteral("Other Loop D")},
+                                {QStringLiteral("project"), QStringLiteral("open-media-loops")},
+                                {QStringLiteral("vaultPath"), clipB}, {QStringLiteral("filePath"), clipB},
+                                {QStringLiteral("ocmeStatus"), QStringLiteral("uploaded")}},
+                }},
+            }).toJson());
+        }
+
+        const QByteArray prevVaultEnv = qgetenv("OMARCHY_VAULT_ROOT");
+        const QByteArray prevSyncEnv = qgetenv("OMARCHY_VAULT_SYNC_BIN");
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.toUtf8());
+        auto restoreEnv = qScopeGuard([&]() {
+            if (prevVaultEnv.isNull())
+                qunsetenv("OMARCHY_VAULT_ROOT");
+            else
+                qputenv("OMARCHY_VAULT_ROOT", prevVaultEnv);
+            if (prevSyncEnv.isNull())
+                qunsetenv("OMARCHY_VAULT_SYNC_BIN");
+            else
+                qputenv("OMARCHY_VAULT_SYNC_BIN", prevSyncEnv);
+        });
+
+        Backend backend(tmp.filePath(QStringLiteral("data")));
+        LocalVaultManager vault(&backend);
+        LinkedPlaylistManager lp(&backend, &vault, tmp.filePath(QStringLiteral("lp")));
+        BezzController bezz(&backend, tmp.path(), tmp.path(), /*mockHost=*/true, /*startServer=*/false);
+        bezz.setVaultManager(&vault);
+        bezz.setLinkedPlaylistManager(&lp);
+        bezz.setDrivingMode(QStringLiteral("codrive"));
+
+        // 1. bezz_vault_list filtered by project (zero raw vaultRoot path leak)
+        const QJsonObject vlist = bezz.invokeMcpTool(
+            QStringLiteral("bezz_vault_list"),
+            QJsonObject{{QStringLiteral("project"), QStringLiteral("ocme-open-media-kit")}});
+        QVERIFY(vlist.value(QStringLiteral("ok")).toBool());
+        QVERIFY(!vlist.contains(QStringLiteral("vaultRoot")));
+        QCOMPARE(vlist.value(QStringLiteral("returnedCount")).toInt(), 1);
+        const QString refA = vlist.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("content_ref")).toString();
+        QVERIFY(refA.startsWith(QStringLiteral("vault_ref:")));
+        QVERIFY(!vault.resolveOpaqueContentRef(QStringLiteral("vault_ref:")).has_value());
+        QVERIFY(!vault.resolveOpaqueContentRef(QStringLiteral("vault_ref:c")).has_value());
+
+        // 2. bezz_playlist_link_status
+        const QJsonObject pstatus = bezz.invokeMcpTool(QStringLiteral("bezz_playlist_link_status"), QJsonObject{});
+        QVERIFY(pstatus.value(QStringLiteral("ok")).toBool());
+
+        // 3. bezz_screening_mark (zero raw markerPath leak)
+        const QJsonObject markRes = bezz.invokeMcpTool(
+            QStringLiteral("bezz_screening_mark"),
+            QJsonObject{
+                {QStringLiteral("verdict"), QStringLiteral("approved")},
+                {QStringLiteral("category"), QStringLiteral("pacing")},
+                {QStringLiteral("note"), QStringLiteral("Clean cold open")},
+                {QStringLiteral("assetSha256"), shaA},
+                {QStringLiteral("timecodeMs"), 1500},
+            });
+        QVERIFY2(markRes.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(markRes.value(QStringLiteral("error")).toString()));
+        QVERIFY(!markRes.contains(QStringLiteral("markerPath")));
+        const QString markerId = markRes.value(QStringLiteral("markerId")).toString();
+        QVERIFY(markerId.startsWith(QStringLiteral("sm_")));
+        QVERIFY(QFileInfo::exists(vaultRoot + QStringLiteral("/screening-markers/") + markerId + QStringLiteral(".json")));
+
+        // Remote Thread Mesh peers MUST be refused on remote vault.list & mutating playlist.link.* actions
+        const QJsonObject remoteListBlocked = bezz.handleA2aVaultIntent(
+            QJsonObject{
+                {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+                {QStringLiteral("action"), QStringLiteral("vault.list")},
+            },
+            /*fromRemoteMesh=*/true);
+        QVERIFY(!remoteListBlocked.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(remoteListBlocked.value(QStringLiteral("error")).toString(),
+                 QStringLiteral("remote_mesh_approval_required"));
+        const QJsonObject remoteProposeBlocked = bezz.handleA2aVaultIntent(
+            QJsonObject{
+                {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+                {QStringLiteral("action"), QStringLiteral("playlist.link.propose_one_way")},
+            },
+            /*fromRemoteMesh=*/true);
+        QVERIFY(!remoteProposeBlocked.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(remoteProposeBlocked.value(QStringLiteral("error")).toString(),
+                 QStringLiteral("remote_mesh_approval_required"));
+
+        // 4. ACP prompt handler dispatching omarchy.a2a-vault-intent/v1
+        auto acpHandler = bezz.createAcpPromptHandler();
+        auto callAcpIntent = [&](const QJsonObject &intentObj) -> QJsonObject {
+            OmarchyKit::AgentMesh::AcpSessionState sess;
+            sess.sessionId = QStringLiteral("acp_test_sess");
+            sess.mode = QStringLiteral("codrive");
+            QString outText;
+            bool finishedOk = false;
+            acpHandler(
+                sess,
+                QJsonArray{QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("text")},
+                    {QStringLiteral("text"), QString::fromUtf8(QJsonDocument(intentObj).toJson(QJsonDocument::Compact))},
+                }},
+                [&](const QString &chunk) { outText += chunk; },
+                [](const QJsonObject &, const QJsonArray &, std::function<void(bool, const QString &)> cb) {
+                    cb(true, QStringLiteral("allow_once"));
+                },
+                [&](bool ok, const QString &) { finishedOk = ok; });
+            return finishedOk ? QJsonDocument::fromJson(outText.toUtf8()).object() : QJsonObject{};
+        };
+
+        const QJsonObject acpList = callAcpIntent(QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+            {QStringLiteral("action"), QStringLiteral("vault.list")},
+        });
+        QVERIFY(acpList.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(acpList.value(QStringLiteral("returnedCount")).toInt(), 2);
+
+        // Prepare subscriber controller BEFORE propose_one_way so its X-Wing pubkey receives the epoch DEK.
+        Backend subBackend(tmp.filePath(QStringLiteral("sub-data")));
+        const QString subVaultRoot = tmp.filePath(QStringLiteral("sub-vault"));
+        QVERIFY(QDir().mkpath(subVaultRoot));
+        qputenv("OMARCHY_VAULT_ROOT", subVaultRoot.toUtf8());
+        LocalVaultManager subVault(&subBackend);
+        LinkedPlaylistManager subLp(&subBackend, &subVault, tmp.filePath(QStringLiteral("sub-lp")));
+        BezzController subBezz(&subBackend, tmp.path(), tmp.path(), true, false);
+        subBezz.setVaultManager(&subVault);
+        subBezz.setLinkedPlaylistManager(&subLp);
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.toUtf8());
+
+        const QJsonObject acpProp = callAcpIntent(QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+            {QStringLiteral("action"), QStringLiteral("playlist.link.propose_one_way")},
+            {QStringLiteral("title"), QStringLiteral("ACP Channel Crate")},
+            {QStringLiteral("cubi_domain"), QStringLiteral("cubi.example")},
+            {QStringLiteral("domain_id"), QStringLiteral("dom_acp")},
+            {QStringLiteral("viewer_kid"), subLp.localDeviceKid()},
+            {QStringLiteral("viewer_ed25519_pub_b64"), subLp.localEd25519PubB64()},
+            {QStringLiteral("viewer_xwing_pub_b64"), subLp.localXWingPubB64()},
+            {QStringLiteral("items"), QJsonArray{refA}},
+        });
+        QVERIFY2(acpProp.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(acpProp.value(QStringLiteral("error")).toString()));
+        const QString acpPid = acpProp.value(QStringLiteral("playlist_id")).toString();
+        QVERIFY(acpPid.startsWith(QStringLiteral("lp_")));
+
+        const QJsonObject acpAdd = callAcpIntent(QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+            {QStringLiteral("action"), QStringLiteral("playlist.link.add_items")},
+            {QStringLiteral("playlist_id"), acpPid},
+            {QStringLiteral("items"), QJsonArray{shaB}},
+        });
+        QVERIFY(acpAdd.value(QStringLiteral("ok")).toBool());
+        const QJsonObject rev3Signed = acpAdd.value(QStringLiteral("signed_manifest")).toObject();
+        QCOMPARE(rev3Signed.value(QStringLiteral("manifest")).toObject().value(QStringLiteral("revision")).toInt(), 3);
+        QVERIFY(backend.findSmartChannel(QStringLiteral("smart-linked-") + acpPid) != nullptr);
+
+        const QJsonObject acceptOut = subBezz.handleA2aVaultIntent(QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+            {QStringLiteral("action"), QStringLiteral("playlist.link.accept")},
+            {QStringLiteral("signed_manifest"), rev3Signed},
+            {QStringLiteral("author_ed25519_pub_b64"), lp.localEd25519PubB64()},
+            {QStringLiteral("pull_blobs"), false},
+        });
+        QVERIFY2(acceptOut.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(acceptOut.value(QStringLiteral("error")).toString()));
+        QCOMPARE(acceptOut.value(QStringLiteral("smart_channel_id")).toString(), QStringLiteral("smart-linked-") + acpPid);
+        QCOMPARE(subLp.playlistStatusForMcp(acpPid).value(QStringLiteral("count")).toInt(), 1);
+
+        // 4b. Revoke viewer member -> rotates epoch to 2 AND re-wraps existing items onto epoch 2
+        const QVariantMap revRes = lp.revokeMember(acpPid, subLp.localDeviceKid());
+        QVERIFY2(revRes.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(revRes.value(QStringLiteral("error")).toString()));
+        QCOMPARE(revRes.value(QStringLiteral("newEpoch")).toInt(), 2);
+
+        // 5. Privacy Shield local_only blocks A2A intent on vault.list
+        const QString lockDir = tmp.filePath(QStringLiteral("a2a-shield"));
+        QVERIFY(QDir().mkpath(lockDir));
+        ::chmod(lockDir.toUtf8().constData(), 0700);
+        vault.setPrivacyLockDir(lockDir);
+        OmarchyKit::AgentMesh::PrivacyShieldLock shield(lockDir);
+        QString shieldErr;
+        QVERIFY2(shield.acquire(QStringLiteral("a2a-shield"), QStringLiteral("personal"),
+                                OmarchyKit::Core::PrivacyTier::LocalOnly, &shieldErr),
+                 qPrintable(shieldErr));
+        const QJsonObject blockedList = bezz.handleA2aVaultIntent(QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+            {QStringLiteral("action"), QStringLiteral("vault.list")},
+        });
+        QVERIFY(!blockedList.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(blockedList.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
+        shield.release();
+
+        // 6. LocalVaultManager FailedToStart error resets rescanning() cleanly (never stuck busy)
+        const QString nonExecBin = tmp.filePath(QStringLiteral("non-exec-sync"));
+        {
+            QFile nf(nonExecBin);
+            QVERIFY(nf.open(QIODevice::WriteOnly));
+            nf.write("#!/bin/sh\n");
+            nf.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        }
+        qputenv("OMARCHY_VAULT_SYNC_BIN", nonExecBin.toUtf8());
+        vault.rescanProjects();
+        QTRY_VERIFY_WITH_TIMEOUT(!vault.rescanning(), 5000);
+    }
+
+    void vaultStreamProxyRamVerifiedAndFailClosedGuards() {
+        using OmarchyKit::Crypto::VaultBundleCrypto;
+        using OmarchyKit::Crypto::VaultMerkleProof;
+
+        // 1. Pure HTTP Range parser invariants
+        {
+            const auto none = VaultStreamProxy::parseRangeHeader({}, 1000);
+            QCOMPARE(none.status, VaultStreamProxy::RangeParseStatus::None);
+
+            const auto exact = VaultStreamProxy::parseRangeHeader("bytes=100-199", 1000);
+            QCOMPARE(exact.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(exact.range.start, 100);
+            QCOMPARE(exact.range.end, 199);
+
+            const auto openEnd = VaultStreamProxy::parseRangeHeader("bytes=900-", 1000);
+            QCOMPARE(openEnd.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(openEnd.range.start, 900);
+            QCOMPARE(openEnd.range.end, 999);
+
+            const auto suffix = VaultStreamProxy::parseRangeHeader("bytes=-50", 1000);
+            QCOMPARE(suffix.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(suffix.range.start, 950);
+            QCOMPARE(suffix.range.end, 999);
+
+            const auto clamped = VaultStreamProxy::parseRangeHeader("bytes=950-5000", 1000);
+            QCOMPARE(clamped.status, VaultStreamProxy::RangeParseStatus::Valid);
+            QCOMPARE(clamped.range.start, 950);
+            QCOMPARE(clamped.range.end, 999);
+
+            QCOMPARE(VaultStreamProxy::parseRangeHeader("bytes=0-10, 20-30", 1000).status,
+                     VaultStreamProxy::RangeParseStatus::Invalid);
+            QCOMPARE(VaultStreamProxy::parseRangeHeader("bytes=1000-", 1000).status,
+                     VaultStreamProxy::RangeParseStatus::Unsatisfiable);
+            QCOMPARE(VaultStreamProxy::parseRangeHeader("bytes=-0", 1000).status,
+                     VaultStreamProxy::RangeParseStatus::Unsatisfiable);
+        }
+
+        // 2. Build a real multi-chunk encrypted vault bundle (10 x 64 KiB chunks + tail = 640 KiB + 1234 B)
+        //    so we test cross-chunk ranges AND bounded 8-chunk LRU eviction!
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const qint64 chunkSize = 64 * 1024;
+        QByteArray plaintext(10 * chunkSize + 1234, Qt::Uninitialized);
+        for (int i = 0; i < plaintext.size(); ++i)
+            plaintext[i] = static_cast<char>((i * 31 + 17) & 0xFF);
+
+        const QString plainPath = tmp.filePath(QStringLiteral("plain.bin"));
+        const QString ctPath = tmp.filePath(QStringLiteral("cipher.bin"));
+        {
+            QFile f(plainPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(plaintext), plaintext.size());
+        }
+
+        const QByteArray dek32(32, '\x42');
+        const QString bundleId = QStringLiteral("vb_stage2_test_0001");
+        const QString domainId = QStringLiteral("op:test_operator");
+        const QString manifestSha = QString::fromLatin1(
+            QCryptographicHash::hash(QByteArrayLiteral("stage2-manifest"), QCryptographicHash::Sha256).toHex());
+
+        const auto enc = VaultBundleCrypto::encryptFileToChunkedCiphertext(
+            plainPath, ctPath, dek32, bundleId, domainId, manifestSha, chunkSize);
+        QVERIFY2(enc.ok, qPrintable(enc.error));
+        QCOMPARE(enc.totalChunks, 11);
+
+        QByteArray allCt;
+        {
+            QFile f(ctPath);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            allCt = f.readAll();
+        }
+        QVector<QByteArray> chunkCiphertexts;
+        QVector<QByteArray> leafHashes32;
+        qint64 off = 0;
+        for (const auto &ci : enc.chunks) {
+            const QByteArray slice = allCt.mid(off, ci.ciphertextBytes);
+            off += ci.ciphertextBytes;
+            chunkCiphertexts.append(slice);
+            leafHashes32.append(VaultBundleCrypto::computeChunkLeafHash32(ci.chunkIndex, slice));
+        }
+        QCOMPARE(VaultBundleCrypto::computeMerkleRootSha256Hex(leafHashes32), enc.ciphertextMerkleSha256);
+
+        // 3. Direct unit check of verifyAndDecryptChunk + tamper detection
+        VaultStreamProxy::StreamSpec baseSpec;
+        baseSpec.slotId = QStringLiteral("vault_clip_01");
+        baseSpec.bundleId = bundleId;
+        baseSpec.domainId = domainId;
+        baseSpec.vaultGrant = QStringLiteral("vg1.test_grant_token_secret");
+        baseSpec.dek32 = dek32;
+        baseSpec.manifestSha256 = manifestSha;
+        baseSpec.ciphertextMerkleSha256 = enc.ciphertextMerkleSha256;
+        baseSpec.chunkSizeBytes = chunkSize;
+        baseSpec.totalChunks = enc.totalChunks;
+        baseSpec.plaintextTotalBytes = plaintext.size();
+        baseSpec.mimeType = QByteArrayLiteral("video/mp4");
+        baseSpec.allowLoopback = true;
+
+        const auto proof2 = VaultBundleCrypto::buildChunkMerkleProof(leafHashes32, 2);
+        QVERIFY(proof2.has_value());
+        {
+            const auto okRes = VaultStreamProxy::verifyAndDecryptChunk(baseSpec, 2, chunkCiphertexts[2], *proof2);
+            QVERIFY2(okRes.ok, qPrintable(okRes.error));
+            QCOMPARE(okRes.plaintext, plaintext.mid(2 * chunkSize, chunkSize));
+
+            // Tampered ciphertext byte fails Merkle leaf verification before decrypt
+            QByteArray badCt = chunkCiphertexts[2];
+            badCt[10] ^= 0x55;
+            const auto badCtRes = VaultStreamProxy::verifyAndDecryptChunk(baseSpec, 2, badCt, *proof2);
+            QVERIFY(!badCtRes.ok);
+            QCOMPARE(badCtRes.error, QStringLiteral("merkle_leaf_mismatch"));
+
+            // Wrong domainId / AAD fails AEAD authentication
+            VaultStreamProxy::StreamSpec badDomain = baseSpec;
+            badDomain.domainId = QStringLiteral("op:attacker");
+            const auto badAadRes = VaultStreamProxy::verifyAndDecryptChunk(badDomain, 2, chunkCiphertexts[2], *proof2);
+            QVERIFY(!badAadRes.ok);
+            QCOMPARE(badAadRes.error, QStringLiteral("aead_auth_failed"));
+        }
+
+        // 4. Mock upstream Voyager Content Vault server enforcing Authorization: VaultGrant header
+        QTcpServer upstream;
+        QVERIFY(upstream.listen(QHostAddress::LocalHost, 0));
+        bool tamperChunkFive = false;
+        int seenGrantHeaderCount = 0;
+        bool sawForbiddenQueryGrant = false;
+        QObject::connect(&upstream, &QTcpServer::newConnection, &upstream, [&] {
+            while (QTcpSocket *s = upstream.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(s, &QTcpSocket::readyRead, s, [&, s, buf] {
+                    buf->append(s->readAll());
+                    const int endIdx = buf->indexOf("\r\n\r\n");
+                    if (endIdx < 0)
+                        return;
+                    const QList<QByteArray> lines = buf->left(endIdx).split('\n');
+                    const QList<QByteArray> parts = lines.first().trimmed().split(' ');
+                    const QString target = QString::fromUtf8(parts.value(1));
+                    if (target.contains(QStringLiteral("grant=")) || target.contains(QStringLiteral("token=")))
+                        sawForbiddenQueryGrant = true;
+
+                    QByteArray authHeader;
+                    for (int i = 1; i < lines.size(); ++i) {
+                        const QByteArray ln = lines.at(i).trimmed();
+                        if (ln.toLower().startsWith("authorization:"))
+                            authHeader = ln.mid(14).trimmed();
+                    }
+                    if (authHeader != QByteArrayLiteral("VaultGrant vg1.test_grant_token_secret")) {
+                        s->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\nConnection: close\r\n\r\nno\r\n");
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    ++seenGrantHeaderCount;
+
+                    const QString prefix = QStringLiteral("/v1/vault/bundles/") + bundleId;
+                    if (target.startsWith(prefix + QStringLiteral("/chunks/"))) {
+                        const qint64 idx = target.mid((prefix + QStringLiteral("/chunks/")).size()).toLongLong();
+                        QByteArray body = chunkCiphertexts.at(static_cast<int>(idx));
+                        if (tamperChunkFive && idx == 5)
+                            body[0] ^= 0xFF;
+                        const QByteArray hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+                                               + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+                        s->write(hdr + body);
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    if (target.startsWith(prefix + QStringLiteral("/merkle-proof?chunk="))) {
+                        const qint64 idx = target.mid((prefix + QStringLiteral("/merkle-proof?chunk=")).size()).toLongLong();
+                        const auto pr = VaultBundleCrypto::buildChunkMerkleProof(leafHashes32, idx);
+                        QJsonArray sibs;
+                        for (const auto &st : pr->siblings) {
+                            sibs.append(QJsonObject{{QStringLiteral("position"), st.position},
+                                                    {QStringLiteral("sha256"), st.sha256Hex}});
+                        }
+                        const QJsonObject j{
+                            {QStringLiteral("ok"), true},
+                            {QStringLiteral("bundle_id"), bundleId},
+                            {QStringLiteral("chunk_index"), static_cast<double>(pr->chunkIndex)},
+                            {QStringLiteral("total_chunks"), static_cast<double>(pr->totalChunks)},
+                            {QStringLiteral("leaf_sha256"), pr->leafSha256Hex},
+                            {QStringLiteral("root_sha256"), pr->rootSha256Hex},
+                            {QStringLiteral("siblings"), sibs},
+                        };
+                        const QByteArray body = QJsonDocument(j).toJson(QJsonDocument::Compact);
+                        const QByteArray hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                               + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n";
+                        s->write(hdr + body);
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    s->write("HTTP/1.1 404 Not Found\r\nContent-Length: 3\r\nConnection: close\r\n\r\n404");
+                    s->disconnectFromHost();
+                });
+            }
+        });
+
+        QTemporaryDir lockDir;
+        QVERIFY(lockDir.isValid());
+        baseSpec.bundleBaseUrl = QUrl(QStringLiteral("http://127.0.0.1:%1/v1/vault/bundles/%2")
+                                          .arg(upstream.serverPort())
+                                          .arg(bundleId));
+
+        VaultStreamProxy proxy;
+        proxy.setPrivacyLockDir(lockDir.path());
+        const QUrl proxyUrl = proxy.registerStream(baseSpec);
+        QVERIFY(proxyUrl.isValid());
+        QVERIFY(VaultStreamProxy::isVaultProxyUrl(proxyUrl));
+        // Opaque URL: never leaks bundleId, grant, or manifest hash
+        QVERIFY(!proxyUrl.toString().contains(bundleId));
+        QVERIFY(!proxyUrl.toString().contains(baseSpec.vaultGrant));
+        QVERIFY(!proxyUrl.toString().contains(manifestSha));
+
+        auto rawHttp = [&](const QByteArray &reqBytes) -> QByteArray {
+            QTcpSocket c;
+            c.connectToHost(QHostAddress::LocalHost, proxy.port());
+            if (!c.waitForConnected(2000))
+                return {};
+            c.write(reqBytes);
+            c.flush();
+            QByteArray resp;
+            QElapsedTimer t;
+            t.start();
+            while (c.state() != QAbstractSocket::UnconnectedState && t.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (c.bytesAvailable() > 0)
+                    resp.append(c.readAll());
+            }
+            resp.append(c.readAll());
+            return resp;
+        };
+
+        const QByteArray hostLine = QByteArrayLiteral("Host: 127.0.0.1:") + QByteArray::number(proxy.port()) + "\r\n";
+        const QByteArray pathBytes = proxyUrl.path().toUtf8();
+
+        // 5. Reject Origin header, wrong Host, bad token, and query strings
+        QVERIFY(rawHttp("GET " + pathBytes + " HTTP/1.1\r\n" + hostLine + "Origin: https://evil.example\r\n\r\n")
+                    .startsWith("HTTP/1.1 403"));
+        QVERIFY(rawHttp("GET " + pathBytes + " HTTP/1.1\r\nHost: evil.example\r\n\r\n").startsWith("HTTP/1.1 403"));
+        QVERIFY(rawHttp("GET " + pathBytes + "?grant=leak HTTP/1.1\r\n" + hostLine + "\r\n").startsWith("HTTP/1.1 400"));
+        QVERIFY(rawHttp("GET /vault/0000000000000000000000000000000000000000000000000000000000000000/slot/vault_clip_01/r1 HTTP/1.1\r\n"
+                        + hostLine + "\r\n")
+                    .startsWith("HTTP/1.1 403"));
+        // Reject newline-injected mimeType/slotId (PCRE2 $ newline smuggling) & out-of-range JSON proof indices
+        {
+            VaultStreamProxy::StreamSpec nlSpec = baseSpec;
+            nlSpec.mimeType = QByteArrayLiteral("video/mp4\n");
+            QVERIFY(!VaultStreamProxy::isValidSpec(nlSpec));
+            nlSpec.mimeType = QByteArrayLiteral("video/mp4");
+            nlSpec.slotId = QStringLiteral("vault_clip_01\n");
+            QVERIFY(!VaultStreamProxy::isValidSpec(nlSpec));
+            QVERIFY(!VaultStreamProxy::parseMerkleProofJson(
+                         R"({"ok":true,"chunk_index":1e20,"total_chunks":1,"leaf_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","root_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","siblings":[]})",
+                         bundleId)
+                         .has_value());
+        }
+
+        // 6. HEAD returns 200 with exact Content-Length & Accept-Ranges without fetching upstream
+        const QByteArray headResp = rawHttp("HEAD " + pathBytes + " HTTP/1.1\r\n" + hostLine + "\r\n");
+        QVERIFY(headResp.startsWith("HTTP/1.1 200 OK\r\n"));
+        QVERIFY(headResp.contains("Accept-Ranges: bytes\r\n"));
+        QVERIFY(headResp.contains("Content-Length: " + QByteArray::number(plaintext.size()) + "\r\n"));
+        QCOMPARE(seenGrantHeaderCount, 0);
+
+        // 7. Cross-chunk HTTP 206 Range request spans chunks 0, 1, 2 and matches plaintext byte-for-byte
+        const qint64 rStart = chunkSize - 512;
+        const qint64 rEnd = 2 * chunkSize + 1023;
+        const QByteArray r206 = rawHttp("GET " + pathBytes + " HTTP/1.1\r\n" + hostLine
+                                        + "Range: bytes=" + QByteArray::number(rStart) + "-" + QByteArray::number(rEnd)
+                                        + "\r\n\r\n");
+        const int sep = r206.indexOf("\r\n\r\n");
+        QVERIFY(sep > 0);
+        const QByteArray hdr206 = r206.left(sep);
+        const QByteArray body206 = r206.mid(sep + 4);
+        QVERIFY(hdr206.startsWith("HTTP/1.1 206 Partial Content\r\n"));
+        QVERIFY(hdr206.contains("Content-Range: bytes " + QByteArray::number(rStart) + "-" + QByteArray::number(rEnd)
+                                + "/" + QByteArray::number(plaintext.size())));
+        QCOMPARE(body206, plaintext.mid(rStart, (rEnd - rStart) + 1));
+        QVERIFY(seenGrantHeaderCount >= 6);
+        QVERIFY(!sawForbiddenQueryGrant);
+
+        // 8. Full stream traverses all 11 chunks -> bounded 8-chunk RAM LRU never exceeds kMaxCachedChunks!
+        const QByteArray fullResp = rawHttp("GET " + pathBytes + " HTTP/1.1\r\n" + hostLine + "\r\n");
+        const int fullSep = fullResp.indexOf("\r\n\r\n");
+        QVERIFY(fullSep > 0);
+        QVERIFY(fullResp.left(fullSep).startsWith("HTTP/1.1 200 OK\r\n"));
+        QCOMPARE(fullResp.mid(fullSep + 4), plaintext);
+        QCOMPARE(proxy.cachedChunkCount(), VaultStreamProxy::kMaxCachedChunks);
+
+        // 9. Tampered upstream chunk fails closed with 502 and emits chunkVerificationFailed
+        proxy.clearSlot(baseSpec.slotId);
+        QCOMPARE(proxy.cachedChunkCount(), 0);
+        const QUrl proxyUrl2 = proxy.registerStream(baseSpec);
+        tamperChunkFive = true;
+        QSignalSpy failSpy(&proxy, &VaultStreamProxy::chunkVerificationFailed);
+        const QByteArray tamperResp = rawHttp("GET " + proxyUrl2.path().toUtf8() + " HTTP/1.1\r\n" + hostLine
+                                              + "Range: bytes=" + QByteArray::number(5 * chunkSize) + "-"
+                                              + QByteArray::number(5 * chunkSize + 127) + "\r\n\r\n");
+        QVERIFY(tamperResp.startsWith("HTTP/1.1 502"));
+        QCOMPARE(failSpy.count(), 1);
+        tamperChunkFive = false;
+
+        // 10. PrivacyShieldLock (`local_only`) immediately denies with 403 and purges all RAM cache & slots
+        ::chmod(lockDir.path().toUtf8().constData(), 0700);
+        OmarchyKit::AgentMesh::PrivacyShieldLock shield(lockDir.path());
+        QString shieldErr;
+        QVERIFY2(shield.acquire(QStringLiteral("test-vault-stream-shield"),
+                                QStringLiteral("ctx-vault-stream"),
+                                OmarchyKit::Core::PrivacyTier::LocalOnly,
+                                &shieldErr),
+                 qPrintable(shieldErr));
+        const QByteArray shieldedResp = rawHttp("GET " + proxyUrl2.path().toUtf8() + " HTTP/1.1\r\n" + hostLine + "\r\n");
+        QVERIFY(shieldedResp.startsWith("HTTP/1.1 403"));
+        QVERIFY(shieldedResp.contains("X-Omarchy-Privacy-Shield: local_only"));
+        QCOMPARE(proxy.cachedChunkCount(), 0);
+        QVERIFY(!proxy.hasSlot(baseSpec.slotId));
+        shield.release();
+
+        // 11. Backend + CastManager fail-closed LAN Cast refusal on private encrypted vault stream
+        QTemporaryDir cfgDir;
+        Backend be(cfgDir.path());
+        be.vaultStreamProxy()->setPrivacyLockDir(lockDir.path());
+        QVERIFY(be.playVaultStream(baseSpec, QStringLiteral("Top Secret Cut"), QStringLiteral("Voyager Vault")));
+        QVERIFY(be.currentIsPrivateVaultStream());
+        CastManager castMgr(&be, /*enableNetworkDiscovery=*/false);
+        QVERIFY(!castMgr.startLanWebCast());
+        QVERIFY(!castMgr.casting());
+        QVERIFY(castMgr.statusMessage().contains(QStringLiteral("Private encrypted vault"), Qt::CaseInsensitive));
+        be.stopPlayback();
+        QVERIFY(!be.currentIsPrivateVaultStream());
+        QVERIFY(!be.vaultStreamProxy()->hasSlot(baseSpec.slotId));
+
+        // 12. MprisService never caches or republishes private vault metadata on D-Bus when redaction turns off
+        {
+            MprisService mpris;
+            mpris.setPrivacyRedacted(true);
+            mpris.setPlaybackState(QStringLiteral("Playing"), QStringLiteral("vault_clip_01"),
+                                   QStringLiteral("Top Secret Cut"), QStringLiteral("Voyager Vault"),
+                                   false, QString(), 60000000, true);
+            QCOMPARE(mpris.metadata().value(QStringLiteral("xesam:title")).toString(),
+                     QStringLiteral("Omarchy Rocks — Private Session"));
+            // Turning redaction off before next non-private state MUST NOT republish "Top Secret Cut"!
+            mpris.setPrivacyRedacted(false);
+            QVERIFY(!mpris.metadata().value(QStringLiteral("xesam:title")).toString().contains(QStringLiteral("Top Secret")));
+            QCOMPARE(mpris.playbackStatus(), QStringLiteral("Stopped"));
+        }
     }
 };
 

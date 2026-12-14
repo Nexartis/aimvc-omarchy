@@ -1,5 +1,7 @@
 #include "local_vault_manager.h"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -393,6 +395,175 @@ QJsonArray LocalVaultManager::searchPrivateLibraryOpaque(const QString &query, i
     return out;
 }
 
+QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode, const QString &project,
+                                                 const QString &query, int limit) const {
+    const QString fm = filterMode.trimmed().toLower();
+    const QString projFilter = project.trimmed().toLower();
+    const QString q = query.trimmed().toLower();
+    const int cap = qBound(1, limit, 100);
+
+    QJsonArray items;
+    int matchedCount = 0;
+    for (const QJsonValue &val : m_allVideos) {
+        const QJsonObject obj = val.toObject();
+        const QString status = obj.value(QStringLiteral("ocmeStatus")).toString(QStringLiteral("not_uploaded"));
+        if (fm == QLatin1String("uploaded") && status != QLatin1String("uploaded"))
+            continue;
+        if (fm == QLatin1String("not_uploaded") && status == QLatin1String("uploaded"))
+            continue;
+
+        const QString title = obj.value(QStringLiteral("title")).toString();
+        const QString proj = obj.value(QStringLiteral("project")).toString();
+        const QString projSlug = obj.value(QStringLiteral("projectSlug")).toString();
+        const QString sha = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+        if (!projFilter.isEmpty() && proj.toLower() != projFilter && projSlug.toLower() != projFilter)
+            continue;
+        if (!q.isEmpty()) {
+            const QString hay = (title + QLatin1Char(' ') + proj + QLatin1Char(' ') + projSlug + QLatin1Char(' ') + sha).toLower();
+            if (!hay.contains(q))
+                continue;
+        }
+        ++matchedCount;
+        if (items.size() >= cap)
+            continue;
+        const QString refSuffix = sha.size() >= 16 ? sha.left(16) : obj.value(QStringLiteral("id")).toString();
+        items.append(QJsonObject{
+            {QStringLiteral("content_ref"), QStringLiteral("vault_ref:") + refSuffix},
+            {QStringLiteral("title"), title},
+            {QStringLiteral("project"), proj},
+            {QStringLiteral("projectSlug"), projSlug},
+            {QStringLiteral("sha256"), sha},
+            {QStringLiteral("durationSec"), obj.value(QStringLiteral("durationSec")).toDouble(0.0)},
+            {QStringLiteral("width"), obj.value(QStringLiteral("width")).toInt(0)},
+            {QStringLiteral("height"), obj.value(QStringLiteral("height")).toInt(0)},
+            {QStringLiteral("sizeBytes"), static_cast<qint64>(obj.value(QStringLiteral("sizeBytes")).toDouble(0.0))},
+            {QStringLiteral("ocmeStatus"), status},
+            {QStringLiteral("ocmeContentDid"), obj.value(QStringLiteral("ocmeContentDid")).toString()},
+            {QStringLiteral("sidecarVerified"), obj.value(QStringLiteral("sidecarVerified")).toBool(false)},
+            {QStringLiteral("studioApp"), obj.value(QStringLiteral("studioApp")).toString()},
+            {QStringLiteral("takeGroupId"), obj.value(QStringLiteral("takeGroupId")).toString()},
+            {QStringLiteral("takeNumber"), obj.value(QStringLiteral("takeNumber")).toInt(0)},
+            {QStringLiteral("triageState"), obj.value(QStringLiteral("triageState")).toString()},
+            {QStringLiteral("c2paPresent"), obj.value(QStringLiteral("c2paPresent")).toBool(false)},
+        });
+    }
+    return {
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("totalCount"), m_totalCount},
+        {QStringLiteral("uploadedCount"), m_uploadedCount},
+        {QStringLiteral("notUploadedCount"), m_notUploadedCount},
+        {QStringLiteral("matchedCount"), matchedCount},
+        {QStringLiteral("returnedCount"), static_cast<int>(items.size())},
+        {QStringLiteral("lastSyncedAt"), m_lastSyncedAt},
+        {QStringLiteral("items"), items},
+    };
+}
+
+std::optional<QJsonObject> LocalVaultManager::resolveOpaqueContentRef(const QString &refOrSha) const {
+    QString key = refOrSha.trimmed().toLower();
+    if (key.isEmpty())
+        return std::nullopt;
+    if (key.startsWith(QStringLiteral("vault_ref:")))
+        key = key.mid(10);
+    if (key.isEmpty())
+        return std::nullopt;
+    for (const QJsonValue &val : m_allVideos) {
+        const QJsonObject obj = val.toObject();
+        const QString sha = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+        const QString id = obj.value(QStringLiteral("id")).toString().trimmed().toLower();
+        if ((!sha.isEmpty() && (sha == key || (key.size() >= 12 && sha.startsWith(key)))) || id == key)
+            return obj;
+    }
+    return std::nullopt;
+}
+
+QString LocalVaultManager::resolveSha256ByVaultPath(const QString &vaultOrFilePath) const {
+    const QString target = vaultOrFilePath.trimmed();
+    if (target.isEmpty())
+        return {};
+    const QString canonTarget = QFileInfo(target).canonicalFilePath();
+    for (const QJsonValue &val : m_allVideos) {
+        const QJsonObject obj = val.toObject();
+        const QString vp = obj.value(QStringLiteral("vaultPath")).toString().trimmed();
+        const QString fp = obj.value(QStringLiteral("filePath")).toString().trimmed();
+        if (vp == target || fp == target
+            || (!canonTarget.isEmpty() && (QFileInfo(vp).canonicalFilePath() == canonTarget
+                                           || QFileInfo(fp).canonicalFilePath() == canonTarget))) {
+            const QString sha = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (sha.size() == 64)
+                return sha;
+        }
+    }
+    return {};
+}
+
+QStringList LocalVaultManager::allKnownSha256s() const {
+    QStringList out;
+    for (const QJsonValue &val : m_allVideos) {
+        const QString sha = val.toObject().value(QStringLiteral("sha256")).toString().trimmed().toLower();
+        if (sha.size() == 64 && !out.contains(sha))
+            out.append(sha);
+    }
+    return out;
+}
+
+bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const QString &sha256,
+                                                const QString &title, const QString &project,
+                                                double durationSec) {
+    const QFileInfo fi(filePath.trimmed());
+    if (!fi.exists() || !fi.isFile() || fi.isSymLink())
+        return false;
+    const QString canon = fi.canonicalFilePath();
+    QString actualSha = sha256.trimmed().toLower();
+    if (actualSha.size() != 64) {
+        QFile f(canon);
+        if (!f.open(QIODevice::ReadOnly))
+            return false;
+        QCryptographicHash hasher(QCryptographicHash::Sha256);
+        while (!f.atEnd())
+            hasher.addData(f.read(1024 * 1024));
+        actualSha = QString::fromLatin1(hasher.result().toHex());
+    }
+    for (const QJsonValue &v : m_allVideos) {
+        if (v.toObject().value(QStringLiteral("sha256")).toString().toLower() == actualSha)
+            return true;
+    }
+    const QString sha12 = actualSha.left(12);
+    const QString proj = project.trimmed().isEmpty() ? QStringLiteral("linked-playlists") : project.trimmed();
+    const QString cleanTitle = title.trimmed().isEmpty() ? fi.completeBaseName() : title.trimmed();
+    const QString nowIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    QJsonObject entry{
+        {QStringLiteral("id"), QStringLiteral("vault-") + sha12},
+        {QStringLiteral("sha256"), actualSha},
+        {QStringLiteral("title"), cleanTitle},
+        {QStringLiteral("project"), proj},
+        {QStringLiteral("filePath"), canon},
+        {QStringLiteral("vaultPath"), canon},
+        {QStringLiteral("symlinkPath"), canon},
+        {QStringLiteral("thumbnailPath"), QString()},
+        {QStringLiteral("sizeBytes"), static_cast<double>(fi.size())},
+        {QStringLiteral("mtimeEpoch"), static_cast<double>(fi.lastModified().toSecsSinceEpoch())},
+        {QStringLiteral("modifiedAt"), nowIso},
+        {QStringLiteral("durationSec"), durationSec},
+        {QStringLiteral("width"), 0},
+        {QStringLiteral("height"), 0},
+        {QStringLiteral("videoCodec"), QString()},
+        {QStringLiteral("audioCodec"), QString()},
+        {QStringLiteral("hasAudio"), false},
+        {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")},
+        {QStringLiteral("ocmeContentDid"), QString()},
+        {QStringLiteral("ocmeMediaDid"), QString()},
+        {QStringLiteral("ocmeSplitSheetDid"), QString()},
+        {QStringLiteral("ocmeChannels"), QJsonArray{}},
+        {QStringLiteral("uploadedAt"), QString()},
+        {QStringLiteral("notes"), QString()},
+        {QStringLiteral("duplicatePaths"), QJsonArray{}},
+        {QStringLiteral("sidecarVerified"), false},
+    };
+    m_allVideos.prepend(entry);
+    return writeRegistryAtomic();
+}
+
 void LocalVaultManager::reloadRegistry() {
     QJsonArray dbVideos;
     QString dbUpdatedAt;
@@ -529,14 +700,21 @@ void LocalVaultManager::rebuildFiltered() {
 }
 
 QString LocalVaultManager::resolveSyncToolPath() const {
-    const QStringList candidates = {
-        QDir::homePath() + QStringLiteral("/.local/bin/omarchy-vault-sync"),
-        QDir::homePath() + QStringLiteral("/Work/mvc-omarchy-tv/aimvc-omarchy/scripts/omarchy-vault-sync.py"),
-    };
-    for (const QString &c : candidates) {
-        if (QFileInfo::exists(c))
-            return c;
-    }
+    const QString envPath = qEnvironmentVariable("OMARCHY_VAULT_SYNC_BIN").trimmed();
+    if (!envPath.isEmpty() && QFileInfo::exists(envPath))
+        return envPath;
+    const QString appBin = QCoreApplication::applicationDirPath() + QStringLiteral("/omarchy-vault-sync");
+    if (QFileInfo::exists(appBin))
+        return appBin;
+    const QString localBin = QDir::homePath() + QStringLiteral("/.local/bin/omarchy-vault-sync");
+    if (QFileInfo::exists(localBin))
+        return localBin;
+    const QString inPath = QStandardPaths::findExecutable(QStringLiteral("omarchy-vault-sync"));
+    if (!inPath.isEmpty())
+        return inPath;
+    const QString devFallback = QDir::homePath() + QStringLiteral("/Projects/aimvc-omarchy/scripts/omarchy-vault-sync.py");
+    if (QFileInfo::exists(devFallback))
+        return devFallback;
     return QString();
 }
 
@@ -557,9 +735,23 @@ void LocalVaultManager::rescanProjects() {
 
     auto *proc = new QProcess(this);
     m_syncProcess = proc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (proc->state() != QProcess::NotRunning)
+            return;
+        proc->deleteLater();
+        if (m_syncProcess == proc)
+            m_syncProcess = nullptr;
+        if (m_rescanning) {
+            m_rescanning = false;
+            emit rescanningChanged();
+            reloadRegistry();
+        }
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc](int exitCode, QProcess::ExitStatus) {
                 proc->deleteLater();
+                if (m_syncProcess == proc)
+                    m_syncProcess = nullptr;
                 m_rescanning = false;
                 emit rescanningChanged();
                 reloadRegistry();
@@ -573,6 +765,9 @@ void LocalVaultManager::rescanProjects() {
                     }
                 }
             });
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("OMARCHY_VAULT_ROOT"), m_vaultRoot);
+    proc->setProcessEnvironment(env);
     proc->start(QStringLiteral("python3"), {tool});
 }
 
@@ -638,13 +833,26 @@ bool LocalVaultManager::playVideo(const QString &vaultOrFilePath) {
 
     int matchIdx = -1;
     QString matchedVaultPath;
+    const SmartChannel *sc = m_backend->findSmartChannel(QString::fromLatin1(kVaultPlaylistId));
     for (int i = 0; i < m_allVideos.size(); ++i) {
         const QJsonObject obj = m_allVideos.at(i).toObject();
         const QString vp = resolvePlayableVaultPath(obj);
         const QString fp = obj.value(QStringLiteral("filePath")).toString();
-        if (vp == target || fp == target || obj.value(QStringLiteral("id")).toString() == target) {
-            matchIdx = i;
+        const QString id = obj.value(QStringLiteral("id")).toString();
+        if (vp == target || fp == target || id == target) {
             matchedVaultPath = vp;
+            if (sc) {
+                const QString targetUrl = QUrl::fromLocalFile(vp).toString();
+                for (int j = 0; j < sc->items.size(); ++j) {
+                    const MediaItem &mi = sc->items.at(j);
+                    if (mi.id == id || mi.sourceUri == targetUrl || mi.playableUrl == targetUrl) {
+                        matchIdx = j;
+                        break;
+                    }
+                }
+            }
+            if (matchIdx < 0)
+                matchIdx = i;
             break;
         }
     }
@@ -1003,6 +1211,19 @@ bool LocalVaultManager::shareSelectedToCubi(const QString &cubiDomainId,
 
     auto *proc = new QProcess(this);
     m_shareProcess = proc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (proc->state() != QProcess::NotRunning)
+            return;
+        proc->deleteLater();
+        if (m_shareProcess == proc)
+            m_shareProcess = nullptr;
+        if (m_shareVaultBusy) {
+            m_shareVaultBusy = false;
+            m_shareVaultStatus.clear();
+            m_shareVaultError = tr("Share Vault upload failed");
+            emit shareVaultStateChanged();
+        }
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
                 const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
@@ -1079,6 +1300,19 @@ bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString 
 
     auto *proc = new QProcess(this);
     m_shareProcess = proc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (proc->state() != QProcess::NotRunning)
+            return;
+        proc->deleteLater();
+        if (m_shareProcess == proc)
+            m_shareProcess = nullptr;
+        if (m_shareVaultBusy) {
+            m_shareVaultBusy = false;
+            m_shareVaultStatus.clear();
+            m_shareVaultError = tr("Share Vault pull failed");
+            emit shareVaultStateChanged();
+        }
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc](int exitCode, QProcess::ExitStatus exitStatus) {
                 const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
