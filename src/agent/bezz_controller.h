@@ -28,6 +28,8 @@
 
 class Backend;
 class CastManager;
+class LinkedPlaylistManager;
+class LocalVaultManager;
 class QQuickWindow;
 class SkinManager;
 
@@ -98,6 +100,8 @@ public:
     ~BezzController() override;
 
     void setCastManager(CastManager *castManager);
+    void setVaultManager(LocalVaultManager *vaultManager);
+    void setLinkedPlaylistManager(LinkedPlaylistManager *linkedPlaylistManager);
     void setSkinManager(SkinManager *skinManager);
     void setTrustedUiWindow(QQuickWindow *window, bool forceTrustedInTests = false);
     void setMeshSocketPath(const QString &socketPath);
@@ -206,6 +210,16 @@ public:
     Q_INVOKABLE QVariantMap pollMeshInbox();
     Q_INVOKABLE bool sendMeshMessage(const QVariantMap &params);
     Q_INVOKABLE QVariantMap fetchSignedAgentCard();
+    Q_INVOKABLE QVariantMap dropScreeningMarker(const QString &verdict = QStringLiteral("note"),
+                                                const QString &category = QStringLiteral("general"),
+                                                const QString &note = {},
+                                                qint64 rangeEndMs = -1,
+                                                const QString &targetStudioApp = {},
+                                                const QString &cubicleThreadId = {},
+                                                const QString &assetSha256 = {},
+                                                qint64 timecodeMs = -1);
+    Q_INVOKABLE QJsonObject handleA2aVaultIntent(const QJsonObject &intent, bool fromRemoteMesh = false);
+    Q_INVOKABLE int processMeshVaultInbox();
     Q_INVOKABLE bool triggerExceptionGateForTool(const QString &toolName, const QVariantMap &args,
                                                  const QString &summary = {});
     Q_INVOKABLE bool approveExceptionGate(const QString &proposalId, const QString &nonce,
@@ -267,6 +281,8 @@ private:
     AppIdentity m_identity;
     QPointer<Backend> m_backend;
     QPointer<CastManager> m_cast;
+    QPointer<LocalVaultManager> m_vault;
+    QPointer<LinkedPlaylistManager> m_linkedPlaylists;
     QPointer<SkinManager> m_skin;
     QPointer<QQuickWindow> m_trustedUiWindow;
     bool m_forceTrustedUiInTests = false;

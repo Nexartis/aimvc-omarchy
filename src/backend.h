@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -15,6 +16,7 @@
 #include "channel_model.h"
 #include "connectors/content_connector.h"
 #include "hls_live_edge_proxy.h"
+#include "vault_stream_proxy.h"
 #include "ocme_directory_client.h"
 #include "ocme_guide_poller.h"
 #include "platform/audio_meter.h"
@@ -22,6 +24,8 @@
 #include "playlist_hub_client.h"
 #include "playlist_items_model.h"
 #include "preroll_catalog.h"
+
+class LinkedPlaylistManager;
 
 struct SessionResult {
     bool ok = false;
@@ -64,6 +68,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString currentArtworkUrl READ currentArtworkUrl NOTIFY currentChannelChanged)
     Q_PROPERTY(QUrl activeStreamUrl READ activeStreamUrl NOTIFY streamChanged)
     Q_PROPERTY(QUrl localPlaybackUrl READ localPlaybackUrl NOTIFY localPlaybackUrlChanged)
+    Q_PROPERTY(bool currentIsPrivateVaultStream READ currentIsPrivateVaultStream NOTIFY localPlaybackUrlChanged)
     Q_PROPERTY(bool playbackRequested READ playbackRequested NOTIFY streamChanged)
     Q_PROPERTY(bool homeMode READ homeMode WRITE setHomeMode NOTIFY homeModeChanged)
     Q_PROPERTY(QUrl currentPrerollUrl READ currentPrerollUrl NOTIFY prerollChanged)
@@ -192,6 +197,12 @@ public:
     QString configDir() const { return m_configDir; }
     ConnectorManager *connectors() { return &m_connectors; }
     PlaylistHubClient *playlistHub() { return &m_playlistHub; }
+    void setLinkedPlaylistManager(LinkedPlaylistManager *mgr);
+    LinkedPlaylistManager *linkedPlaylistManager() const;
+    VaultStreamProxy *vaultStreamProxy() { return &m_vaultStreamProxy; }
+    bool currentIsPrivateVaultStream() const;
+    bool playVaultStream(const VaultStreamProxy::StreamSpec &spec, const QString &title,
+                         const QString &subtitle = QString());
     QString communityFeedCursor() const { return m_communityFeedCursor; }
     void setCommunityFeedCursor(const QString &cursorIso);
     void persistSettings() const { saveConfig(); }
@@ -529,6 +540,7 @@ signals:
     void externalSeekRequested(qint64 positionMs);
     void externalSeekDeltaRequested(qint64 deltaMs);
     void raiseWindowRequested();
+    void openVaultRequested(bool playLatest);
 
 private:
     struct UndoSnapshot {
@@ -570,11 +582,14 @@ private:
     DeviceIdentity m_deviceIdentity;
     QNetworkAccessManager m_network;
     HlsLiveEdgeProxy m_hlsProxy;
+    VaultStreamProxy m_vaultStreamProxy;
+    QString m_activeVaultSlotId;
     OcmeDirectoryClient m_ocmeClient;
     OcmeGuidePoller m_guidePoller;
     AudioMeter m_audioMeter;
     ConnectorManager m_connectors;
     PlaylistHubClient m_playlistHub;
+    QPointer<LinkedPlaylistManager> m_linkedPlaylists;
     QList<ChannelEntry> m_channels;
     QList<ChannelEntry> m_m3uChannels;
     QList<SmartChannel> m_smartChannels;

@@ -32,6 +32,8 @@
 #include "platform/skin_manager.h"
 #include "platform/theme.h"
 #include "platform/translator.h"
+#include "linked_playlist_manager.h"
+#include "local_vault_manager.h"
 #include "upload/creator_upload_manager.h"
 
 namespace {
@@ -121,9 +123,15 @@ int main(int argc, char *argv[]) {
                                  QStringLiteral("Run stdio <-> MCP bridge for Omarchy OS agents."));
     QCommandLineOption daemonOpt(QStringLiteral("daemon"),
                                  QStringLiteral("Run single-owner headless daemon (acp.sock, mcp.sock, control.sock)."));
+    QCommandLineOption vaultOpt(QStringLiteral("vault"),
+                                QStringLiteral("Open the Local Video Vault & OCME Upload Tracker panel."));
+    QCommandLineOption vaultPlayOpt(QStringLiteral("vault-play-latest"),
+                                    QStringLiteral("Open the Local Video Vault and immediately play the newest video."));
     parser.addOption(channelOpt);
     parser.addOption(bridgeOpt);
     parser.addOption(daemonOpt);
+    parser.addOption(vaultOpt);
+    parser.addOption(vaultPlayOpt);
     parser.addPositionalArgument(
         QStringLiteral("uri"),
         QStringLiteral("Optional omarchy-rocks:// or aimvc:// playlist link or local .m3u8 / .aimvc.json file."));
@@ -137,6 +145,8 @@ int main(int argc, char *argv[]) {
     const bool lookMode = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
     const bool allowMulti = lookMode || !identity.readEnv(QStringLiteral("ALLOW_MULTI")).isEmpty();
     const QString initialChannel = parser.value(channelOpt).trimmed();
+    const bool openVault = parser.isSet(vaultOpt) || parser.isSet(vaultPlayOpt);
+    const bool playVaultLatest = parser.isSet(vaultPlayOpt);
     const QStringList posArgs = parser.positionalArguments();
     const QString initialImport = posArgs.isEmpty() ? QString() : posArgs.first().trimmed();
 
@@ -145,6 +155,10 @@ int main(int argc, char *argv[]) {
         QString cmd = QStringLiteral("activate");
         if (!initialImport.isEmpty())
             cmd = QStringLiteral("import:") + initialImport;
+        else if (playVaultLatest)
+            cmd = QStringLiteral("vault-play");
+        else if (openVault)
+            cmd = QStringLiteral("vault");
         else if (!initialChannel.isEmpty())
             cmd = QStringLiteral("tune:") + initialChannel;
         if (singleInstance.tryNotifyExisting(cmd))
@@ -193,6 +207,35 @@ int main(int argc, char *argv[]) {
     BezzController bezz(&backend, {}, {}, lookMode, !lookMode);
     CastManager castManager(&backend, !lookMode);
     CreatorUploadManager uploader(&backend);
+    LocalVaultManager vault(&backend);
+    LinkedPlaylistManager linkedPlaylists(&backend, &vault);
+    bezz.setVaultManager(&vault);
+    bezz.setLinkedPlaylistManager(&linkedPlaylists);
+    backend.setLinkedPlaylistManager(&linkedPlaylists);
+
+    // Automatically record OCME uploads & duplicate-DID detections into the Local Video Vault.
+    QObject::connect(&uploader, &CreatorUploadManager::publishResultChanged, &vault, [&uploader, &vault] {
+        if (uploader.publishedContentDid().isEmpty())
+            return;
+        QStringList channels;
+        for (const QVariant &v : uploader.sharedShowrunnerResults()) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("ok")).toBool()) {
+                const QString name = m.value(QStringLiteral("name")).toString().trimmed();
+                if (!name.isEmpty())
+                    channels.append(name);
+            }
+        }
+        vault.recordOcmeUploadByFileOrHash(uploader.fileHash(), uploader.filePath(),
+                                           uploader.publishedContentDid(), uploader.publishedMediaDid(),
+                                           uploader.publishedSplitSheetDid(), channels);
+    });
+    QObject::connect(&uploader, &CreatorUploadManager::fileChanged, &vault, [&uploader, &vault] {
+        if (uploader.duplicateDetected() && !uploader.duplicateContentDid().isEmpty()) {
+            vault.recordOcmeUploadByFileOrHash(uploader.fileHash(), uploader.filePath(),
+                                               uploader.duplicateContentDid());
+        }
+    });
     bezz.setCastManager(&castManager);
     bezz.setSkinManager(&skin);
     IdleInhibitor idleInhibitor(identity.displayName, QStringLiteral("Watching live video"));
@@ -202,10 +245,15 @@ int main(int argc, char *argv[]) {
     if (!lookMode)
         mpris.registerOnSessionBus();
 
-    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, [&mpris, &bezz] {
-        mpris.setPrivacyRedacted(bezz.privacyShieldActive());
-    });
-    mpris.setPrivacyRedacted(bezz.privacyShieldActive());
+    auto syncPrivacyRedaction = [&mpris, &bezz, &backend] {
+        const bool shieldOn = bezz.privacyShieldActive();
+        if (shieldOn)
+            backend.vaultStreamProxy()->purgeAllSensitiveState();
+        mpris.setPrivacyRedacted(shieldOn || backend.currentIsPrivateVaultStream());
+    };
+    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, syncPrivacyRedaction);
+    QObject::connect(&backend, &Backend::localPlaybackUrlChanged, &mpris, syncPrivacyRedaction);
+    syncPrivacyRedaction();
 
     auto syncIdle = [&idleInhibitor, &backend] {
         idleInhibitor.setActive(backend.playing());
@@ -271,6 +319,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("bezz", &bezz);
     engine.rootContext()->setContextProperty("castManager", &castManager);
     engine.rootContext()->setContextProperty("uploader", &uploader);
+    engine.rootContext()->setContextProperty("vault", &vault);
+    engine.rootContext()->setContextProperty("linkedPlaylists", &linkedPlaylists);
     engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
@@ -290,7 +340,11 @@ int main(int argc, char *argv[]) {
 
     if (!initialImport.isEmpty())
         backend.handleIpcCommand(QStringLiteral("import:") + initialImport);
-    else if (!initialChannel.isEmpty())
+    else if (openVault) {
+        QTimer::singleShot(120, &app, [&backend, playVaultLatest] {
+            emit backend.openVaultRequested(playVaultLatest);
+        });
+    } else if (!initialChannel.isEmpty())
         backend.handleIpcCommand(QStringLiteral("tune:") + initialChannel);
     else if (!lookMode && backend.autoTuneOnLaunch())
         // Default launch autoplay: DHH × Lex Fridman Podcast #501 (toggleable off via Settings -> autoTuneOnLaunch).

@@ -135,6 +135,30 @@ Basic.ApplicationWindow {
         win.rightDrawerOpen = true
     }
 
+    function openVaultTab(playLatest) {
+        openDrawerTab("channels")
+        glassDrawer.channelsSubTab = "vault"
+        vault.reloadRegistry()
+        if (playLatest) {
+            win.ambientHomeActive = false
+            vault.playLatest()
+        }
+    }
+
+    Connections {
+        target: backend
+        function onOpenVaultRequested(playLatest) {
+            win.openVaultTab(playLatest)
+        }
+    }
+
+    Connections {
+        target: vault
+        function onPlaybackStarted() {
+            win.ambientHomeActive = false
+        }
+    }
+
     function toggleDrawerTab(tabId) {
         if (win.fullAppChromeActive && win.rightDrawerOpen && win.rightDrawerTab === tabId) {
             win.rightDrawerOpen = false
@@ -461,6 +485,7 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "Shift+P"; enabled: !win.typing; onActivated: backend.previousSmartTrack() }
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: { win.openDrawerTab("channels"); glassDrawer.focusChannelsSearch() } }
     Shortcut { sequence: "G"; enabled: !win.typing; onActivated: win.toggleDrawerTab("channels") }
+    Shortcut { sequence: "V"; enabled: !win.typing; onActivated: win.openVaultTab(false) }
     Shortcut { sequence: "B"; enabled: !win.typing; onActivated: backend.ambientMode = !backend.ambientMode }
     Shortcut { sequence: "I"; enabled: !win.typing && !win.compactShell; onActivated: win.statsOpen = !win.statsOpen }
     Shortcut { sequence: "P"; enabled: !win.typing; onActivated: win.toggleCompactShell() }
@@ -522,6 +547,10 @@ Basic.ApplicationWindow {
     }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.reloadCurrent() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); addSheet.open() } }
+    Shortcut { sequence: "Shift+M"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("note", "general", "") }
+    Shortcut { sequence: "Shift+1"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("approved", "general", "") }
+    Shortcut { sequence: "Shift+2"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("needs_fix", "general", "") }
+    Shortcut { sequence: "Shift+3"; enabled: !win.typing; onActivated: bezz.dropScreeningMarker("rejected", "general", "") }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: { if (!castSheet.opened) win.ensureExpandedShell(); castSheet.opened ? castSheet.close() : castSheet.open() } }
     Shortcut { sequence: "U"; enabled: !win.typing; onActivated: { if (!shareVideoSheet.opened) win.ensureExpandedShell(); shareVideoSheet.opened ? shareVideoSheet.close() : shareVideoSheet.open() } }
     Shortcut { sequence: "S"; enabled: !win.typing; onActivated: { win.ensureExpandedShell(); settingsSheet.open() } }
@@ -901,6 +930,12 @@ Basic.ApplicationWindow {
                             win.rightDrawerOpen = true
                         }
                         onOpenShareVideoRequested: { win.ensureExpandedShell(); shareVideoSheet.open() }
+                        onOpenUploadVaultVideoRequested: function(filePath) {
+                            win.ensureExpandedShell()
+                            uploader.reset()
+                            shareVideoSheet.open()
+                            uploader.selectVideoFile(filePath)
+                        }
                         onOpenPlaylistEditorRequested: function(channelId) {
                             win.ensureExpandedShell()
                             if (backend.openPlaylistEditor(channelId))
@@ -1938,6 +1973,7 @@ Basic.ApplicationWindow {
                     { key: "R", desc: qsTr("Reload stream") },
                     { key: "C", desc: qsTr("Cast to TV or screen") },
                     { key: "U", desc: qsTr("Have a video to share? (Upload)") },
+                    { key: "Shift+M / 1–3", desc: qsTr("Drop screening marker (note / pass / fix / reject)") },
                     { key: "A / S", desc: qsTr("Add M3U / Settings") },
                     { key: "? / Q", desc: qsTr("Shortcuts / Quit") }
                 ]

@@ -19,7 +19,7 @@ ModalSheet {
     sheetWidth: 660
     closePolicy: uploader.busy ? Basic.Popup.NoAutoClose : (Basic.Popup.CloseOnEscape | Basic.Popup.CloseOnPressOutside)
 
-    property bool shareWithShowrunners: true
+    property bool shareWithShowrunners: false
     property string selectedGenre: "music_video"
     property string videoTitle: ""
     property string videoDescription: ""
