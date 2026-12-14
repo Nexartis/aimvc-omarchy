@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QThread>
 #include <atomic>
+#include <openssl/crypto.h>
 #include <unistd.h>
 
 #include "backend.h"
@@ -2251,7 +2252,27 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
         const QString chId = args.value(QStringLiteral("channelId")).toString().trimmed();
         const int idx = args.value(QStringLiteral("index")).toInt(-1);
-        const bool ok = m_backend->playSmartChannelTrack(chId, idx, /*fromAgent=*/true);
+        bool ok = m_backend->playSmartChannelTrack(chId, idx, /*fromAgent=*/true);
+        if (!ok && chId.startsWith(QStringLiteral("smart-linked-")) && m_linkedPlaylists) {
+            const QString pid = chId.mid(QStringLiteral("smart-linked-").size());
+            const QString iid = m_linkedPlaylists->itemIdAt(pid, idx);
+            if (!iid.isEmpty()) {
+                const QVariantMap res = m_linkedPlaylists->streamItemViaVaultProxy(
+                    pid, iid, {}, {}, /*allowLoopback=*/false);
+                if (res.value(QStringLiteral("ok")).toBool()) {
+                    m_agentActedRecently = true;
+                    return {
+                        {QStringLiteral("ok"), true},
+                        {QStringLiteral("ramOnly"), true},
+                        {QStringLiteral("channelId"), chId},
+                        {QStringLiteral("index"), idx},
+                        {QStringLiteral("itemId"), iid},
+                        {QStringLiteral("streamUrl"), res.value(QStringLiteral("streamUrl")).toString()},
+                        {QStringLiteral("trackTitle"), m_backend->currentSmartTrackTitle()},
+                    };
+                }
+            }
+        }
         if (ok)
             m_agentActedRecently = true;
         return {
@@ -2323,11 +2344,13 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         if (isPrivacyShieldBlockingEgress())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         const int limit = args.contains(QStringLiteral("limit")) ? args.value(QStringLiteral("limit")).toInt(25) : 25;
+        const int offset = args.contains(QStringLiteral("offset")) ? args.value(QStringLiteral("offset")).toInt(0) : 0;
         return m_vault->queryVideosForMcp(
             args.value(QStringLiteral("filterMode")).toString(),
             args.value(QStringLiteral("project")).toString(),
             args.value(QStringLiteral("query")).toString(),
-            limit);
+            limit,
+            offset);
     }
 
     if (toolName == QLatin1String("bezz_vault_transfers")) {
@@ -3100,7 +3123,33 @@ void BezzController::initTrustAndDaemonSubsystem() {
     dbOpts.contextId = QStringLiteral("personal");
     dbOpts.privacyTier = OmarchyKit::Core::PrivacyTier::Standard;
     dbOpts.hlcNodeId = QStringLiteral("omarchy-rocks-ui");
-    (void)m_localStore.open(dbOpts);
+    if (dbOpts.dbPath.trimmed() != QLatin1String(":memory:")) {
+        QString keyErr;
+        const QString provisioned = OmarchyKit::AgentMesh::SqliteStore::loadOrProvisionKeyHex(
+            dbOpts.dbPath,
+            QStringLiteral("omarchy-rocks-trust-db-key"),
+            QStringLiteral("OMARCHY_ROCKS_TRUST_DB_KEY"),
+            &keyErr);
+        if (provisioned.isEmpty()) {
+            qWarning("BezzController: failed to provision SQLCipher key for trust.db: %s",
+                     qPrintable(keyErr));
+        } else {
+            dbOpts.encryptionKeyHex = provisioned;
+        }
+    }
+    if (!dbOpts.encryptionKeyHex.isEmpty() || dbOpts.dbPath.trimmed() == QLatin1String(":memory:")) {
+        const auto trustOpenRes = m_localStore.open(dbOpts);
+        if (!trustOpenRes.ok) {
+            qWarning("BezzController: failed to open encrypted trust.db: %s",
+                     qPrintable(trustOpenRes.message));
+        }
+    }
+    if (!dbOpts.encryptionKeyHex.isEmpty()) {
+        OPENSSL_cleanse(
+            dbOpts.encryptionKeyHex.data(),
+            static_cast<size_t>(dbOpts.encryptionKeyHex.size()) * sizeof(QChar));
+        dbOpts.encryptionKeyHex.clear();
+    }
 
     m_localIdentity = std::make_unique<OmarchyKit::Crypto::DeviceIdentity>(m_dataDir + QStringLiteral("/identity"), true);
     const QString did = m_localIdentity->isValid()
@@ -4242,6 +4291,29 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
                     out.insert(QStringLiteral("manifest_pointer"), ptr);
             }
         }
+        return out;
+    }
+
+    if (action == QLatin1String("playlist.link.stream_item")) {
+        const QString pid = intent.value(QStringLiteral("playlist_id")).toString(
+            intent.value(QStringLiteral("playlistId")).toString()).trimmed();
+        const QString iid = intent.value(QStringLiteral("item_id")).toString(
+            intent.value(QStringLiteral("itemId")).toString()).trimmed();
+        const QString vaultUrl = intent.value(QStringLiteral("vault_url")).toString(
+            intent.value(QStringLiteral("vaultUrl")).toString());
+        const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
+            intent.value(QStringLiteral("vaultScope")).toString());
+        const bool allowLoopback = allowLoopbackPolicy
+                                   && intent.value(QStringLiteral("allow_loopback")).toBool(
+                                       intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const QVariantMap resMap = m_linkedPlaylists->streamItemViaVaultProxy(
+            pid, iid, vaultUrl, vaultScope, allowLoopback);
+        QJsonObject out = QJsonObject::fromVariantMap(resMap);
+        out.insert(QStringLiteral("action"), action);
+        if (!pid.isEmpty())
+            out.insert(QStringLiteral("playlist_id"), pid);
+        if (!iid.isEmpty())
+            out.insert(QStringLiteral("item_id"), iid);
         return out;
     }
 

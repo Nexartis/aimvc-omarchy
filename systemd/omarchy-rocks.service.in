@@ -10,6 +10,10 @@ Type=simple
 ExecStart=@OMARCHY_ROCKS_EXEC@ --daemon
 Restart=on-failure
 RestartSec=2s
+# Optional systemd credential provisioning for SQLCipher database keys (TPM2/host-bound via systemd-creds).
+# When omitted, omarchy-rocks provisions owner-only 0600 keyfiles beside daemon.db and trust.db.
+# LoadCredentialEncrypted=omarchy-rocks-daemon-db-key:/etc/credstore.encrypted/omarchy-rocks-daemon-db-key.cred
+# LoadCredentialEncrypted=omarchy-rocks-trust-db-key:/etc/credstore.encrypted/omarchy-rocks-trust-db-key.cred
 UMask=0077
 NoNewPrivileges=yes
 # PrivateTmp=yes is omitted: under unprivileged systemd --user it forces a child

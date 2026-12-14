@@ -227,6 +227,21 @@ bool RocksDaemon::start(const RocksDaemonOptions &options, QString *errorOut) {
     dbOpts.contextId = m_options.activeContextId;
     dbOpts.privacyTier = PrivacyTier::Standard;
     dbOpts.encryptionKeyHex = m_options.encryptionKeyHex;
+    if (dbOpts.encryptionKeyHex.trimmed().isEmpty() && dbOpts.dbPath.trimmed() != QLatin1String(":memory:")) {
+        QString keyErr;
+        const QString provisioned = SqliteStore::loadOrProvisionKeyHex(
+            dbOpts.dbPath,
+            QStringLiteral("omarchy-rocks-daemon-db-key"),
+            QStringLiteral("OMARCHY_ROCKS_DAEMON_DB_KEY"),
+            &keyErr);
+        if (provisioned.isEmpty()) {
+            if (errorOut)
+                *errorOut = keyErr.isEmpty() ? QStringLiteral("Failed to load or provision daemon.db SQLCipher key") : keyErr;
+            stop();
+            return false;
+        }
+        dbOpts.encryptionKeyHex = provisioned;
+    }
     dbOpts.hlcNodeId = QStringLiteral("omarchy-rocks-daemon");
     const SqliteOpenResult openRes = m_store.open(dbOpts);
     if (!m_options.encryptionKeyHex.isEmpty()) {

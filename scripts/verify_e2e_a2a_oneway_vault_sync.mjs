@@ -320,26 +320,55 @@ function sha256File(filePath) {
 	return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-function seedMeshAdmissionPolicies(dbPath, peerDids) {
-	const db = new DatabaseSync(dbPath);
-	const kinds = JSON.stringify(['message', 'vault_pointer', 'notification', 'ack', 'summary', 'status']);
-	const nowMs = Date.now();
-	const nowIso = new Date(nowMs).toISOString();
-	const stmt = db.prepare(`
-		INSERT INTO peer_admission_policies (
-			peer_did, context_id, min_assurance_rung, admit_kinds_json,
-			max_inbound_tier, memory_admission_mode, enabled,
-			hlc_wall_ms, hlc_logical, hlc_node_id, updated_at
-		) VALUES (?, 'personal', 0, ?, 'standard', 'quarantine_untrusted', 1, ?, 0, 'e2e-harness', ?)
-		ON CONFLICT(peer_did, context_id) DO UPDATE SET
-			admit_kinds_json = excluded.admit_kinds_json,
-			enabled = 1,
-			updated_at = excluded.updated_at
-	`);
-	for (const did of peerDids) {
-		stmt.run(did, kinds, nowMs, nowIso);
+async function seedMeshAdmissionPolicies(meshSock, peerDids) {
+	const allowedKinds = ['message', 'vault_pointer', 'notification', 'ack', 'summary', 'status'];
+	for (const peerDid of peerDids) {
+		const res = await unixRpc(meshSock, 'mesh.admission.upsert', {
+			peer_did: peerDid,
+			context_id: 'personal',
+			allowed_kinds: allowedKinds,
+			max_inbound_tier: 'standard',
+			min_assurance_rung: 0,
+			memory_admission_mode: 'quarantine_untrusted',
+			enabled: true
+		});
+		assert.equal(Boolean(res.error), false, `mesh.admission.upsert failed for ${peerDid}: ${JSON.stringify(res)}`);
+		assert.equal(res.result?.ok, true, `Expected ok=true for ${peerDid}`);
 	}
-	db.close();
+}
+
+function httpGetBuffer(urlString, headers = {}, timeoutMs = 15000) {
+	return new Promise((resolve, reject) => {
+		const u = new URL(urlString);
+		const req = http.request(
+			{
+				hostname: u.hostname,
+				port: u.port,
+				path: u.pathname,
+				method: 'GET',
+				headers: {
+					Host: u.host,
+					...headers
+				}
+			},
+			(res) => {
+				const chunks = [];
+				res.on('data', (c) => chunks.push(c));
+				res.on('end', () => {
+					resolve({
+						status: res.statusCode,
+						headers: res.headers,
+						body: Buffer.concat(chunks)
+					});
+				});
+			}
+		);
+		req.setTimeout(timeoutMs, () => {
+			req.destroy(new Error(`HTTP timeout fetching ${urlString}`));
+		});
+		req.on('error', reject);
+		req.end();
+	});
 }
 
 async function sendMeshIntentAndAwaitReply(meshSock, { senderDid, recipientDid, threadId, intent, timeoutMs = 25000 }) {
@@ -713,7 +742,7 @@ async function main() {
 		assert.notEqual(devKeyA.device_kid, devKeyB.device_kid, 'Distinct device kids expected');
 
 		const orchDid = 'did:omarchy:agent:orchestrator';
-		seedMeshAdmissionPolicies(meshDb, [orchDid, bezzADid, bezzBDid, 'did:omarchy:bezz:curator']);
+		await seedMeshAdmissionPolicies(meshSock, [orchDid, bezzADid, bezzBDid, 'did:omarchy:bezz:curator']);
 
 		for (const dk of [devKeyA, devKeyB]) {
 			await execFileAsync(
@@ -930,8 +959,13 @@ async function main() {
 		);
 		assert.equal(bPlParsed2.items.length, 2, 'Smart Channel on Machine B must now have 2 tracks');
 
-		// Verify genuine SQLCipher encryption on vault-catalog.db and linked-playlists.db (zero plaintext SQLite headers)
+		// Verify genuine SQLCipher encryption across all 5 stores (mesh, daemon, trust, vault-catalog, linked-playlists)
 		for (const dbPath of [
+			meshDb,
+			path.join(machA, 'state', 'daemon.db'),
+			path.join(machB, 'state', 'daemon.db'),
+			path.join(machA, 'state', 'trust.db'),
+			path.join(machB, 'state', 'trust.db'),
 			path.join(machA, 'vault', 'vault-catalog.db'),
 			path.join(machB, 'vault', 'vault-catalog.db'),
 			path.join(machA, 'config', 'linked-playlists', 'linked-playlists.db'),
@@ -941,10 +975,90 @@ async function main() {
 			assert.ok(hdr.length > 0, `Expected non-empty DB at ${dbPath}`);
 			assert.equal(hdr.toString('utf8').startsWith('SQLite format 3'), false, `DB must be SQLCipher-encrypted: ${dbPath}`);
 		}
-		console.log('[Act 5] PASS — Incremental rev 3 sync pulled Clip 2 & deduped Clip 1 byte-for-byte (SQLCipher DBs verified)');
+		console.log('[Act 5] PASS — Incremental rev 3 sync pulled Clip 2 & deduped Clip 1 byte-for-byte (all 5 SQLCipher DB types verified)');
 
 		// =========================================================================
-		// ACT 6: Adversarial Security Checks (6a..6e)
+		// ACT 6: RAM-Only Linked Playlist Streaming via VaultStreamProxy (zero disk writes)
+		// =========================================================================
+		const streamProposeReply = await sendAcpIntent(machAAcp, {
+			schema: 'omarchy.a2a-vault-intent/v1',
+			action: 'playlist.link.propose_one_way',
+			title: 'Cloud-Only Stream Verification',
+			cubi_domain: new URL(vaultServer.url).host,
+			domain_id: 'dom_e2e_stream',
+			sync_mode: 'single_owner',
+			viewer_kid: bInfoReply.device_kid,
+			viewer_ed25519_pub_b64: bInfoReply.ed25519_pub_b64,
+			viewer_xwing_pub_b64: bInfoReply.xwing_pub_b64,
+			vault_url: vaultServer.url,
+			vault_scope: 'op:e2e',
+			allow_loopback: true,
+			items: [item1.content_ref]
+		});
+		assert.equal(streamProposeReply.ok, true, `stream propose_one_way failed: ${JSON.stringify(streamProposeReply)}`);
+		const streamPlaylistId = streamProposeReply.playlist_id;
+		const streamItem = streamProposeReply.signed_manifest?.manifest?.items?.[0];
+		assert.ok(streamItem?.item_id, 'Expected streamed playlist item_id');
+		assert.ok(
+			Number(streamItem?.vault_ref?.plaintext_total_bytes || 0) > 0
+				&& Number(streamItem?.vault_ref?.payload_length_bytes || 0) > 0,
+			`Expected vault_ref byte-range metadata for RAM streaming: ${JSON.stringify(streamItem?.vault_ref)}`
+		);
+
+		const incomingBeforeStream = new Set(listFilesRecursive(path.join(machB, 'vault', 'incoming')));
+		const streamAcceptReply = await sendAcpIntent(machBAcp, {
+			schema: 'omarchy.a2a-vault-intent/v1',
+			action: 'playlist.link.accept',
+			manifest_pointer: streamProposeReply.manifest_pointer,
+			author_ed25519_pub_b64: streamProposeReply.author_ed25519_pub_b64,
+			vault_url: vaultServer.url,
+			vault_scope: 'op:e2e',
+			allow_loopback: true,
+			pull_blobs: false
+		});
+		assert.equal(streamAcceptReply.ok, true, `Cloud-only accept failed: ${JSON.stringify(streamAcceptReply)}`);
+		assert.equal(streamAcceptReply.pulledCount, 0, 'Cloud-only accept MUST NOT download blobs to disk');
+
+		const streamStartReply = await sendAcpIntent(machBAcp, {
+			schema: 'omarchy.a2a-vault-intent/v1',
+			action: 'playlist.link.stream_item',
+			playlist_id: streamPlaylistId,
+			item_id: streamItem.item_id,
+			vault_url: vaultServer.url,
+			vault_scope: 'op:e2e',
+			allow_loopback: true
+		});
+		assert.equal(streamStartReply.ok, true, `playlist.link.stream_item failed: ${JSON.stringify(streamStartReply)}`);
+		assert.equal(streamStartReply.ramOnly, true);
+		assert.ok(
+			typeof streamStartReply.streamUrl === 'string'
+				&& streamStartReply.streamUrl.startsWith('http://127.0.0.1:')
+				&& streamStartReply.streamUrl.includes('/vault/'),
+			`Unexpected streamUrl: ${streamStartReply.streamUrl}`
+		);
+
+		const clip1Bytes = fs.readFileSync(clipA1);
+		const fullStreamRes = await httpGetBuffer(streamStartReply.streamUrl);
+		assert.equal(fullStreamRes.status, 200, `Expected HTTP 200 from VaultStreamProxy, got ${fullStreamRes.status}`);
+		assert.equal(fullStreamRes.body.length, clip1Bytes.length, 'Streamed length must match original Clip 1');
+		const streamedSha = crypto.createHash('sha256').update(fullStreamRes.body).digest('hex');
+		assert.equal(streamedSha, clip1Sha, 'RAM-streamed SHA-256 must match Clip 1 byte-for-byte');
+
+		const rangeStreamRes = await httpGetBuffer(streamStartReply.streamUrl, { Range: 'bytes=0-65535' });
+		assert.equal(rangeStreamRes.status, 206, `Expected HTTP 206 Range response, got ${rangeStreamRes.status}`);
+		assert.equal(rangeStreamRes.body.length, 65536);
+		assert.equal(rangeStreamRes.body.compare(clip1Bytes.subarray(0, 65536)), 0, 'HTTP 206 prefix bytes must match Clip 1');
+
+		const incomingAfterStream = listFilesRecursive(path.join(machB, 'vault', 'incoming'));
+		assert.equal(
+			incomingAfterStream.length,
+			incomingBeforeStream.size,
+			'RAM-only streaming MUST NOT write any file into Machine B incoming/ directory'
+		);
+		console.log(`[Act 6] PASS — RAM-only VaultStreamProxy verified Clip 1 (${clip1Bytes.length}B + HTTP 206 Range) with zero disk writes`);
+
+		// =========================================================================
+		// ACT 7: Adversarial Security Checks (7a..7e)
 		// =========================================================================
 		// 6a. One-way read-only subscriber mutation attempt rejected fail-closed (local ACP & remote Mesh)
 		const viewerMutReply = await sendAcpIntent(machBAcp, {
@@ -1107,6 +1221,18 @@ async function main() {
 			assert.equal(shieldStatusReply.ok, false);
 			assert.equal(shieldStatusReply.error, 'privacy_shield_egress_blocked');
 
+			const shieldStreamReply = await sendAcpIntent(machBAcp, {
+				schema: 'omarchy.a2a-vault-intent/v1',
+				action: 'playlist.link.stream_item',
+				playlist_id: streamPlaylistId,
+				item_id: streamItem.item_id,
+				vault_url: vaultServer.url,
+				vault_scope: 'op:e2e',
+				allow_loopback: true
+			});
+			assert.equal(shieldStreamReply.ok, false);
+			assert.equal(shieldStreamReply.error, 'privacy_shield_egress_blocked');
+
 			const shieldSyncReply = await sendAcpIntent(machBAcp, {
 				schema: 'omarchy.a2a-vault-intent/v1',
 				action: 'playlist.link.sync',
@@ -1209,9 +1335,20 @@ async function main() {
 			revokedFetchDenied = true;
 		}
 		assert.equal(revokedFetchDenied, true, 'Revoked Machine B MUST be immediately rejected by ContentVaultDO (0s revocation)');
-		console.log('[Act 6] PASS — All 5 adversarial checks verified (viewer mutation lock, chunk tamper, rollback+forge, local_only shield, 0s revocation)');
 
-		console.log(JSON.stringify({ ok: true, actsPassed: 6, playlistId, clip1Sha, clip2Sha }, null, 2));
+		const revokedStreamGrantDenied = await sendAcpIntent(machBAcp, {
+			schema: 'omarchy.a2a-vault-intent/v1',
+			action: 'playlist.link.stream_item',
+			playlist_id: streamPlaylistId,
+			item_id: streamItem.item_id,
+			vault_url: vaultServer.url,
+			vault_scope: 'op:e2e',
+			allow_loopback: true
+		});
+		assert.equal(revokedStreamGrantDenied.ok, false, 'Revoked Machine B MUST be denied VaultGrant for RAM streaming');
+		console.log('[Act 7] PASS — All 5 adversarial checks verified (viewer mutation lock, chunk tamper, rollback+forge, local_only shield + stream block, 0s revocation)');
+
+		console.log(JSON.stringify({ ok: true, actsPassed: 7, playlistId, streamPlaylistId, clip1Sha, clip2Sha }, null, 2));
 	} finally {
 		for (const p of procs.reverse()) {
 			try {

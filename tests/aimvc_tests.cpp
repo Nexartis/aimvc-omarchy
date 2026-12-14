@@ -8572,6 +8572,216 @@ private slots:
             QCOMPARE(mpris.playbackStatus(), QStringLiteral("Stopped"));
         }
     }
+
+    void vaultStreamProxyDnsRebindAndStallTimeout() {
+        QTemporaryDir lockDir;
+        QVERIFY(lockDir.isValid());
+        ::chmod(lockDir.path().toUtf8().constData(), 0700);
+
+        // 1. Resolved-IP anti-SSRF checks (RFC1918, CGNAT, link-local, ULA, loopback)
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("10.0.0.1")), true));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("192.168.1.10")), true));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("172.16.5.4")), true));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("169.254.169.254")), true));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("100.64.0.1")), true));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("fc00::1")), true));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("127.0.0.1")), false));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("::1")), false));
+        QVERIFY(VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("127.0.0.1")), true));
+        QVERIFY(VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("::1")), true));
+        QVERIFY(VaultStreamProxy::isAllowedResolvedAddress(QHostAddress(QStringLiteral("93.184.216.34")), false));
+        QVERIFY(VaultStreamProxy::isAllowedResolvedAddress(
+            QHostAddress(QStringLiteral("2606:2800:220:1:248:1893:25c8:1946")), false));
+
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedUpstreamUrl(
+            QUrl(QStringLiteral("http://127.0.0.1:8080/v1/vault/bundles/vb_x")), false));
+        QVERIFY(!VaultStreamProxy::isAllowedResolvedUpstreamUrl(
+            QUrl(QStringLiteral("https://10.0.0.1/v1/vault/bundles/vb_x")), true));
+        QVERIFY(VaultStreamProxy::isAllowedResolvedUpstreamUrl(
+            QUrl(QStringLiteral("http://127.0.0.1:8080/v1/vault/bundles/vb_x")), true));
+
+        // 2. Per-transfer inactivity stall timeout (hung upstream returns HTTP 504 Gateway Timeout)
+        QTcpServer hungServer;
+        QList<QTcpSocket *> hungPeers;
+        QObject::connect(&hungServer, &QTcpServer::newConnection, &hungServer, [&]() {
+            while (QTcpSocket *p = hungServer.nextPendingConnection())
+                hungPeers.append(p); // Accept connection and intentionally send nothing
+        });
+        QVERIFY(hungServer.listen(QHostAddress::LocalHost, 0));
+
+        VaultStreamProxy proxy;
+        proxy.setPrivacyLockDir(lockDir.path());
+        proxy.setTransferStallTimeoutMs(150);
+        QSignalSpy failSpy(&proxy, &VaultStreamProxy::chunkVerificationFailed);
+
+        VaultStreamProxy::StreamSpec spec;
+        spec.slotId = QStringLiteral("stall_slot_01");
+        spec.bundleBaseUrl = QUrl(QStringLiteral("http://127.0.0.1:%1/v1/vault/bundles/vb_stall_01")
+                                      .arg(hungServer.serverPort()));
+        spec.bundleId = QStringLiteral("vb_stall_01");
+        spec.domainId = QStringLiteral("op:test");
+        spec.vaultGrant = QStringLiteral("vg1.test_grant");
+        spec.dek32 = QByteArray(32, '\x21');
+        spec.manifestSha256 = QString(64, QLatin1Char('a'));
+        spec.ciphertextMerkleSha256 = QString(64, QLatin1Char('b'));
+        spec.chunkSizeBytes = 65536;
+        spec.totalChunks = 1;
+        spec.plaintextTotalBytes = 1024;
+        spec.payloadOffsetBytes = 0;
+        spec.payloadLengthBytes = 1024;
+        spec.mimeType = QByteArrayLiteral("video/mp4");
+        spec.allowLoopback = true;
+
+        const QUrl proxyUrl = proxy.registerStream(spec);
+        QVERIFY(proxyUrl.isValid());
+
+        QTcpSocket cli;
+        cli.connectToHost(QHostAddress::LocalHost, proxy.port());
+        QVERIFY(cli.waitForConnected(2000));
+        const QByteArray req = "GET " + proxyUrl.path().toUtf8()
+                             + " HTTP/1.1\r\nHost: 127.0.0.1:"
+                             + QByteArray::number(proxy.port()) + "\r\n\r\n";
+        cli.write(req);
+        cli.flush();
+
+        QByteArray resp;
+        QElapsedTimer wt;
+        wt.start();
+        while (wt.elapsed() < 4000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+            resp.append(cli.readAll());
+            if (cli.state() == QAbstractSocket::UnconnectedState && resp.contains("\r\n\r\n"))
+                break;
+            if (resp.contains("504 Gateway Timeout"))
+                break;
+        }
+        QVERIFY2(resp.startsWith("HTTP/1.1 504 Gateway Timeout"), resp.constData());
+        QVERIFY(failSpy.count() >= 1);
+        for (QTcpSocket *p : hungPeers) {
+            if (p) p->abort();
+        }
+    }
+
+    void localVaultReloadPreservesUploadedMetadata() {
+        QTemporaryDir vaultDir;
+        QVERIFY(vaultDir.isValid());
+        const QString fakeVideo = vaultDir.filePath(QStringLiteral("master.mp4"));
+        {
+            QFile vf(fakeVideo);
+            QVERIFY(vf.open(QIODevice::WriteOnly));
+            vf.write(QByteArray(4096, 'v'));
+        }
+        const QString sha = QStringLiteral("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        const QString regPath = vaultDir.filePath(QStringLiteral("vault-registry.json"));
+        auto writeReg = [&](const QString &status, const QString &did) {
+            const QJsonObject item{
+                {QStringLiteral("id"), QStringLiteral("vault-0123456789ab")},
+                {QStringLiteral("sha256"), sha},
+                {QStringLiteral("title"), QStringLiteral("Broadcast Master")},
+                {QStringLiteral("project"), QStringLiteral("open-media")},
+                {QStringLiteral("filePath"), fakeVideo},
+                {QStringLiteral("vaultPath"), fakeVideo},
+                {QStringLiteral("durationSec"), 12.5},
+                {QStringLiteral("width"), 1920},
+                {QStringLiteral("height"), 1080},
+                {QStringLiteral("ocmeStatus"), status},
+                {QStringLiteral("ocmeContentDid"), did},
+            };
+            const QJsonObject root{
+                {QStringLiteral("schema"), QStringLiteral("omarchy.local-video-vault/v1")},
+                {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T12:00:00Z")},
+                {QStringLiteral("videos"), QJsonArray{item}},
+            };
+            QFile rf(regPath);
+            QVERIFY(rf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            rf.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        };
+
+        const bool hadVaultEnv = qEnvironmentVariableIsSet("OMARCHY_VAULT_ROOT");
+        const QByteArray prevVaultEnv = qgetenv("OMARCHY_VAULT_ROOT");
+        qputenv("OMARCHY_VAULT_ROOT", vaultDir.path().toUtf8());
+        struct EnvRestore {
+            bool had;
+            QByteArray prev;
+            ~EnvRestore() {
+                if (had) qputenv("OMARCHY_VAULT_ROOT", prev);
+                else qunsetenv("OMARCHY_VAULT_ROOT");
+            }
+        } envGuard{hadVaultEnv, prevVaultEnv};
+
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        Backend backend(cfgDir.path());
+        writeReg(QStringLiteral("not_uploaded"), {});
+        LocalVaultManager mgr(&backend);
+        QCOMPARE(mgr.totalCount(), 1);
+        QCOMPARE(mgr.uploadedCount(), 0);
+        QVERIFY(!QFileInfo::exists(regPath)); // migrated & unlinked
+
+        QVERIFY(mgr.setOcmeStatus(
+            sha,
+            QStringLiteral("uploaded"),
+            QStringLiteral("did:ocme:content:001"),
+            QStringLiteral("did:ocme:media:001"),
+            QStringLiteral("did:ocme:split:001"),
+            {QStringLiteral("CH 01")}));
+        QCOMPARE(mgr.uploadedCount(), 1);
+
+        // Repeat legacy JSON sync arrives with downgraded "not_uploaded" status
+        writeReg(QStringLiteral("not_uploaded"), {});
+        mgr.reloadRegistry();
+
+        QCOMPARE(mgr.totalCount(), 1);
+        QCOMPARE(mgr.uploadedCount(), 1);
+        const auto resolved = mgr.resolveOpaqueContentRef(sha);
+        QVERIFY(resolved.has_value());
+        QCOMPARE(resolved->value(QStringLiteral("ocmeStatus")).toString(), QStringLiteral("uploaded"));
+        QCOMPARE(resolved->value(QStringLiteral("ocmeContentDid")).toString(), QStringLiteral("did:ocme:content:001"));
+        QCOMPARE(resolved->value(QStringLiteral("ocmeMediaDid")).toString(), QStringLiteral("did:ocme:media:001"));
+        QCOMPARE(resolved->value(QStringLiteral("ocmeSplitSheetDid")).toString(), QStringLiteral("did:ocme:split:001"));
+    }
+
+    void rocksDaemonAutoProvisionedSqlCipherKey() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const QString rtDir = root.filePath(QStringLiteral("rt"));
+        const QString stDir = root.filePath(QStringLiteral("state"));
+        const QString dtDir = root.filePath(QStringLiteral("data"));
+        const QString cfgDir = root.filePath(QStringLiteral("cfg"));
+        const QString agDir = root.filePath(QStringLiteral("agents"));
+        const QString lkDir = root.filePath(QStringLiteral("locks"));
+        for (const QString &d : {rtDir, stDir, dtDir, cfgDir, agDir, lkDir})
+            QVERIFY(QDir().mkpath(d));
+
+        omarchy::daemon::RocksDaemonOptions opts;
+        opts.runtimeDir = rtDir;
+        opts.stateDir = stDir;
+        opts.dataDir = dtDir;
+        opts.configDir = cfgDir;
+        opts.agentsDir = agDir;
+        opts.lockDir = lkDir;
+        opts.identityDir = dtDir + QStringLiteral("/identity");
+        opts.activeContextId = QStringLiteral("personal");
+        opts.requireRuntimeGrant = false;
+        opts.startLoopbackHttp = false;
+
+        omarchy::daemon::RocksDaemon daemon;
+        QString err;
+        QVERIFY2(daemon.start(opts, &err), qPrintable(err));
+        daemon.stop();
+
+        const QString dbPath = stDir + QStringLiteral("/daemon.db");
+        const QString keyPath = stDir + QStringLiteral("/.daemon.db.key");
+        QFile dbFile(dbPath);
+        QVERIFY(dbFile.open(QIODevice::ReadOnly));
+        const QByteArray hdr = dbFile.read(16);
+        QVERIFY(!hdr.isEmpty());
+        QVERIFY(!hdr.startsWith("SQLite format 3"));
+
+        struct stat st {};
+        QCOMPARE(::stat(QFile::encodeName(keyPath).constData(), &st), 0);
+        QCOMPARE(static_cast<int>(st.st_mode & 0777), 0600);
+    }
 };
 
 QTEST_MAIN(AimvcTests)

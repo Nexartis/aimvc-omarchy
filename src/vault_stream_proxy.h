@@ -16,8 +16,10 @@
 
 #include <optional>
 
+class QHostAddress;
 class QNetworkReply;
 class QTcpSocket;
+class QTimer;
 
 // Loopback-only, RAM-only verifiable streaming proxy for private encrypted Voyager Content Vault
 // bundles. Decrypted plaintext NEVER touches disk.
@@ -84,8 +86,13 @@ public:
         QString error;
     };
 
+    static constexpr int kDefaultTransferStallTimeoutMs = 15000;
+
     explicit VaultStreamProxy(QObject *parent = nullptr);
     ~VaultStreamProxy() override;
+
+    void setTransferStallTimeoutMs(int timeoutMs);
+    int transferStallTimeoutMs() const { return m_transferStallTimeoutMs; }
 
     bool ensureStarted();
     void stop();
@@ -104,6 +111,8 @@ public:
 
     static bool isValidSlotId(const QString &slotId);
     static bool isValidSpec(const StreamSpec &spec, QString *errorOut = nullptr);
+    static bool isAllowedResolvedAddress(const QHostAddress &addr, bool allowLoopback);
+    static bool isAllowedResolvedUpstreamUrl(const QUrl &url, bool allowLoopback, QString *errorOut = nullptr);
     static bool isVaultProxyUrl(const QUrl &url);
     static RangeParseResult parseRangeHeader(const QByteArray &rangeHeader, qint64 totalLength);
     static std::optional<OmarchyKit::Crypto::VaultMerkleProof> parseMerkleProofJson(
@@ -147,6 +156,9 @@ private:
     void sendStreamHeaders(QTcpSocket *socket, const StreamSpec &spec, bool isPartial,
                            qint64 rangeStart, qint64 rangeEnd, qint64 totalLength);
     void pumpTransfer(const std::shared_ptr<StreamTransfer> &tx);
+    void startStallTimer(const std::shared_ptr<StreamTransfer> &tx);
+    void resetStallTimer(const std::shared_ptr<StreamTransfer> &tx);
+    void stopStallTimer(const std::shared_ptr<StreamTransfer> &tx);
     void fetchChunkAndProof(const std::shared_ptr<StreamTransfer> &tx, qint64 chunkIndex);
     void onChunkOrProofFinished(const std::shared_ptr<StreamTransfer> &tx, qint64 chunkIndex);
     void failTransfer(const std::shared_ptr<StreamTransfer> &tx, int statusCode,
@@ -169,4 +181,5 @@ private:
     QSet<QNetworkReply *> m_activeReplies;
     quint64 m_nextRevision = 0;
     quint64 m_generation = 0;
+    int m_transferStallTimeoutMs = kDefaultTransferStallTimeoutMs;
 };

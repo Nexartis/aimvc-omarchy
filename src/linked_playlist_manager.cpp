@@ -85,6 +85,40 @@ bool isSafeCliUrl(const QString &value) {
     return false;
 }
 
+QByteArray mimeTypeForFileName(const QString &fileName) {
+    const QString ext = QFileInfo(fileName).suffix().trimmed().toLower();
+    if (ext == QLatin1String("mp4") || ext == QLatin1String("m4v"))
+        return QByteArrayLiteral("video/mp4");
+    if (ext == QLatin1String("webm"))
+        return QByteArrayLiteral("video/webm");
+    if (ext == QLatin1String("mkv"))
+        return QByteArrayLiteral("video/x-matroska");
+    if (ext == QLatin1String("mov"))
+        return QByteArrayLiteral("video/quicktime");
+    if (ext == QLatin1String("m4a"))
+        return QByteArrayLiteral("audio/mp4");
+    if (ext == QLatin1String("mp3"))
+        return QByteArrayLiteral("audio/mpeg");
+    if (ext == QLatin1String("flac"))
+        return QByteArrayLiteral("audio/flac");
+    if (ext == QLatin1String("wav"))
+        return QByteArrayLiteral("audio/wav");
+    return QByteArrayLiteral("video/mp4");
+}
+
+QString buildVaultStreamSlotId(const QString &playlistId, const QString &itemId) {
+    QString raw = QStringLiteral("lp_") + playlistId.left(20) + QLatin1Char('_') + itemId.left(20);
+    QString clean;
+    clean.reserve(raw.size());
+    for (const QChar c : raw) {
+        const ushort u = c.unicode();
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z')
+                        || (u >= '0' && u <= '9') || u == '_' || u == '-';
+        clean.append(ok ? c : QLatin1Char('_'));
+    }
+    return clean.left(64);
+}
+
 // Repairs legacy 0644 files created when ownerOnly was accidentally passed as false,
 // strictly checking non-symlink + regular file + current UID ownership first.
 void ensureOwnerOnlyMode0600IfOwnedRegular(const QString &path) {
@@ -439,6 +473,8 @@ bool LinkedPlaylistManager::ensureDbReady() {
 
 void LinkedPlaylistManager::setPrivacyLockDir(const QString &lockDir) {
     m_privacyLockDir = lockDir.trimmed();
+    if (m_backend && m_backend->vaultStreamProxy())
+        m_backend->vaultStreamProxy()->setPrivacyLockDir(m_privacyLockDir);
     setupPrivacyShieldWatcher();
     if (isPrivacyShieldBlockingEgress())
         abortAllForPrivacyShield();
@@ -473,6 +509,8 @@ bool LinkedPlaylistManager::isPrivacyShieldBlockingEgress() const {
 }
 
 void LinkedPlaylistManager::abortAllForPrivacyShield() {
+    if (m_backend && m_backend->vaultStreamProxy())
+        m_backend->vaultStreamProxy()->purgeAllSensitiveState();
     for (auto it = m_activeProcesses.begin(); it != m_activeProcesses.end(); ++it) {
         if (it.value()) {
             it.value()->disconnect(this);
@@ -1155,6 +1193,29 @@ QVariantMap LinkedPlaylistManager::addVaultItemsToPlaylist(const QString &playli
             vref.totalChunks = ptrObj.value(QStringLiteral("total_chunks")).toInteger(1);
             vref.totalCiphertextBytes = ptrObj.value(QStringLiteral("total_ciphertext_bytes")).toInteger(0);
             vref.epochWrappedItemDekB64 = *epochWrapped;
+            const qint64 plaintextTotal = outObj.value(QStringLiteral("plaintext_total_bytes")).toInteger(0);
+            if (plaintextTotal > 0)
+                vref.plaintextTotalBytes = plaintextTotal;
+            const QJsonObject entryOffsets = outObj.value(QStringLiteral("entry_offsets")).toObject();
+            QJsonObject matchedOffset = entryOffsets.value(fi.fileName()).toObject();
+            if (matchedOffset.isEmpty() && !entryOffsets.isEmpty()) {
+                for (auto eIt = entryOffsets.constBegin(); eIt != entryOffsets.constEnd(); ++eIt) {
+                    const QJsonObject cand = eIt.value().toObject();
+                    if (cand.value(QStringLiteral("sha256")).toString().trimmed().compare(sha, Qt::CaseInsensitive) == 0) {
+                        matchedOffset = cand;
+                        break;
+                    }
+                }
+                if (matchedOffset.isEmpty())
+                    matchedOffset = entryOffsets.constBegin().value().toObject();
+            }
+            const qint64 offBytes = matchedOffset.value(QStringLiteral("offsetBytes")).toInteger(-1);
+            const qint64 lenBytes = matchedOffset.value(QStringLiteral("lengthBytes")).toInteger(0);
+            if (offBytes >= 0 && lenBytes > 0) {
+                vref.payloadOffsetBytes = offBytes;
+                vref.payloadLengthBytes = lenBytes;
+            }
+            vref.mimeType = QString::fromLatin1(mimeTypeForFileName(fi.fileName()));
         } else {
             const auto epochWrapped = MediaCompanionCrypto::wrapItemDekWithEpochDek(
                 epochDek32, itemDek32, pid, next.epoch, itemId);
@@ -1168,6 +1229,12 @@ QVariantMap LinkedPlaylistManager::addVaultItemsToPlaylist(const QString &playli
             vref.totalChunks = 1;
             vref.totalCiphertextBytes = qMax<qint64>(1024, fi.size() + 16);
             vref.epochWrappedItemDekB64 = *epochWrapped;
+            if (fi.size() > 0) {
+                vref.plaintextTotalBytes = fi.size();
+                vref.payloadOffsetBytes = 0;
+                vref.payloadLengthBytes = fi.size();
+            }
+            vref.mimeType = QString::fromLatin1(mimeTypeForFileName(fi.fileName()));
         }
 
         LinkedPlaylistItemV1 item;
@@ -2042,6 +2109,187 @@ QJsonObject LinkedPlaylistManager::playlistStatusForMcp(const QString &playlistI
         {QStringLiteral("xwingPub1216B64"), localXWingPubB64()},
         {QStringLiteral("count"), static_cast<int>(arr.size())},
         {QStringLiteral("playlists"), arr},
+    };
+}
+
+QString LinkedPlaylistManager::itemIdAt(const QString &playlistId, int index) const {
+    const QString pid = playlistId.trimmed();
+    if (index < 0)
+        return {};
+    for (const auto &lp : m_playlists) {
+        if (lp.playlistId == pid) {
+            if (index >= 0 && index < lp.items.size())
+                return lp.items.at(index).itemId;
+            return {};
+        }
+    }
+    return {};
+}
+
+QVariantMap LinkedPlaylistManager::streamItemViaVaultProxy(const QString &playlistId,
+                                                           const QString &itemId,
+                                                           const QString &vaultUrl,
+                                                           const QString &vaultScope,
+                                                           bool allowLoopback) {
+    if (isPrivacyShieldBlockingEgress()) {
+        abortAllForPrivacyShield();
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+    }
+    if (!m_backend || !m_backend->vaultStreamProxy())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("backend_proxy_unavailable")}};
+    if (!ensureDeviceIdentityReady())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("device_identity_unavailable")}};
+
+    const QString pid = playlistId.trimmed();
+    const QString iid = itemId.trimmed();
+    if (!isSafePlaylistId(pid) || !isSafeItemId(iid))
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_playlist_or_item_id")}};
+
+    const LinkedPlaylistV1 *foundPl = nullptr;
+    const LinkedPlaylistItemV1 *foundItem = nullptr;
+    for (const auto &lp : m_playlists) {
+        if (lp.playlistId != pid)
+            continue;
+        foundPl = &lp;
+        for (const auto &it : lp.items) {
+            if (it.itemId == iid) {
+                foundItem = &it;
+                break;
+            }
+        }
+        break;
+    }
+    if (!foundPl || !foundItem)
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("playlist_or_item_not_found")}};
+    if (!foundItem->vaultRef.has_value())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("item_missing_vault_ref")}};
+
+    const LinkedPlaylistVaultRefV1 &vref = *foundItem->vaultRef;
+    if (!vref.plaintextTotalBytes.has_value() || *vref.plaintextTotalBytes <= 0
+        || !vref.payloadLengthBytes.has_value() || *vref.payloadLengthBytes <= 0) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("item_missing_ram_stream_byterange")}};
+    }
+    const qint64 offsetBytes = vref.payloadOffsetBytes.value_or(0);
+    if (offsetBytes < 0 || offsetBytes >= *vref.plaintextTotalBytes
+        || *vref.payloadLengthBytes > (*vref.plaintextTotalBytes - offsetBytes)) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_ram_stream_byterange")}};
+    }
+    if (!VaultBundleCrypto::isValidBundleId(vref.bundleId))
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_bundle_id")}};
+
+    QString baseUrl = vaultUrl.trimmed();
+    if (baseUrl.isEmpty()) {
+        const QUrl parsedGrant(vref.grantUrl.trimmed());
+        if (parsedGrant.isValid()) {
+            baseUrl = parsedGrant.adjusted(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment).toString();
+        }
+    }
+    if (!isSafeCliUrl(baseUrl))
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unsafe_vault_url")}};
+    const QUrl baseParsed(baseUrl);
+    if (baseParsed.scheme().toLower() == QLatin1String("http") && !allowLoopback)
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("loopback_http_disabled")}};
+
+    const QString scope = vaultScope.trimmed().isEmpty() ? QStringLiteral("op:local") : vaultScope.trimmed();
+    if (!isSafeVaultScope(scope))
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("invalid_vault_scope")}};
+
+    const QString cli = resolveVaultCliPath();
+    if (cli.isEmpty())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_cli_unavailable")}};
+
+    QString dekErr;
+    const auto epochDekOpt = unwrapLocalEpochDek(*foundPl, &dekErr);
+    if (!epochDekOpt.has_value())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), dekErr.isEmpty() ? QStringLiteral("epoch_dek_unwrap_failed") : dekErr}};
+    QByteArray epochDek32 = *epochDekOpt;
+    SecretByteArrayGuard epochGuard(epochDek32);
+
+    const auto itemDekOpt = MediaCompanionCrypto::unwrapItemDekWithEpochDek(
+        epochDek32, vref.epochWrappedItemDekB64, foundPl->playlistId, foundPl->epoch, foundItem->itemId);
+    if (!itemDekOpt.has_value())
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("item_dek_unwrap_failed")}};
+    QByteArray itemDek32 = *itemDekOpt;
+    SecretByteArrayGuard itemGuard(itemDek32);
+
+    QProcess proc;
+    QStringList args{
+        QStringLiteral("vault-grant"),
+        QStringLiteral("--vault-url"), baseUrl,
+        QStringLiteral("--vault-scope"), scope,
+        QStringLiteral("--key"), m_deviceKeyPath,
+        QStringLiteral("--bundle-id"), vref.bundleId,
+    };
+    if (!m_privacyLockDir.isEmpty())
+        args << QStringLiteral("--privacy-lock-dir") << m_privacyLockDir;
+    if (allowLoopback)
+        args << QStringLiteral("--allow-loopback");
+
+    proc.start(cli, args);
+    if (!proc.waitForFinished(30000) || proc.exitCode() != 0) {
+        const QString errMsg = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), errMsg.isEmpty() ? QStringLiteral("vault_grant_failed") : errMsg}};
+    }
+
+    const QJsonObject grantObj = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
+    QString grantToken = grantObj.value(QStringLiteral("vault_grant")).toString().trimmed();
+    if (grantToken.isEmpty()) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_grant_missing_token")}};
+    }
+
+    m_backend->vaultStreamProxy()->setPrivacyLockDir(m_privacyLockDir);
+
+    VaultStreamProxy::StreamSpec spec;
+    spec.slotId = buildVaultStreamSlotId(pid, iid);
+    spec.bundleBaseUrl = QUrl(baseUrl + QStringLiteral("/v1/vault/bundles/") + vref.bundleId);
+    spec.bundleId = vref.bundleId;
+    spec.domainId = scope;
+    spec.vaultGrant = grantToken;
+    spec.dek32 = itemDek32;
+    spec.manifestSha256 = vref.manifestSha256;
+    spec.ciphertextMerkleSha256 = vref.ciphertextMerkleSha256;
+    spec.chunkSizeBytes = vref.chunkSizeBytes;
+    spec.totalChunks = vref.totalChunks;
+    spec.plaintextTotalBytes = *vref.plaintextTotalBytes;
+    spec.payloadOffsetBytes = offsetBytes;
+    spec.payloadLengthBytes = *vref.payloadLengthBytes;
+    spec.mimeType = vref.mimeType.trimmed().isEmpty()
+                        ? QByteArrayLiteral("video/mp4")
+                        : vref.mimeType.trimmed().toLatin1();
+    spec.allowLoopback = allowLoopback;
+
+    QString specErr;
+    const bool ok = VaultStreamProxy::isValidSpec(spec, &specErr)
+                    && m_backend->playVaultStream(spec, foundItem->title, foundPl->title);
+    if (!spec.dek32.isEmpty()) {
+        OPENSSL_cleanse(spec.dek32.data(), static_cast<size_t>(spec.dek32.size()));
+        spec.dek32.clear();
+    }
+    if (!spec.vaultGrant.isEmpty()) {
+        OPENSSL_cleanse(spec.vaultGrant.data(), static_cast<size_t>(spec.vaultGrant.size()) * sizeof(QChar));
+        spec.vaultGrant.clear();
+    }
+    if (!grantToken.isEmpty()) {
+        OPENSSL_cleanse(grantToken.data(), static_cast<size_t>(grantToken.size()) * sizeof(QChar));
+        grantToken.clear();
+    }
+    if (!ok) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), specErr.isEmpty() ? QStringLiteral("vault_stream_register_failed") : specErr}};
+    }
+    const QString streamUrl = m_backend->activeStreamUrl().toString();
+    if (streamUrl.isEmpty()) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_stream_url_empty")}};
+    }
+    return {
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("ramOnly"), true},
+        {QStringLiteral("playlistId"), pid},
+        {QStringLiteral("itemId"), iid},
+        {QStringLiteral("bundleId"), vref.bundleId},
+        {QStringLiteral("slotId"), spec.slotId},
+        {QStringLiteral("streamUrl"), streamUrl},
+        {QStringLiteral("mimeType"), QString::fromLatin1(spec.mimeType)},
+        {QStringLiteral("payloadLengthBytes"), spec.payloadLengthBytes},
     };
 }
 
