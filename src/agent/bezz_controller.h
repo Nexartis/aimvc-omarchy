@@ -109,7 +109,7 @@ public:
     void setAgentsDir(const QString &agentsDir);
     void setRuntimeDir(const QString &runtimeDir);
 
-    // Attach all 27 bezz_* tools + deferred executor into an external/daemon McpServer or AcpServer.
+    // Attach all 38 bezz_* tools + deferred executor into an external/daemon McpServer or AcpServer.
     void registerToolsInto(OmarchyKit::AgentMesh::McpServer &server, OmarchyKit::AgentMesh::ActionGate *gate);
     OmarchyKit::AgentMesh::AcpServer::PromptHandler createAcpPromptHandler();
     QJsonObject executeDeferredGateTool(const QString &toolName, const QJsonObject &args);
@@ -271,6 +271,7 @@ private:
     void dispatchOsAgentTurn(const QString &prompt);
     QString buildSystemContext() const;
     bool allowSafeWrite() const;
+    bool isPrivacyShieldBlockingEgress() const;
 
     struct ProbeLifecycle {
         std::mutex mu;

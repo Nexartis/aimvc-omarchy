@@ -95,6 +95,11 @@ public:
     Q_INVOKABLE void pauseTransfers(const QString &playlistId = {});
     Q_INVOKABLE int freeLocalSpace(const QString &playlistId);
     Q_INVOKABLE bool updateSyncSettings(const QString &playlistId, const QVariantMap &patch);
+    Q_INVOKABLE QVariantMap streamItemViaVaultProxy(const QString &playlistId,
+                                                    const QString &itemId,
+                                                    const QString &vaultUrl = {},
+                                                    const QString &vaultScope = {},
+                                                    bool allowLoopback = false);
 
     Q_INVOKABLE void toggleExpanded(const QString &playlistId);
     Q_INVOKABLE bool isExpanded(const QString &playlistId) const;
@@ -103,6 +108,7 @@ public:
 
     QJsonObject transferProgressSnapshot(const QString &playlistId = {}) const;
     QJsonObject playlistStatusForMcp(const QString &playlistId = {}) const;
+    QString itemIdAt(const QString &playlistId, int index) const;
     QJsonObject signedManifestEnvelopeFor(const QString &playlistId) const;
     QJsonObject buildPingFor(const QString &playlistId, const QString &manifestBundleId = {}, const QString &grantUrl = {}) const;
     QJsonObject publishSignedManifestToVault(const QString &playlistId,

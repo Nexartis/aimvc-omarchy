@@ -6,6 +6,7 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <QSet>
+#include <QSocketNotifier>
 #include <QString>
 #include <QStringList>
 #include <QTcpServer>
@@ -188,6 +189,8 @@ private:
     void releaseSingleOwnerLock();
     bool startAcpServer(int activatedFd, QString *errorOut);
     void onNewAcpConnection();
+    void onAdoptedAcpAcceptReady();
+    void attachAcpClientSocket(QLocalSocket *sock);
     void onAcpReadyRead(QLocalSocket *socket);
     void onAcpDisconnected(QLocalSocket *socket);
     void attachDefaultAcpHandler(OmarchyKit::AgentMesh::AcpServer *server, const OmarchyKit::Core::PeerProvenance &peer);
@@ -242,6 +245,8 @@ private:
     QTcpServer *m_loopbackHttpServer = nullptr;
     QString m_loopbackToken;
     QLocalServer *m_acpLocalServer = nullptr;
+    int m_adoptedAcpFd = -1;
+    std::unique_ptr<QSocketNotifier> m_adoptedAcpNotifier;
     std::unordered_map<QLocalSocket *, std::unique_ptr<AcpPeerConn>> m_acpClients;
 
     OmarchyKit::AgentMesh::AcpServer::PromptHandler m_acpPromptHandler;

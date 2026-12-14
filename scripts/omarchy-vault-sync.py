@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -275,22 +276,103 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
-def load_existing_registry() -> dict[str, dict[str, Any]]:
-    if not REGISTRY_PATH.exists():
-        return {}
+def _load_from_mcp_socket() -> dict[str, dict[str, Any]]:
+    default_root = (HOME / "Media" / "omarchy-vault").resolve()
     try:
-        data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        by_sha: dict[str, dict[str, Any]] = {}
-        for item in data.get("videos", []):
-            sha = str(item.get("sha256") or "").strip().lower()
-            if sha:
-                by_sha[sha] = item
-        return by_sha
+        cur_root = VAULT_ROOT.resolve()
+    except OSError:
+        cur_root = VAULT_ROOT
+    if cur_root != default_root and "XDG_RUNTIME_DIR" not in os.environ:
+        return {}
+
+    rt_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    sock_path = rt_dir / "omarchy-rocks" / "mcp.sock"
+    if not sock_path.exists():
+        return {}
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1.5)
+            sock.connect(str(sock_path))
+            f = sock.makefile("r", encoding="utf-8", errors="replace")
+
+            def rpc(req_id: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
+                payload = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n"
+                sock.sendall(payload.encode("utf-8"))
+                while True:
+                    line = f.readline()
+                    if not line:
+                        return {}
+                    msg = json.loads(line)
+                    if msg.get("id") == req_id:
+                        return msg
+
+            init_resp = rpc(1, "initialize", {"protocolVersion": "2025-03-26", "clientInfo": {"name": "omarchy-vault-sync"}})
+            session_id = str((init_resp.get("result") or {}).get("_meta", {}).get("sessionId") or "")
+            by_sha: dict[str, dict[str, Any]] = {}
+            offset = 0
+            req_id = 2
+            while True:
+                meta: dict[str, Any] = {}
+                if session_id:
+                    meta["sessionId"] = session_id
+                resp = rpc(
+                    req_id,
+                    "tools/call",
+                    {
+                        "name": "bezz_vault_list",
+                        "arguments": {"limit": 100, "offset": offset},
+                        "_meta": meta,
+                    },
+                )
+                req_id += 1
+                result = resp.get("result") or {}
+                structured = result.get("structuredContent") if isinstance(result.get("structuredContent"), dict) else None
+                if structured is None:
+                    for block in result.get("content") or []:
+                        if isinstance(block, dict) and isinstance(block.get("text"), str):
+                            try:
+                                structured = json.loads(block["text"])
+                                break
+                            except Exception:
+                                pass
+                if not isinstance(structured, dict) or not structured.get("ok"):
+                    break
+                items = structured.get("items") or []
+                if not items:
+                    break
+                for item in items:
+                    sha = str(item.get("sha256") or "").strip().lower()
+                    if sha:
+                        by_sha[sha] = item
+                if len(items) < 100 or offset + len(items) >= int(structured.get("matchedCount") or 0):
+                    break
+                offset += len(items)
+            return by_sha
     except Exception:
         return {}
 
 
-def sync_vault(extra_roots: list[str] | None = None, no_default_roots: bool = False) -> dict[str, Any]:
+def load_existing_registry() -> dict[str, dict[str, Any]]:
+    by_sha: dict[str, dict[str, Any]] = _load_from_mcp_socket()
+    if not REGISTRY_PATH.exists():
+        return by_sha
+    try:
+        data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        for item in data.get("videos", []):
+            sha = str(item.get("sha256") or "").strip().lower()
+            if sha and sha not in by_sha:
+                by_sha[sha] = item
+        return by_sha
+    except Exception:
+        return by_sha
+
+
+def sync_vault(
+    extra_roots: list[str] | None = None,
+    no_default_roots: bool = False,
+    write_legacy_manifest: bool = False,
+) -> dict[str, Any]:
     VAULT_ROOT.mkdir(parents=True, exist_ok=True)
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
     BY_PROJECT_DIR.mkdir(parents=True, exist_ok=True)
@@ -489,13 +571,15 @@ def sync_vault(extra_roots: list[str] | None = None, no_default_roots: bool = Fa
         }
         atomic_write_json(REGISTRY_PATH, registry_payload)
 
-        manifest_payload = {
-            "title": "Omarchy Consolidated Video Vault",
-            "creator": "Tony Rose · Nexartis Local Studio",
-            "series": "Omarchy Video Vault",
-            "masters": [v["filePath"] for v in videos],
-        }
-        atomic_write_json(MANIFEST_PATH, manifest_payload)
+        has_encrypted_catalog = (VAULT_ROOT / "vault-catalog.db").exists() and (VAULT_ROOT / ".vault-catalog.key").exists()
+        if write_legacy_manifest or not has_encrypted_catalog:
+            manifest_payload = {
+                "title": "Omarchy Consolidated Video Vault",
+                "creator": "Tony Rose · Nexartis Local Studio",
+                "series": "Omarchy Video Vault",
+                "masters": [v["filePath"] for v in videos],
+            }
+            atomic_write_json(MANIFEST_PATH, manifest_payload)
 
     return registry_payload
 
@@ -504,10 +588,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Consolidate local project videos & track OCME upload status.")
     parser.add_argument("--extra-root", action="append", default=[], help="Additional directory to sweep")
     parser.add_argument("--no-default-roots", action="store_true", help="Scan only --extra-root directories")
+    parser.add_argument(
+        "--write-legacy-manifest",
+        action="store_true",
+        help="Write plaintext manifest.json even when SQLCipher vault-catalog.db is present",
+    )
     parser.add_argument("--json", action="store_true", help="Print full JSON summary")
     args = parser.parse_args()
 
-    payload = sync_vault(args.extra_root, no_default_roots=args.no_default_roots)
+    payload = sync_vault(
+        args.extra_root,
+        no_default_roots=args.no_default_roots,
+        write_legacy_manifest=args.write_legacy_manifest,
+    )
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

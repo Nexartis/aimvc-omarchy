@@ -69,7 +69,7 @@ public:
     bool isPrivacyShieldBlockingEgress() const;
     QJsonArray searchPrivateLibraryOpaque(const QString &query = {}, int limit = 25) const;
     QJsonObject queryVideosForMcp(const QString &filterMode = {}, const QString &project = {},
-                                    const QString &query = {}, int limit = 25) const;
+                                    const QString &query = {}, int limit = 25, int offset = 0) const;
     std::optional<QJsonObject> resolveOpaqueContentRef(const QString &refOrSha) const;
     QString resolveSha256ByVaultPath(const QString &vaultOrFilePath) const;
     bool registerPulledMediaFile(const QString &filePath, const QString &sha256,
@@ -148,6 +148,8 @@ private:
     QFileSystemWatcher m_watcher;
     QFileSystemWatcher m_shieldWatcher;
     QTimer m_reloadDebounce;
+    qint64 m_ignoreDirWatcherUntilMs = 0;
+    bool m_reloading = false;
     QPointer<QProcess> m_syncProcess;
     QPointer<QProcess> m_shareProcess;
 };

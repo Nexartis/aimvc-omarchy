@@ -1,6 +1,7 @@
 #include "vault_stream_proxy.h"
 
 #include <QHostAddress>
+#include <QHostInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -21,6 +22,7 @@
 #include <memory>
 
 #include "hls_live_edge_proxy.h"
+#include "ocme_directory_client.h"
 #include "platform/fs_util.h"
 
 namespace {
@@ -127,6 +129,7 @@ struct VaultStreamProxy::StreamTransfer {
     qint64 inFlightChunkIndex = -1;
     QPointer<QNetworkReply> chunkReply;
     QPointer<QNetworkReply> proofReply;
+    QPointer<QTimer> stallTimer;
     QByteArray chunkBytes;
     QByteArray proofBytes;
     bool chunkDone = false;
@@ -144,6 +147,10 @@ VaultStreamProxy::VaultStreamProxy(QObject *parent)
 VaultStreamProxy::~VaultStreamProxy() {
     stop();
     secureZeroByteArray(m_token);
+}
+
+void VaultStreamProxy::setTransferStallTimeoutMs(int timeoutMs) {
+    m_transferStallTimeoutMs = std::clamp(timeoutMs, 50, 120000);
 }
 
 void VaultStreamProxy::cleanseSpec(StreamSpec &spec) {
@@ -243,6 +250,54 @@ bool VaultStreamProxy::isValidSlotId(const QString &slotId) {
         return false;
     static const QRegularExpression re(QStringLiteral("\\A[A-Za-z0-9._-]{1,64}\\z"));
     return re.match(slotId).hasMatch();
+}
+
+bool VaultStreamProxy::isAllowedResolvedAddress(const QHostAddress &addr, bool allowLoopback) {
+    if (addr.isNull())
+        return false;
+    bool ok4 = false;
+    const quint32 ip4 = addr.toIPv4Address(&ok4);
+    const QHostAddress normalized = ok4 ? QHostAddress(ip4) : addr;
+    if (normalized.isLoopback())
+        return allowLoopback;
+    return OcmeDirectoryClient::isGlobalIpAddress(normalized);
+}
+
+bool VaultStreamProxy::isAllowedResolvedUpstreamUrl(const QUrl &url, bool allowLoopback, QString *errorOut) {
+    auto fail = [errorOut](const QString &msg) {
+        if (errorOut)
+            *errorOut = msg;
+        return false;
+    };
+    if (!HlsLiveEdgeProxy::isAllowedUpstreamUrl(url, allowLoopback))
+        return fail(QStringLiteral("upstream_url_rejected"));
+
+    QString host = url.host().trimmed().toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')) && host.size() > 2)
+        host = host.mid(1, host.size() - 2);
+    if (host.isEmpty())
+        return fail(QStringLiteral("empty_upstream_host"));
+
+    if (host == QLatin1String("localhost"))
+        return allowLoopback ? true : fail(QStringLiteral("loopback_forbidden"));
+
+    QHostAddress literalIp;
+    if (literalIp.setAddress(host)) {
+        return isAllowedResolvedAddress(literalIp, allowLoopback)
+                   ? true
+                   : fail(QStringLiteral("non_global_literal_ip"));
+    }
+
+    const QHostInfo info = QHostInfo::fromName(host);
+    if (info.error() != QHostInfo::NoError || info.addresses().isEmpty())
+        return fail(QStringLiteral("dns_resolution_failed"));
+    for (const QHostAddress &resolved : info.addresses()) {
+        if (!isAllowedResolvedAddress(resolved, allowLoopback))
+            return fail(QStringLiteral("dns_rebind_non_global_ip"));
+    }
+    return true;
 }
 
 bool VaultStreamProxy::isVaultProxyUrl(const QUrl &url) {
@@ -833,6 +888,7 @@ void VaultStreamProxy::handleHttpRequest(QTcpSocket *socket, const QByteArray &r
 
     connect(socket, &QTcpSocket::disconnected, this, [this, tx] {
         tx->failed = true;
+        stopStallTimer(tx);
         secureZeroByteArray(tx->chunkBytes);
         tx->proofBytes.clear();
         if (tx->chunkReply) {
@@ -847,6 +903,7 @@ void VaultStreamProxy::handleHttpRequest(QTcpSocket *socket, const QByteArray &r
         }
     });
     connect(socket, &QTcpSocket::bytesWritten, this, [this, tx](qint64) {
+        resetStallTimer(tx);
         if (tx->waitingBackpressure && !tx->failed && !tx->finished && tx->socket) {
             const auto sIt = m_slots.constFind(tx->slotId);
             const qint64 lowWater = (sIt != m_slots.constEnd()) ? sIt->spec.chunkSizeBytes : (512 * 1024);
@@ -857,6 +914,7 @@ void VaultStreamProxy::handleHttpRequest(QTcpSocket *socket, const QByteArray &r
         }
     });
 
+    startStallTimer(tx);
     pumpTransfer(tx);
 }
 
@@ -906,11 +964,58 @@ void VaultStreamProxy::sendStreamHeaders(QTcpSocket *socket, const StreamSpec &s
     socket->write(hdr);
 }
 
+void VaultStreamProxy::startStallTimer(const std::shared_ptr<StreamTransfer> &tx) {
+    if (!tx || tx->failed || tx->finished)
+        return;
+    QTimer *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    tx->stallTimer = timer;
+    const std::weak_ptr<StreamTransfer> weakTx(tx);
+    connect(timer, &QTimer::timeout, this, [this, weakTx] {
+        const auto live = weakTx.lock();
+        if (!live || live->failed || live->finished)
+            return;
+        emit chunkVerificationFailed(live->slotId, live->inFlightChunkIndex, QStringLiteral("transfer_stalled"));
+        failTransfer(live, 504, "Gateway Timeout", "transfer stalled\n");
+    });
+    timer->start(m_transferStallTimeoutMs);
+}
+
+void VaultStreamProxy::resetStallTimer(const std::shared_ptr<StreamTransfer> &tx) {
+    if (!tx || tx->failed || tx->finished || !tx->stallTimer)
+        return;
+    tx->stallTimer->start(m_transferStallTimeoutMs);
+}
+
+void VaultStreamProxy::stopStallTimer(const std::shared_ptr<StreamTransfer> &tx) {
+    if (!tx || !tx->stallTimer)
+        return;
+    QTimer *timer = tx->stallTimer.data();
+    tx->stallTimer.clear();
+    timer->stop();
+    timer->deleteLater();
+}
+
 void VaultStreamProxy::failTransfer(const std::shared_ptr<StreamTransfer> &tx, int statusCode,
                                     const QByteArray &reason, const QByteArray &body) {
     if (tx->failed || tx->finished)
         return;
     tx->failed = true;
+    stopStallTimer(tx);
+    if (tx->chunkReply) {
+        m_activeReplies.remove(tx->chunkReply);
+        tx->chunkReply->disconnect(this);
+        tx->chunkReply->abort();
+        tx->chunkReply->deleteLater();
+        tx->chunkReply.clear();
+    }
+    if (tx->proofReply) {
+        m_activeReplies.remove(tx->proofReply);
+        tx->proofReply->disconnect(this);
+        tx->proofReply->abort();
+        tx->proofReply->deleteLater();
+        tx->proofReply.clear();
+    }
     secureZeroByteArray(tx->chunkBytes);
     tx->proofBytes.clear();
     if (!tx->socket)
@@ -969,9 +1074,11 @@ void VaultStreamProxy::pumpTransfer(const std::shared_ptr<StreamTransfer> &tx) {
         }
         tx->socket->write(cached->constData() + offsetInChunk, toWrite);
         tx->currentAbsOffset += toWrite;
+        resetStallTimer(tx);
     }
 
     tx->finished = true;
+    stopStallTimer(tx);
     tx->socket->disconnectFromHost();
 }
 
@@ -994,9 +1101,10 @@ void VaultStreamProxy::fetchChunkAndProof(const std::shared_ptr<StreamTransfer> 
     proofQuery.addQueryItem(QStringLiteral("chunk"), QString::number(chunkIndex));
     const QUrl proofUrl = buildChildUrl(spec.bundleBaseUrl, QStringLiteral("/merkle-proof"), proofQuery);
 
-    if (!HlsLiveEdgeProxy::isAllowedUpstreamUrl(chunkUrl, spec.allowLoopback)
-        || !HlsLiveEdgeProxy::isAllowedUpstreamUrl(proofUrl, spec.allowLoopback)) {
-        failTransfer(tx, 403, "Forbidden", "blocked upstream\n");
+    QString dnsErr;
+    if (!isAllowedResolvedUpstreamUrl(chunkUrl, spec.allowLoopback, &dnsErr)
+        || !isAllowedResolvedUpstreamUrl(proofUrl, spec.allowLoopback, &dnsErr)) {
+        failTransfer(tx, 502, "Bad Gateway", "upstream host rejected\n");
         return;
     }
 
@@ -1030,6 +1138,7 @@ void VaultStreamProxy::fetchChunkAndProof(const std::shared_ptr<StreamTransfer> 
     connect(chunkReply, &QNetworkReply::readyRead, this, [this, tx, chunkReply, maxCipherBytes] {
         if (tx->failed || tx->proxyGeneration != m_generation)
             return;
+        resetStallTimer(tx);
         const qint64 allowance = (maxCipherBytes - tx->chunkBytes.size()) + 1;
         if (allowance <= 0) {
             chunkReply->abort();
@@ -1045,6 +1154,7 @@ void VaultStreamProxy::fetchChunkAndProof(const std::shared_ptr<StreamTransfer> 
     connect(proofReply, &QNetworkReply::readyRead, this, [this, tx, proofReply] {
         if (tx->failed || tx->proxyGeneration != m_generation)
             return;
+        resetStallTimer(tx);
         const qint64 allowance = (kMaxProofJsonBytes - tx->proofBytes.size()) + 1;
         if (allowance <= 0) {
             proofReply->abort();
@@ -1081,6 +1191,7 @@ void VaultStreamProxy::fetchChunkAndProof(const std::shared_ptr<StreamTransfer> 
 void VaultStreamProxy::onChunkOrProofFinished(const std::shared_ptr<StreamTransfer> &tx, qint64 chunkIndex) {
     if (tx->failed || tx->finished || tx->inFlightChunkIndex != chunkIndex)
         return;
+    resetStallTimer(tx);
     if (!tx->chunkDone || !tx->proofDone)
         return;
 

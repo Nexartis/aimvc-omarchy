@@ -239,10 +239,20 @@ void LocalVaultManager::setupWatcher() {
     QDir().mkpath(m_vaultRoot);
     if (!m_watcher.directories().contains(m_vaultRoot))
         m_watcher.addPath(m_vaultRoot);
+    if (QFileInfo::exists(m_registryPath) && !m_watcher.files().contains(m_registryPath))
+        m_watcher.addPath(m_registryPath);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+        if (m_reloading)
+            return;
+        if (QDateTime::currentMSecsSinceEpoch() < m_ignoreDirWatcherUntilMs && !QFileInfo::exists(m_registryPath))
+            return;
         m_reloadDebounce.start();
     });
-    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &) {
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &changedPath) {
+        if (m_reloading)
+            return;
+        if (changedPath != m_registryPath && QDateTime::currentMSecsSinceEpoch() < m_ignoreDirWatcherUntilMs)
+            return;
         m_reloadDebounce.start();
     });
 }
@@ -270,9 +280,11 @@ void LocalVaultManager::setSearchQuery(const QString &query) {
 }
 
 bool LocalVaultManager::ensureEncryptedCatalogReady() {
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
     if (!db)
         return false;
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3_close(db);
     return true;
 }
@@ -280,6 +292,7 @@ bool LocalVaultManager::ensureEncryptedCatalogReady() {
 bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *updatedAtOut) {
     if (!QFileInfo::exists(m_catalogDbPath))
         return false;
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
     if (!db)
         return false;
@@ -307,6 +320,7 @@ bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *upd
         sqlite3_finalize(mstmt);
     }
     sqlite3_close(db);
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     if (videosOut)
         *videosOut = items;
     if (updatedAtOut)
@@ -315,6 +329,7 @@ bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *upd
 }
 
 bool LocalVaultManager::saveEncryptedCatalogAtomic(const QString &updatedAt) {
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
     if (!db)
         return false;
@@ -360,7 +375,9 @@ bool LocalVaultManager::saveEncryptedCatalogAtomic(const QString &updatedAt) {
         }
     }
     (void)sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", nullptr, nullptr, nullptr);
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3_close(db);
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     return ok;
 }
 
@@ -396,11 +413,12 @@ QJsonArray LocalVaultManager::searchPrivateLibraryOpaque(const QString &query, i
 }
 
 QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode, const QString &project,
-                                                 const QString &query, int limit) const {
+                                                 const QString &query, int limit, int offset) const {
     const QString fm = filterMode.trimmed().toLower();
     const QString projFilter = project.trimmed().toLower();
     const QString q = query.trimmed().toLower();
     const int cap = qBound(1, limit, 100);
+    const int skip = qMax(0, offset);
 
     QJsonArray items;
     int matchedCount = 0;
@@ -424,7 +442,7 @@ QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode, cons
                 continue;
         }
         ++matchedCount;
-        if (items.size() >= cap)
+        if (matchedCount <= skip || items.size() >= cap)
             continue;
         const QString refSuffix = sha.size() >= 16 ? sha.left(16) : obj.value(QStringLiteral("id")).toString();
         items.append(QJsonObject{
@@ -514,8 +532,8 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
     if (!fi.exists() || !fi.isFile() || fi.isSymLink())
         return false;
     const QString canon = fi.canonicalFilePath();
-    QString actualSha = sha256.trimmed().toLower();
-    if (actualSha.size() != 64) {
+    QString actualSha;
+    {
         QFile f(canon);
         if (!f.open(QIODevice::ReadOnly))
             return false;
@@ -524,6 +542,9 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
             hasher.addData(f.read(1024 * 1024));
         actualSha = QString::fromLatin1(hasher.result().toHex());
     }
+    const QString claimedSha = sha256.trimmed().toLower();
+    if (!claimedSha.isEmpty() && claimedSha != actualSha)
+        return false;
     for (const QJsonValue &v : m_allVideos) {
         if (v.toObject().value(QStringLiteral("sha256")).toString().toLower() == actualSha)
             return true;
@@ -565,6 +586,20 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
 }
 
 void LocalVaultManager::reloadRegistry() {
+    if (m_reloading)
+        return;
+    m_reloading = true;
+    struct ReloadResetGuard {
+        bool *flag;
+        QTimer *debounce;
+        qint64 *ignoreUntil;
+        ~ReloadResetGuard() {
+            *ignoreUntil = QDateTime::currentMSecsSinceEpoch() + 600;
+            debounce->stop();
+            *flag = false;
+        }
+    } reloadGuard{&m_reloading, &m_reloadDebounce, &m_ignoreDirWatcherUntilMs};
+
     QJsonArray dbVideos;
     QString dbUpdatedAt;
     const bool hasDb = loadEncryptedCatalog(&dbVideos, &dbUpdatedAt);
@@ -594,22 +629,56 @@ void LocalVaultManager::reloadRegistry() {
         return;
     }
 
-    // Merge SQLCipher authoritative rows with any newly scanned legacy JSON entries
+    // Merge SQLCipher authoritative rows with any newly scanned legacy JSON entries,
+    // strictly preserving DB OCME status and DIDs across repeat scans.
     QJsonArray merged = hasDb ? dbVideos : jsonVideos;
     if (hasDb && hasJson) {
-        QSet<QString> seen;
-        for (const QJsonValue &v : merged) {
-            const QString k = v.toObject().value(QStringLiteral("sha256")).toString().trimmed().toLower();
-            if (!k.isEmpty())
-                seen.insert(k);
+        auto ocmeRank = [](const QString &status) -> int {
+            if (status == QLatin1String("uploaded"))
+                return 2;
+            if (status == QLatin1String("queued"))
+                return 1;
+            return 0;
+        };
+        QHash<QString, int> dbIndexBySha;
+        for (int i = 0; i < merged.size(); ++i) {
+            const QString k = merged.at(i).toObject().value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (!k.isEmpty() && !dbIndexBySha.contains(k))
+                dbIndexBySha.insert(k, i);
         }
         for (const QJsonValue &v : jsonVideos) {
-            const QJsonObject obj = v.toObject();
-            const QString k = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
-            if (!k.isEmpty() && !seen.contains(k)) {
-                merged.append(obj);
-                seen.insert(k);
+            const QJsonObject incoming = v.toObject();
+            const QString k = incoming.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (k.isEmpty())
+                continue;
+            const auto it = dbIndexBySha.constFind(k);
+            if (it == dbIndexBySha.constEnd()) {
+                dbIndexBySha.insert(k, static_cast<int>(merged.size()));
+                merged.append(incoming);
+                continue;
             }
+            QJsonObject combined = incoming;
+            const QJsonObject existing = merged.at(*it).toObject();
+            const QString dbStatus = existing.value(QStringLiteral("ocmeStatus")).toString(QStringLiteral("not_uploaded"));
+            const QString inStatus = incoming.value(QStringLiteral("ocmeStatus")).toString(QStringLiteral("not_uploaded"));
+            if (ocmeRank(dbStatus) >= ocmeRank(inStatus))
+                combined.insert(QStringLiteral("ocmeStatus"), dbStatus);
+            for (const QString &fld : {QStringLiteral("ocmeContentDid"),
+                                       QStringLiteral("ocmeMediaDid"),
+                                       QStringLiteral("ocmeSplitSheetDid"),
+                                       QStringLiteral("uploadedAt"),
+                                       QStringLiteral("notes")}) {
+                const QString prevVal = existing.value(fld).toString();
+                if (!prevVal.trimmed().isEmpty())
+                    combined.insert(fld, prevVal);
+            }
+            if (!existing.value(QStringLiteral("ocmeChannels")).toArray().isEmpty())
+                combined.insert(QStringLiteral("ocmeChannels"), existing.value(QStringLiteral("ocmeChannels")));
+            if (combined.value(QStringLiteral("title")).toString().trimmed().isEmpty()
+                && !existing.value(QStringLiteral("title")).toString().trimmed().isEmpty()) {
+                combined.insert(QStringLiteral("title"), existing.value(QStringLiteral("title")));
+            }
+            merged[*it] = combined;
         }
     }
 
