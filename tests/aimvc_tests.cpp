@@ -2573,7 +2573,12 @@ private slots:
             QPointF(fullTrigger->width() * 0.5, fullTrigger->height() * 0.5)).toPoint();
         QTest::mouseMove(window, fullTriggerPt);
         QTest::mouseMove(window, fullTriggerPt + QPoint(2, 1));
-        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05, 2500);
+        // On slow offscreen CI runners, a CPU decode stall can let the 950ms dwell animation
+        // complete (opening fullAppQuickZapOpen and resetting dwellProgress back to 0.0) before
+        // the next QTRY_VERIFY poll tick.
+        QTRY_VERIFY_WITH_TIMEOUT(fullTrigger->property("dwellProgress").toDouble() > 0.05
+                                     || window->property("fullAppQuickZapOpen").toBool(),
+                                 2500);
         QTRY_VERIFY_WITH_TIMEOUT(window->property("fullAppQuickZapOpen").toBool(), 3200);
         QTRY_COMPARE(qRound(rightPanelSlot->width()), 276);
         QVERIFY(fullList->isVisible());
