@@ -74,45 +74,66 @@ QString resolvePlayableVaultPath(const QJsonObject &obj) {
     return obj.value(QStringLiteral("filePath")).toString().trimmed();
 }
 
-QByteArray loadOrCreateVaultKeyHex(const QString &keyPath) {
+QByteArray readVerifiedVaultKeyHex(const QString &keyPath) {
     const QByteArray rawPath = QFile::encodeName(keyPath);
     int fd = ::open(rawPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd >= 0) {
-        struct stat st {};
-        QByteArray hex;
-        if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
-            char buf[96] = {};
-            const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
-            if (n > 0)
-                hex = QByteArray(buf, static_cast<qsizetype>(n)).trimmed().toLower();
-            OPENSSL_cleanse(buf, sizeof(buf));
-        }
-        ::close(fd);
-        if (hex.size() == 64) {
-            bool allHex = true;
-            for (const char c : hex) {
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-                    allHex = false;
-                    break;
-                }
-            }
-            if (allHex)
-                return hex;
+    if (fd < 0)
+        return {};
+    struct stat st {};
+    QByteArray hex;
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid() && (st.st_mode & 0077) == 0) {
+        char buf[96] = {};
+        const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+        if (n > 0)
+            hex = QByteArray(buf, static_cast<qsizetype>(n)).trimmed().toLower();
+        OPENSSL_cleanse(buf, sizeof(buf));
+    }
+    ::close(fd);
+    if (hex.size() != 64) {
+        OPENSSL_cleanse(hex.data(), static_cast<size_t>(hex.size()));
+        return {};
+    }
+    for (const char c : hex) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            OPENSSL_cleanse(hex.data(), static_cast<size_t>(hex.size()));
+            return {};
         }
     }
+    return hex;
+}
+
+QByteArray loadOrCreateVaultKeyHex(const QString &keyPath) {
+    QByteArray existing = readVerifiedVaultKeyHex(keyPath);
+    if (!existing.isEmpty())
+        return existing;
+
+    const QString parentDir = QFileInfo(keyPath).absolutePath();
+    QDir().mkpath(parentDir);
+    (void)::chmod(QFile::encodeName(parentDir).constData(), 0700);
 
     QByteArray rawKey = OmarchyKit::Crypto::randomBytes(32);
     QByteArray hexKey = rawKey.toHex();
     OPENSSL_cleanse(rawKey.data(), static_cast<size_t>(rawKey.size()));
 
-    QDir().mkpath(QFileInfo(keyPath).absolutePath());
+    const QByteArray rawPath = QFile::encodeName(keyPath);
     int wfd = ::open(rawPath.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (wfd >= 0) {
-        (void)::fchmod(wfd, 0600);
-        const ssize_t written = ::write(wfd, hexKey.constData(), static_cast<size_t>(hexKey.size()));
-        if (written == hexKey.size())
-            (void)::fsync(wfd);
-        ::close(wfd);
+    if (wfd < 0) {
+        const int err = errno;
+        OPENSSL_cleanse(hexKey.data(), static_cast<size_t>(hexKey.size()));
+        if (err == EEXIST)
+            return readVerifiedVaultKeyHex(keyPath);
+        return {};
+    }
+    (void)::fchmod(wfd, 0600);
+    const ssize_t written = ::write(wfd, hexKey.constData(), static_cast<size_t>(hexKey.size()));
+    const bool ok = (written == hexKey.size());
+    if (ok)
+        (void)::fsync(wfd);
+    ::close(wfd);
+    if (!ok) {
+        (void)::unlink(rawPath.constData());
+        OPENSSL_cleanse(hexKey.data(), static_cast<size_t>(hexKey.size()));
+        return {};
     }
     return hexKey;
 }
@@ -123,21 +144,33 @@ sqlite3 *openEncryptedCatalogDb(const QString &dbPath, const QString &keyPath) {
         OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
         return nullptr;
     }
-    QDir().mkpath(QFileInfo(dbPath).absolutePath());
+    const QString parentDir = QFileInfo(dbPath).absolutePath();
+    QDir().mkpath(parentDir);
+    (void)::chmod(QFile::encodeName(parentDir).constData(), 0700);
     const QByteArray dbRaw = QFile::encodeName(dbPath);
-    struct stat st {};
-    if (::lstat(dbRaw.constData(), &st) == 0 && S_ISLNK(st.st_mode)) {
+    // Pre-create with O_NOFOLLOW and 0600 to prevent symlink TOCTOU and 0644 window
+    int preFd = ::open(dbRaw.constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (preFd < 0) {
         OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
         return nullptr;
     }
+    struct stat st {};
+    const bool validFile = (::fstat(preFd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::geteuid());
+    if (validFile)
+        (void)::fchmod(preFd, 0600);
+    ::close(preFd);
+    if (!validFile) {
+        OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
+        return nullptr;
+    }
+
     sqlite3 *db = nullptr;
-    if (sqlite3_open_v2(dbRaw.constData(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK) {
+    if (sqlite3_open_v2(dbRaw.constData(), &db, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
         if (db)
             sqlite3_close(db);
         OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
         return nullptr;
     }
-    (void)::chmod(dbRaw.constData(), 0600);
     QByteArray pragmaKey = "PRAGMA key = \"x'" + keyHex + "'\";";
     OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
     const int rcKey = sqlite3_exec(db, pragmaKey.constData(), nullptr, nullptr, nullptr);
@@ -146,8 +179,24 @@ sqlite3 *openEncryptedCatalogDb(const QString &dbPath, const QString &keyPath) {
         sqlite3_close(db);
         return nullptr;
     }
+    // Fail closed if SQLCipher is not genuinely active (zero silent plaintext SQLite fallback)
+    bool hasSqlCipher = false;
+    sqlite3_stmt *cvStmt = nullptr;
+    if (sqlite3_prepare_v2(db, "PRAGMA cipher_version;", -1, &cvStmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(cvStmt) == SQLITE_ROW) {
+            const char *ver = reinterpret_cast<const char *>(sqlite3_column_text(cvStmt, 0));
+            hasSqlCipher = (ver != nullptr && ver[0] != '\0');
+        }
+        sqlite3_finalize(cvStmt);
+    }
+    if (!hasSqlCipher) {
+        sqlite3_close(db);
+        return nullptr;
+    }
     (void)sqlite3_exec(db, "PRAGMA cipher_memory_security = ON;", nullptr, nullptr, nullptr);
     (void)sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
+    (void)::chmod(QFile::encodeName(dbPath + QStringLiteral("-wal")).constData(), 0600);
+    (void)::chmod(QFile::encodeName(dbPath + QStringLiteral("-shm")).constData(), 0600);
     const char *ddl =
         "CREATE TABLE IF NOT EXISTS vault_items ("
         "  sha256 TEXT PRIMARY KEY,"
@@ -395,6 +444,16 @@ void LocalVaultManager::reloadRegistry() {
 
     m_allVideos = merged;
     m_lastSyncedAt = !dbUpdatedAt.isEmpty() ? dbUpdatedAt : jsonUpdatedAt;
+
+    // Migrate legacy plaintext vault-registry.json into encrypted SQLCipher and unlink plaintext file.
+    if (hasJson) {
+        const QString migrateTs = m_lastSyncedAt.isEmpty()
+                                      ? QDateTime::currentDateTimeUtc().toString(Qt::ISODate)
+                                      : m_lastSyncedAt;
+        if (saveEncryptedCatalogAtomic(migrateTs)) {
+            QFile::remove(m_registryPath);
+        }
+    }
 
     int uploaded = 0;
     for (const QJsonValue &v : m_allVideos) {
