@@ -2798,8 +2798,22 @@ void Backend::clearMediaTelemetry() {
 }
 
 bool Backend::currentIsPrivateVaultStream() const {
-    return VaultStreamProxy::isVaultProxyUrl(m_activeStreamUrl)
-           || VaultStreamProxy::isVaultProxyUrl(m_localPlaybackUrl);
+    if (VaultStreamProxy::isVaultProxyUrl(m_activeStreamUrl)
+        || VaultStreamProxy::isVaultProxyUrl(m_localPlaybackUrl)) {
+        return true;
+    }
+    const QString chId = currentChannelId();
+    if (chId == QLatin1String("smart-local-omarchy-vault") || chId.startsWith(QLatin1String("smart-linked-")))
+        return true;
+    if (m_activeStreamUrl.isLocalFile()) {
+        const QString envRoot = qEnvironmentVariable("OMARCHY_VAULT_ROOT").trimmed();
+        const QString vaultRoot = envRoot.isEmpty() ? (QDir::homePath() + QStringLiteral("/Media/omarchy-vault")) : envRoot;
+        const QString incomingDir = QFileInfo(vaultRoot + QStringLiteral("/incoming")).canonicalFilePath();
+        const QString canonFile = QFileInfo(m_activeStreamUrl.toLocalFile()).canonicalFilePath();
+        if (!incomingDir.isEmpty() && !canonFile.isEmpty() && canonFile.startsWith(incomingDir + QLatin1Char('/')))
+            return true;
+    }
+    return false;
 }
 
 bool Backend::playVaultStream(const VaultStreamProxy::StreamSpec &spec, const QString &title,

@@ -4951,6 +4951,12 @@ private slots:
             ::kill(static_cast<pid_t>(actProc.processId()), SIGTERM);
             QVERIFY(actProc.waitForFinished(5000));
             QCOMPARE(actProc.exitCode(), 0);
+            // Critical systemd socket-activation invariant: clean SIGTERM stop MUST NOT unlink activated sockets!
+            for (const QString &sockPath : {actRt + QStringLiteral("/acp.sock"),
+                                            actRt + QStringLiteral("/mcp.sock"),
+                                            actRt + QStringLiteral("/control.sock")}) {
+                QVERIFY2(QFileInfo::exists(sockPath), qPrintable(QStringLiteral("Socket unlinked on stop: ") + sockPath));
+            }
         }
     }
 
@@ -7771,8 +7777,6 @@ private slots:
     void linkedPlaylistSignedOneWayAndRealXWing() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
-        const QString shaA = QString(64, QLatin1Char('a'));
-        const QString shaB = QString(64, QLatin1Char('b'));
         const QString ownerVaultRoot = tmp.filePath(QStringLiteral("owner-vault"));
         const QString viewerVaultRoot = tmp.filePath(QStringLiteral("viewer-vault"));
         QVERIFY(QDir().mkpath(ownerVaultRoot));
@@ -7780,11 +7784,20 @@ private slots:
 
         const QString clipA = ownerVaultRoot + QStringLiteral("/clip_a.mp4");
         const QString clipB = ownerVaultRoot + QStringLiteral("/clip_b.mp4");
-        for (const QString &p : {clipA, clipB}) {
-            QFile f(p);
+        const QByteArray payloadA("sample-video-payload-a");
+        const QByteArray payloadB("sample-video-payload-b");
+        {
+            QFile f(clipA);
             QVERIFY(f.open(QIODevice::WriteOnly));
-            f.write("sample-video-payload");
+            f.write(payloadA);
         }
+        {
+            QFile f(clipB);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(payloadB);
+        }
+        const QString shaA = QString::fromLatin1(QCryptographicHash::hash(payloadA, QCryptographicHash::Sha256).toHex());
+        const QString shaB = QString::fromLatin1(QCryptographicHash::hash(payloadB, QCryptographicHash::Sha256).toHex());
         {
             QFile rf(ownerVaultRoot + QStringLiteral("/vault-registry.json"));
             QVERIFY(rf.open(QIODevice::WriteOnly));
@@ -8147,7 +8160,60 @@ private slots:
         });
         QVERIFY(!blockedList.value(QStringLiteral("ok")).toBool());
         QCOMPARE(blockedList.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
+        const QJsonObject blockedStatus = bezz.handleA2aVaultIntent(QJsonObject{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1")},
+            {QStringLiteral("action"), QStringLiteral("playlist.link.status")},
+        });
+        QVERIFY(!blockedStatus.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(blockedStatus.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
+        const QJsonObject blockedVaultMcp = bezz.invokeMcpTool(QStringLiteral("bezz_vault_list"), QJsonObject{});
+        QVERIFY(!blockedVaultMcp.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(blockedVaultMcp.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
+        const QJsonObject blockedLinkedMcp = bezz.invokeMcpTool(
+            QStringLiteral("bezz_get_playlist"),
+            QJsonObject{{QStringLiteral("channelId"), QStringLiteral("smart-linked-") + acpPid}});
+        QVERIFY(!blockedLinkedMcp.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(blockedLinkedMcp.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
         shield.release();
+
+        // 5b. P0 regressions: 0600 identity persistence across restarts, legacy 0644 repair, freeLocalSpace traversal, & herdr mcp:read cap
+        {
+            const QString lpDir = tmp.filePath(QStringLiteral("lp"));
+            const QString savedKid = lp.localDeviceKid();
+            const QString savedEd = lp.localEd25519PubB64();
+            const QString keyPath = lpDir + QStringLiteral("/.linked-device.json");
+            struct stat keySt {};
+            QCOMPARE(::lstat(QFile::encodeName(keyPath).constData(), &keySt), 0);
+            QCOMPARE(static_cast<int>(keySt.st_mode & 0777), 0600);
+            // Simulate legacy 0644 bug and verify LinkedPlaylistManager repairs it to 0600 without rotating identity
+            QCOMPARE(::chmod(QFile::encodeName(keyPath).constData(), 0644), 0);
+            {
+                LinkedPlaylistManager lpRestart(&backend, &vault, lpDir);
+                QCOMPARE(lpRestart.localDeviceKid(), savedKid);
+                QCOMPARE(lpRestart.localEd25519PubB64(), savedEd);
+                QCOMPARE(::lstat(QFile::encodeName(keyPath).constData(), &keySt), 0);
+                QCOMPARE(static_cast<int>(keySt.st_mode & 0777), 0600);
+            }
+
+            // freeLocalSpace path traversal guard
+            const QString keepDir = tmp.filePath(QStringLiteral("vault/incoming/keep_me"));
+            QVERIFY(QDir().mkpath(keepDir));
+            QCOMPARE(lp.freeLocalSpace(QStringLiteral("../..")), 0);
+            QVERIFY(QFileInfo::exists(keepDir));
+
+            // herdr.pane:<id> + mcp:read MUST NOT authorize write/destructive tools
+            omarchy::daemon::HerdrContext herdrCtx;
+            herdrCtx.socketVerified = true;
+            herdrCtx.paneId = QStringLiteral("pane-7");
+            QVERIFY(omarchy::daemon::RocksDaemon::isCapabilityPermittedByGrant(
+                {QStringLiteral("herdr.pane:pane-7"), QStringLiteral("mcp:read")},
+                QStringLiteral("bezz_vault_list"),
+                herdrCtx));
+            QVERIFY(!omarchy::daemon::RocksDaemon::isCapabilityPermittedByGrant(
+                {QStringLiteral("herdr.pane:pane-7"), QStringLiteral("mcp:read")},
+                QStringLiteral("bezz_remove_channel"),
+                herdrCtx));
+        }
 
         // 6. LocalVaultManager FailedToStart error resets rescanning() cleanly (never stuck busy)
         const QString nonExecBin = tmp.filePath(QStringLiteral("non-exec-sync"));

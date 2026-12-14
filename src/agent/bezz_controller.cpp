@@ -1423,6 +1423,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_search_sources")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         const QString query = args.value(QStringLiteral("query")).toString().trimmed();
         if (query.isEmpty()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("missing_query")}});
@@ -1453,6 +1457,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_expand_playlist")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         if (!allowSafeWrite()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
             return;
@@ -1486,6 +1494,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_search_community_playlists")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         const QString query = args.value(QStringLiteral("query")).toString().trimmed();
         const QString tag = args.value(QStringLiteral("tag")).toString().trimmed();
         const QString genre = args.value(QStringLiteral("genre")).toString().trimmed();
@@ -1507,6 +1519,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_import_community_playlist")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         if (!allowSafeWrite()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
             return;
@@ -1547,6 +1563,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_publish_playlist")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         if (!allowSafeWrite()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
             return;
@@ -1613,6 +1633,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_rate_community_playlist")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         if (!allowSafeWrite()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
             return;
@@ -1659,6 +1683,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_comment_community_playlist")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         if (!allowSafeWrite()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}});
             return;
@@ -1706,6 +1734,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_monitor_community_feed")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         QString since = args.value(QStringLiteral("since")).toString().trimmed();
         if (since.isEmpty())
             since = m_backend->communityFeedCursor();
@@ -1737,6 +1769,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     if (toolName == QStringLiteral("bezz_list_cast_targets")) {
+        if (isPrivacyShieldBlockingEgress()) {
+            respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
+            return;
+        }
         if (!m_cast) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}});
             return;
@@ -1977,9 +2013,9 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         const SmartChannel *sc = m_backend->findSmartChannel(chId);
         if (!sc)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("channel_not_found")}};
-        const bool isPrivateVaultPlaylist = (chId == QLatin1String("smart-local-omarchy-vault"));
-        if (isPrivateVaultPlaylist
-            && (m_privacyShieldActive || (m_vault && m_vault->isPrivacyShieldBlockingEgress()))) {
+        const bool isPrivateVaultPlaylist =
+            (chId == QLatin1String("smart-local-omarchy-vault") || chId.startsWith(QLatin1String("smart-linked-")));
+        if (isPrivateVaultPlaylist && isPrivacyShieldBlockingEgress()) {
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         }
         QJsonArray itemsArr;
@@ -2284,6 +2320,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     if (toolName == QStringLiteral("bezz_vault_list")) {
         if (!m_vault)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
+        if (isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         const int limit = args.contains(QStringLiteral("limit")) ? args.value(QStringLiteral("limit")).toInt(25) : 25;
         return m_vault->queryVideosForMcp(
             args.value(QStringLiteral("filterMode")).toString(),
@@ -2295,12 +2333,16 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     if (toolName == QLatin1String("bezz_vault_transfers")) {
         if (!m_linkedPlaylists)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        if (isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         return m_linkedPlaylists->transferProgressSnapshot(args.value(QStringLiteral("playlistId")).toString());
     }
 
     if (toolName == QLatin1String("bezz_playlist_link_status")) {
         if (!m_linkedPlaylists)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        if (isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         return m_linkedPlaylists->playlistStatusForMcp(args.value(QStringLiteral("playlistId")).toString());
     }
 
@@ -2442,6 +2484,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     }
 
     if (toolName == QStringLiteral("bezz_list_cast_targets")) {
+        if (isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         if (!m_cast)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("cast_unavailable")}};
         QJsonArray arr;
@@ -2462,6 +2506,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     }
 
     if (toolName == QStringLiteral("bezz_cast_to_device")) {
+        if (isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
         if (!allowSafeWrite())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
         if (!m_cast)
@@ -3866,7 +3912,7 @@ QVariantMap BezzController::dropScreeningMarker(const QString &verdict,
     }
     const QString markerPath = QDir(markersDir).filePath(validated->markerId + QStringLiteral(".json"));
     const QByteArray jsonBytes = QJsonDocument(validated->toJson()).toJson(QJsonDocument::Indented);
-    if (!OmarchyKit::Core::FsUtil::writeAtomicFile(markerPath, jsonBytes, /*executable=*/false, &err)) {
+    if (!OmarchyKit::Core::FsUtil::writeAtomicFile(markerPath, jsonBytes, /*ownerOnly=*/true, &err)) {
         return {
             {QStringLiteral("ok"), false},
             {QStringLiteral("error"), err.isEmpty() ? QStringLiteral("failed_to_write_marker") : err},
@@ -3879,6 +3925,14 @@ QVariantMap BezzController::dropScreeningMarker(const QString &verdict,
         {QStringLiteral("assetSha256"), validated->assetSha256},
         {QStringLiteral("marker"), validated->toJson().toVariantMap()},
     };
+}
+
+bool BezzController::isPrivacyShieldBlockingEgress() const {
+    return m_privacyShieldActive
+           || (m_vault && m_vault->isPrivacyShieldBlockingEgress())
+           || (m_linkedPlaylists && m_linkedPlaylists->isPrivacyShieldBlockingEgress())
+           || (!m_lockDir.isEmpty()
+               && OmarchyKit::AgentMesh::PrivacyShieldLock::inspectLockDir(m_lockDir, /*unlinkStale=*/false).shieldActive);
 }
 
 QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool fromRemoteMesh) {
@@ -3913,9 +3967,13 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
     }
     const bool allowLoopbackPolicy = !fromRemoteMesh
                                      || qEnvironmentVariableIntValue("OMARCHY_ALLOW_TEST_MESH_LOOPBACK") == 1;
-    const bool privacyBlocked = m_privacyShieldActive
-                                || m_vault->isPrivacyShieldBlockingEgress()
-                                || m_linkedPlaylists->isPrivacyShieldBlockingEgress();
+    if (isPrivacyShieldBlockingEgress()) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("action"), action},
+            {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")},
+        };
+    }
     const auto *signer = activeSigner();
     const QString myDid = (signer && signer->isValid() && !signer->signerDid().isEmpty())
                               ? signer->signerDid()
@@ -3935,14 +3993,6 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
         res.insert(QStringLiteral("action"), action);
         attachIdentity(res);
         return res;
-    }
-
-    if (privacyBlocked) {
-        return {
-            {QStringLiteral("ok"), false},
-            {QStringLiteral("action"), action},
-            {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")},
-        };
     }
 
     if (action == QLatin1String("vault.list")) {
@@ -4012,8 +4062,9 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
             intent.value(QStringLiteral("vaultUrl")).toString());
         const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
             intent.value(QStringLiteral("vaultScope")).toString());
-        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
-            intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const bool allowLoopback = allowLoopbackPolicy
+                                   && intent.value(QStringLiteral("allow_loopback")).toBool(
+                                       intent.value(QStringLiteral("allowLoopback")).toBool(false));
 
         QJsonObject out = QJsonObject::fromVariantMap(createRes);
         out.insert(QStringLiteral("action"), action);
@@ -4077,8 +4128,9 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
             intent.value(QStringLiteral("vaultUrl")).toString());
         const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
             intent.value(QStringLiteral("vaultScope")).toString());
-        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
-            intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const bool allowLoopback = allowLoopbackPolicy
+                                   && intent.value(QStringLiteral("allow_loopback")).toBool(
+                                       intent.value(QStringLiteral("allowLoopback")).toBool(false));
         const QVariantMap addRes = m_linkedPlaylists->addVaultItemsToPlaylist(
             pid, itemRefs, vaultUrl, vaultScope, allowLoopback);
         QJsonObject out = QJsonObject::fromVariantMap(addRes);
@@ -4171,8 +4223,9 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
             intent.value(QStringLiteral("vaultUrl")).toString());
         const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
             intent.value(QStringLiteral("vaultScope")).toString());
-        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
-            intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const bool allowLoopback = allowLoopbackPolicy
+                                   && intent.value(QStringLiteral("allow_loopback")).toBool(
+                                       intent.value(QStringLiteral("allowLoopback")).toBool(false));
         const QVariantMap resMap = m_linkedPlaylists->revokeMember(pid, memberKid);
         QJsonObject out = QJsonObject::fromVariantMap(resMap);
         out.insert(QStringLiteral("action"), action);
@@ -4200,7 +4253,7 @@ QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool
 }
 
 int BezzController::processMeshVaultInbox() {
-    if (m_meshSocketPath.isEmpty() || !m_linkedPlaylists || !m_vault)
+    if (m_meshSocketPath.isEmpty() || !m_linkedPlaylists || !m_vault || isPrivacyShieldBlockingEgress())
         return 0;
 
     OmarchyKit::AgentMesh::MeshClient client(m_meshSocketPath);

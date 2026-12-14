@@ -148,6 +148,8 @@ private:
     QFileSystemWatcher m_watcher;
     QFileSystemWatcher m_shieldWatcher;
     QTimer m_reloadDebounce;
+    qint64 m_ignoreDirWatcherUntilMs = 0;
+    bool m_reloading = false;
     QPointer<QProcess> m_syncProcess;
     QPointer<QProcess> m_shareProcess;
 };

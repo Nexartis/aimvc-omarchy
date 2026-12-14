@@ -239,10 +239,20 @@ void LocalVaultManager::setupWatcher() {
     QDir().mkpath(m_vaultRoot);
     if (!m_watcher.directories().contains(m_vaultRoot))
         m_watcher.addPath(m_vaultRoot);
+    if (QFileInfo::exists(m_registryPath) && !m_watcher.files().contains(m_registryPath))
+        m_watcher.addPath(m_registryPath);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
+        if (m_reloading)
+            return;
+        if (QDateTime::currentMSecsSinceEpoch() < m_ignoreDirWatcherUntilMs && !QFileInfo::exists(m_registryPath))
+            return;
         m_reloadDebounce.start();
     });
-    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &) {
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &changedPath) {
+        if (m_reloading)
+            return;
+        if (changedPath != m_registryPath && QDateTime::currentMSecsSinceEpoch() < m_ignoreDirWatcherUntilMs)
+            return;
         m_reloadDebounce.start();
     });
 }
@@ -270,9 +280,11 @@ void LocalVaultManager::setSearchQuery(const QString &query) {
 }
 
 bool LocalVaultManager::ensureEncryptedCatalogReady() {
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
     if (!db)
         return false;
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3_close(db);
     return true;
 }
@@ -280,6 +292,7 @@ bool LocalVaultManager::ensureEncryptedCatalogReady() {
 bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *updatedAtOut) {
     if (!QFileInfo::exists(m_catalogDbPath))
         return false;
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
     if (!db)
         return false;
@@ -307,6 +320,7 @@ bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *upd
         sqlite3_finalize(mstmt);
     }
     sqlite3_close(db);
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     if (videosOut)
         *videosOut = items;
     if (updatedAtOut)
@@ -315,6 +329,7 @@ bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *upd
 }
 
 bool LocalVaultManager::saveEncryptedCatalogAtomic(const QString &updatedAt) {
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
     if (!db)
         return false;
@@ -360,7 +375,9 @@ bool LocalVaultManager::saveEncryptedCatalogAtomic(const QString &updatedAt) {
         }
     }
     (void)sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", nullptr, nullptr, nullptr);
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     sqlite3_close(db);
+    m_ignoreDirWatcherUntilMs = QDateTime::currentMSecsSinceEpoch() + 600;
     return ok;
 }
 
@@ -514,8 +531,8 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
     if (!fi.exists() || !fi.isFile() || fi.isSymLink())
         return false;
     const QString canon = fi.canonicalFilePath();
-    QString actualSha = sha256.trimmed().toLower();
-    if (actualSha.size() != 64) {
+    QString actualSha;
+    {
         QFile f(canon);
         if (!f.open(QIODevice::ReadOnly))
             return false;
@@ -524,6 +541,9 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
             hasher.addData(f.read(1024 * 1024));
         actualSha = QString::fromLatin1(hasher.result().toHex());
     }
+    const QString claimedSha = sha256.trimmed().toLower();
+    if (!claimedSha.isEmpty() && claimedSha != actualSha)
+        return false;
     for (const QJsonValue &v : m_allVideos) {
         if (v.toObject().value(QStringLiteral("sha256")).toString().toLower() == actualSha)
             return true;
@@ -565,6 +585,20 @@ bool LocalVaultManager::registerPulledMediaFile(const QString &filePath, const Q
 }
 
 void LocalVaultManager::reloadRegistry() {
+    if (m_reloading)
+        return;
+    m_reloading = true;
+    struct ReloadResetGuard {
+        bool *flag;
+        QTimer *debounce;
+        qint64 *ignoreUntil;
+        ~ReloadResetGuard() {
+            *ignoreUntil = QDateTime::currentMSecsSinceEpoch() + 600;
+            debounce->stop();
+            *flag = false;
+        }
+    } reloadGuard{&m_reloading, &m_reloadDebounce, &m_ignoreDirWatcherUntilMs};
+
     QJsonArray dbVideos;
     QString dbUpdatedAt;
     const bool hasDb = loadEncryptedCatalog(&dbVideos, &dbUpdatedAt);

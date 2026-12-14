@@ -23,6 +23,7 @@
 #include <openssl/crypto.h>
 #include <stop_token>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -364,6 +365,15 @@ void RocksDaemon::stop() {
     m_running = false;
     stopLoopbackHttp();
 
+    if (m_adoptedAcpNotifier) {
+        m_adoptedAcpNotifier->setEnabled(false);
+        m_adoptedAcpNotifier.reset();
+    }
+    if (m_adoptedAcpFd >= 0) {
+        ::close(m_adoptedAcpFd);
+        m_adoptedAcpFd = -1;
+    }
+
     for (auto &kv : m_acpClients) {
         if (kv.second && kv.second->socket) {
             kv.second->socket->disconnect(this);
@@ -414,18 +424,28 @@ void RocksDaemon::stop() {
 }
 
 bool RocksDaemon::startAcpServer(int activatedFd, QString *errorOut) {
-    m_acpLocalServer = new QLocalServer(this);
-    connect(m_acpLocalServer, &QLocalServer::newConnection, this, &RocksDaemon::onNewAcpConnection);
-
     if (activatedFd >= 0) {
-        if (!m_acpLocalServer->listen(activatedFd)) {
+        // Adopt systemd LISTEN_FDS directly with QSocketNotifier + accept4:
+        // QLocalServer::listen(qintptr) + close() would unlink systemd's acp.sock on stop().
+        const int fl = ::fcntl(activatedFd, F_GETFL, 0);
+        if (fl < 0 || ::fcntl(activatedFd, F_SETFL, fl | O_NONBLOCK) != 0) {
             if (errorOut)
-                *errorOut = m_acpLocalServer->errorString();
+                *errorOut = QStringLiteral("failed to set O_NONBLOCK on activated ACP socket");
             return false;
         }
+        const int fdFlags = ::fcntl(activatedFd, F_GETFD, 0);
+        if (fdFlags >= 0)
+            (void)::fcntl(activatedFd, F_SETFD, fdFlags | FD_CLOEXEC);
+
+        m_adoptedAcpFd = activatedFd;
         m_ownsAcpSocketFile = false;
+        m_adoptedAcpNotifier = std::make_unique<QSocketNotifier>(m_adoptedAcpFd, QSocketNotifier::Read, this);
+        connect(m_adoptedAcpNotifier.get(), &QSocketNotifier::activated, this, &RocksDaemon::onAdoptedAcpAcceptReady);
         return true;
     }
+
+    m_acpLocalServer = new QLocalServer(this);
+    connect(m_acpLocalServer, &QLocalServer::newConnection, this, &RocksDaemon::onNewAcpConnection);
 
     const QByteArray rawSock = QFile::encodeName(m_acpSocketPath);
     struct stat st {};
@@ -460,39 +480,65 @@ void RocksDaemon::onNewAcpConnection() {
         QLocalSocket *sock = m_acpLocalServer->nextPendingConnection();
         if (!sock)
             continue;
-        const PeerProvenance prov = PeerProvenance::inspectUnixPeer(
-            static_cast<int>(sock->socketDescriptor()),
-            m_options.extraTrustedUiBinaries);
-        if (!isAllowedAcpPeer(prov)) {
-            sock->abort();
+        attachAcpClientSocket(sock);
+    }
+}
+
+void RocksDaemon::onAdoptedAcpAcceptReady() {
+    if (m_adoptedAcpFd < 0)
+        return;
+    for (;;) {
+        const int clientFd = ::accept4(m_adoptedAcpFd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (clientFd < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        auto *sock = new QLocalSocket(this);
+        if (!sock->setSocketDescriptor(clientFd, QLocalSocket::ConnectedState, QIODevice::ReadWrite)) {
             sock->deleteLater();
+            ::close(clientFd);
             continue;
         }
-
-        auto conn = std::make_unique<AcpPeerConn>();
-        conn->socket = sock;
-        conn->provenance = prov;
-        AcpServerInfo info;
-        info.name = QStringLiteral("bezz");
-        info.title = QStringLiteral("Bezz — Omarchy Rocks Agent");
-        info.version = m_identity.version;
-        info.supportedModes = {QStringLiteral("observe"), QStringLiteral("codrive"), QStringLiteral("autopilot"), QStringLiteral("default")};
-        info.availableModels = {QStringLiteral("curator-local"), QStringLiteral("default")};
-        conn->server = std::make_unique<AcpServer>(info);
-        conn->server->setOutboundSender([sock](const QJsonObject &obj) {
-            if (!sock || sock->state() != QLocalSocket::ConnectedState)
-                return;
-            sock->write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n');
-            sock->flush();
-        });
-        attachDefaultAcpHandler(conn->server.get(), prov);
-
-        connect(sock, &QLocalSocket::readyRead, this, [this, sock] { onAcpReadyRead(sock); });
-        connect(sock, &QLocalSocket::disconnected, this, [this, sock] { onAcpDisconnected(sock); });
-        m_acpClients.emplace(sock, std::move(conn));
-        if (sock->bytesAvailable() > 0)
-            onAcpReadyRead(sock);
+        attachAcpClientSocket(sock);
     }
+}
+
+void RocksDaemon::attachAcpClientSocket(QLocalSocket *sock) {
+    if (!sock)
+        return;
+    const PeerProvenance prov = PeerProvenance::inspectUnixPeer(
+        static_cast<int>(sock->socketDescriptor()),
+        m_options.extraTrustedUiBinaries);
+    if (!isAllowedAcpPeer(prov)) {
+        sock->abort();
+        sock->deleteLater();
+        return;
+    }
+
+    auto conn = std::make_unique<AcpPeerConn>();
+    conn->socket = sock;
+    conn->provenance = prov;
+    AcpServerInfo info;
+    info.name = QStringLiteral("bezz");
+    info.title = QStringLiteral("Bezz — Omarchy Rocks Agent");
+    info.version = m_identity.version;
+    info.supportedModes = {QStringLiteral("observe"), QStringLiteral("codrive"), QStringLiteral("autopilot"), QStringLiteral("default")};
+    info.availableModels = {QStringLiteral("curator-local"), QStringLiteral("default")};
+    conn->server = std::make_unique<AcpServer>(info);
+    conn->server->setOutboundSender([sock](const QJsonObject &obj) {
+        if (!sock || sock->state() != QLocalSocket::ConnectedState)
+            return;
+        sock->write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n');
+        sock->flush();
+    });
+    attachDefaultAcpHandler(conn->server.get(), prov);
+
+    connect(sock, &QLocalSocket::readyRead, this, [this, sock] { onAcpReadyRead(sock); });
+    connect(sock, &QLocalSocket::disconnected, this, [this, sock] { onAcpDisconnected(sock); });
+    m_acpClients.emplace(sock, std::move(conn));
+    if (sock->bytesAvailable() > 0)
+        onAcpReadyRead(sock);
 }
 
 bool RocksDaemon::isAllowedAcpPeer(const PeerProvenance &peer) {
@@ -673,11 +719,15 @@ bool RocksDaemon::isCapabilityPermittedByGrant(const QStringList &grantCaps, con
     static const QSet<QString> kReadTools{
         QStringLiteral("bezz_get_state"),
         QStringLiteral("bezz_list_channels"),
-        QStringLiteral("bezz_search_sources"),
         QStringLiteral("bezz_get_playlist"),
+        QStringLiteral("bezz_search_sources"),
+        QStringLiteral("bezz_list_cast_targets"),
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
-        QStringLiteral("bezz_list_cast_targets"),
+        QStringLiteral("bezz_search_library"),
+        QStringLiteral("bezz_vault_list"),
+        QStringLiteral("bezz_vault_transfers"),
+        QStringLiteral("bezz_playlist_link_status"),
     };
     if (kReadTools.contains(cleanTool)
         && (grantCaps.contains(QStringLiteral("mcp:read")) || grantCaps.contains(QStringLiteral("mcp.tools.read")))) {
@@ -688,7 +738,7 @@ bool RocksDaemon::isCapabilityPermittedByGrant(const QStringList &grantCaps, con
         return true;
     }
     if (herdr.socketVerified && !herdr.paneId.isEmpty() && grantCaps.contains(QStringLiteral("herdr.pane:") + herdr.paneId))
-        return grantCaps.contains(cleanTool) || grantCaps.contains(QStringLiteral("mcp:read"));
+        return grantCaps.contains(cleanTool) || (kReadTools.contains(cleanTool) && grantCaps.contains(QStringLiteral("mcp:read")));
     return false;
 }
 
@@ -1022,6 +1072,8 @@ void RocksDaemon::dispatchMcpRpcAsync(
             QStringLiteral("bezz_monitor_community_feed"),
             QStringLiteral("bezz_expand_playlist"),
             QStringLiteral("bezz_vault_pull"),
+            QStringLiteral("bezz_playlist_link_accept"),
+            QStringLiteral("bezz_playlist_link_sync"),
         };
         if (kTaintingExternalTools.contains(toolName)) {
             ctx.taintLatch->observe(
