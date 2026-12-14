@@ -17,6 +17,31 @@ namespace {
 
 constexpr auto kVaultPlaylistId = "smart-local-omarchy-vault";
 
+bool isSafeCliScalar(const QString &value, int maxLen = 160) {
+    const QString s = value.trimmed();
+    if (s.isEmpty() || s.size() > maxLen || s.startsWith(QLatin1Char('-')))
+        return false;
+    for (const QChar c : s) {
+        if (c.unicode() < 0x20 || c.unicode() == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+bool isSafeCliId(const QString &value, int maxLen = 128) {
+    const QString s = value.trimmed();
+    if (s.isEmpty() || s.size() > maxLen || s.startsWith(QLatin1Char('-')))
+        return false;
+    for (const QChar c : s) {
+        const ushort u = c.unicode();
+        const bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9')
+                        || u == '_' || u == '-' || u == '.' || u == ':';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 QString formatDurationShort(double sec) {
     const int total = qMax(0, qRound(sec));
     const int m = total / 60;
@@ -483,26 +508,59 @@ bool LocalVaultManager::isPrivacyShieldBlockingEgress() const {
 
 void LocalVaultManager::toggleSelect(const QString &vaultPath) {
     const QString clean = vaultPath.trimmed();
-    if (clean.isEmpty())
+    if (clean.isEmpty() || clean.startsWith(QLatin1Char('-')))
         return;
-    const int idx = m_selectedPaths.indexOf(clean);
+
+    // Confine selectable items strictly to non-symlink regular files inside m_vaultRoot
+    // that are present in the registered local Vault catalog.
+    const QFileInfo rootInfo(m_vaultRoot);
+    const QString canonRoot = rootInfo.canonicalFilePath();
+    const QFileInfo candInfo(clean);
+    const QString canonCand = candInfo.canonicalFilePath();
+    if (canonRoot.isEmpty() || canonCand.isEmpty() || candInfo.isSymLink() || !candInfo.isFile())
+        return;
+    if (!canonCand.startsWith(canonRoot + QLatin1Char('/')))
+        return;
+
+    bool inRegistry = false;
+    for (const QJsonValue &v : m_allVideos) {
+        const QJsonObject obj = v.toObject();
+        const QString vp = resolvePlayableVaultPath(obj);
+        if (!vp.isEmpty() && QFileInfo(vp).canonicalFilePath() == canonCand) {
+            inRegistry = true;
+            break;
+        }
+    }
+    if (!inRegistry)
+        return;
+
+    const int idx = m_selectedPaths.indexOf(canonCand);
     if (idx >= 0)
         m_selectedPaths.removeAt(idx);
     else
-        m_selectedPaths.append(clean);
+        m_selectedPaths.append(canonCand);
     emit selectionChanged();
 }
 
 bool LocalVaultManager::isSelected(const QString &vaultPath) const {
-    return m_selectedPaths.contains(vaultPath.trimmed());
+    const QString clean = vaultPath.trimmed();
+    if (clean.isEmpty())
+        return false;
+    const QString canon = QFileInfo(clean).canonicalFilePath();
+    return m_selectedPaths.contains(clean) || (!canon.isEmpty() && m_selectedPaths.contains(canon));
 }
 
 void LocalVaultManager::selectAllVisible() {
     m_selectedPaths.clear();
+    const QString canonRoot = QFileInfo(m_vaultRoot).canonicalFilePath();
     for (const QVariant &v : m_filteredVideos) {
         const QString vp = v.toMap().value(QStringLiteral("vaultPath")).toString().trimmed();
-        if (!vp.isEmpty() && !m_selectedPaths.contains(vp))
-            m_selectedPaths.append(vp);
+        const QFileInfo fi(vp);
+        const QString canon = fi.canonicalFilePath();
+        if (!canonRoot.isEmpty() && !canon.isEmpty() && !fi.isSymLink() && fi.isFile()
+            && canon.startsWith(canonRoot + QLatin1Char('/')) && !m_selectedPaths.contains(canon)) {
+            m_selectedPaths.append(canon);
+        }
     }
     emit selectionChanged();
 }
@@ -572,16 +630,52 @@ bool LocalVaultManager::shareSelectedToCubi(const QString &cubiDomainId,
         return false;
     }
 
+    const QString canonRoot = QFileInfo(m_vaultRoot).canonicalFilePath();
+    QStringList safeFiles;
+    for (const QString &p : m_selectedPaths) {
+        const QFileInfo fi(p);
+        const QString canon = fi.canonicalFilePath();
+        if (canonRoot.isEmpty() || canon.isEmpty() || canon.startsWith(QLatin1Char('-'))
+            || fi.isSymLink() || !fi.isFile() || !canon.startsWith(canonRoot + QLatin1Char('/'))) {
+            m_shareVaultError = tr("Share Vault upload failed");
+            m_shareVaultStatus.clear();
+            emit shareVaultStateChanged();
+            return false;
+        }
+        safeFiles.append(canon);
+    }
+    if (safeFiles.isEmpty())
+        return false;
+
     QStringList args{QStringLiteral("send")};
-    if (!cubiDomainId.trimmed().isEmpty())
+    if (!cubiDomainId.trimmed().isEmpty()) {
+        if (!isSafeCliId(cubiDomainId)) {
+            m_shareVaultError = tr("Share Vault upload failed");
+            emit shareVaultStateChanged();
+            return false;
+        }
         args << QStringLiteral("--domain-id") << cubiDomainId.trimmed();
-    if (!recipientKid.trimmed().isEmpty())
+    }
+    if (!recipientKid.trimmed().isEmpty()) {
+        if (!isSafeCliId(recipientKid)) {
+            m_shareVaultError = tr("Share Vault upload failed");
+            emit shareVaultStateChanged();
+            return false;
+        }
         args << QStringLiteral("--recipient-kid") << recipientKid.trimmed();
-    if (!summaryLabel.trimmed().isEmpty())
+    }
+    if (!summaryLabel.trimmed().isEmpty()) {
+        if (!isSafeCliScalar(summaryLabel, 160)) {
+            m_shareVaultError = tr("Share Vault upload failed");
+            emit shareVaultStateChanged();
+            return false;
+        }
         args << QStringLiteral("--label") << summaryLabel.trimmed().left(160);
+    }
     if (!m_privacyLockDir.isEmpty())
         args << QStringLiteral("--privacy-lock-dir") << m_privacyLockDir;
-    for (const QString &p : m_selectedPaths)
+    args << QStringLiteral("--");
+    for (const QString &p : safeFiles)
         args << p;
 
     m_shareVaultBusy = true;
@@ -626,6 +720,12 @@ bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString 
         emit shareVaultStateChanged();
         return false;
     }
+    if (m_backend && (!m_backend->enrolled() || !m_backend->hasCreatorSession())) {
+        m_shareVaultError = tr("Connect to Omarchy Rocks Ecosystem (Sentinel) to use Share Vault.");
+        m_shareVaultStatus.clear();
+        emit shareVaultStateChanged();
+        return false;
+    }
     const QString cli = resolveVaultCliPath();
     if (cli.isEmpty()) {
         m_shareVaultError = tr("Install the Nexartis Thread Mesh add-on (omarchy-vault) to pull encrypted bundles.");
@@ -634,10 +734,23 @@ bool LocalVaultManager::pullFromCubi(const QString &cubiDomainId, const QString 
     }
 
     QStringList args{QStringLiteral("pull"), QStringLiteral("--dest"), m_vaultRoot + QStringLiteral("/incoming")};
-    if (!cubiDomainId.trimmed().isEmpty())
+    if (!cubiDomainId.trimmed().isEmpty()) {
+        if (!isSafeCliId(cubiDomainId)) {
+            m_shareVaultError = tr("Share Vault pull failed");
+            emit shareVaultStateChanged();
+            return false;
+        }
         args << QStringLiteral("--domain-id") << cubiDomainId.trimmed();
-    if (!bundleId.trimmed().isEmpty())
-        args << QStringLiteral("--bundle-id") << bundleId.trimmed();
+    }
+    if (!bundleId.trimmed().isEmpty()) {
+        if (!isSafeCliId(bundleId)) {
+            m_shareVaultError = tr("Share Vault pull failed");
+            emit shareVaultStateChanged();
+            return false;
+        }
+        const QString ptrCandidate = m_vaultRoot + QStringLiteral("/pointers/") + bundleId.trimmed() + QStringLiteral(".json");
+        args << QStringLiteral("--pointer") << ptrCandidate;
+    }
     if (!m_privacyLockDir.isEmpty())
         args << QStringLiteral("--privacy-lock-dir") << m_privacyLockDir;
 

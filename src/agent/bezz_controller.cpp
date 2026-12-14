@@ -2166,6 +2166,8 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     }
 
     if (toolName == QStringLiteral("bezz_vault_send")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
         if (!m_vault)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
         if (m_vault->isPrivacyShieldBlockingEgress())
@@ -2177,8 +2179,12 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             m_vault->clearSelection();
             for (const QJsonValue &pv : pathsArr) {
                 const QString p = pv.toString().trimmed();
-                if (!p.isEmpty())
-                    m_vault->toggleSelect(p);
+                const int beforeCount = m_vault->selectedCount();
+                m_vault->toggleSelect(p);
+                if (m_vault->selectedCount() == beforeCount) {
+                    m_vault->clearSelection();
+                    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_path_outside_registry_or_unsafe")}};
+                }
             }
         }
         const bool started = m_vault->shareSelectedToCubi(
@@ -2194,10 +2200,14 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
     }
 
     if (toolName == QStringLiteral("bezz_vault_pull")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
         if (!m_vault)
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
         if (m_vault->isPrivacyShieldBlockingEgress())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        if (!m_backend->enrolled() || !m_backend->hasCreatorSession())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("ecosystem_enrollment_required")}};
         const bool started = m_vault->pullFromCubi(
             args.value(QStringLiteral("cubiDomainId")).toString(),
             args.value(QStringLiteral("bundleId")).toString());
@@ -2502,10 +2512,11 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
                     complete(formatAsyncPayload({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}}, true));
                     return;
                 }
+                // Note: `bezz_remove_channel`, `bezz_vault_send`, and `bezz_vault_pull` are already
+                // enforced once by McpServer::evaluateToolGate via `spec.gateTier == GateTier::ExceptionGate`.
+                // Only `bezz_merge_playlists` with `removeSource=true` needs conditional checking here.
                 const bool requiresExceptionGate =
-                    (toolName == QLatin1String("bezz_merge_playlists") && args.value(QStringLiteral("removeSource")).toBool(false))
-                    || toolName == QLatin1String("bezz_vault_send")
-                    || toolName == QLatin1String("bezz_vault_pull");
+                    (toolName == QLatin1String("bezz_merge_playlists") && args.value(QStringLiteral("removeSource")).toBool(false));
                 if (requiresExceptionGate) {
                     if (!gate) {
                         complete(formatAsyncPayload({
@@ -2521,14 +2532,10 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
                         const GateChallenge ch = gate->createChallenge(GateChallengeRequest{
                             GateTier::ExceptionGate,
                             toolName,
-                            toolName.startsWith(QLatin1String("bezz_vault_"))
-                                ? QStringLiteral("external_egress")
-                                : QStringLiteral("destructive"),
+                            QStringLiteral("destructive"),
                             QStringLiteral("personal"),
                             QStringLiteral("mcp.tool:") + toolName,
-                            toolName.startsWith(QLatin1String("bezz_vault_"))
-                                ? QStringLiteral("Trusted UI approval required for encrypted Share Vault transfer")
-                                : QStringLiteral("Trusted UI approval required for destructive merge"),
+                            QStringLiteral("Trusted UI approval required for destructive merge"),
                             args,
                         });
                         self->queueExceptionGateFromActionGate(ch.challengeId, toolName, args);
@@ -2666,6 +2673,9 @@ QJsonObject BezzController::executeDeferredGateTool(const QString &toolName, con
                 m_backend->showToast(tr("Merged & removed source via Security Gate"), QStringLiteral("success"));
         }
         return {{QStringLiteral("ok"), ok}, {QStringLiteral("sourceChannelId"), srcId}, {QStringLiteral("targetChannelId"), dstId}};
+    }
+    if (toolName == QLatin1String("bezz_vault_send") || toolName == QLatin1String("bezz_vault_pull")) {
+        return invokeMcpTool(toolName, args);
     }
     return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unsupported_gate_tool")}};
 }
@@ -3229,7 +3239,7 @@ void BezzController::queueExceptionGateFromActionGate(const QString &challengeId
 
     QString friendlyReason = tr("Explicit operator approval is required for destructive action \"%1\".")
                                  .arg(toolName.isEmpty() ? ch->actionKind : toolName);
-    m_pendingExceptionGate = QVariantMap{
+    QVariantMap gateView{
         {QStringLiteral("challengeId"), ch->challengeId},
         {QStringLiteral("nonce"), ch->nonce},
         {QStringLiteral("title"), tr("Approve Destructive Action?")},
@@ -3239,8 +3249,10 @@ void BezzController::queueExceptionGateFromActionGate(const QString &challengeId
         {QStringLiteral("contextId"), ch->contextId},
         {QStringLiteral("scope"), ch->scope},
         {QStringLiteral("digestShort"), ch->proposalDigest.left(12)},
+        {QStringLiteral("targetArgs"), args.toVariantMap()},
         {QStringLiteral("error"), QString()},
     };
+    m_pendingExceptionGate = gateView;
     m_pendingExceptionGateBusy = false;
     emit pendingExceptionGateChanged();
 }

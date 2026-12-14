@@ -7512,6 +7512,11 @@ private slots:
         QVERIFY(vault.isSelected(clipA));
         QVERIFY(!vault.isSelected(clipB));
 
+        // Path confinement: arbitrary files outside vault root or flag-like args MUST be rejected.
+        vault.toggleSelect(QStringLiteral("/etc/passwd"));
+        vault.toggleSelect(QStringLiteral("--privacy-lock-dir=/tmp"));
+        QCOMPARE(vault.selectedCount(), 1);
+
         vault.selectAllVisible();
         QCOMPARE(vault.selectedCount(), 2);
         QVERIFY(vault.isSelected(clipB));

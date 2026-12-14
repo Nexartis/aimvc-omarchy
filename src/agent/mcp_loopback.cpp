@@ -53,6 +53,8 @@ bool isOpenWorldBezzTool(const QString &name) {
         QStringLiteral("bezz_rate_community_playlist"),
         QStringLiteral("bezz_comment_community_playlist"),
         QStringLiteral("bezz_monitor_community_feed"),
+        QStringLiteral("bezz_vault_send"),
+        QStringLiteral("bezz_vault_pull"),
     };
     return kOpenWorld.contains(name);
 }
@@ -124,7 +126,9 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
         spec.openWorldHint = isOpenWorldBezzTool(name);
         spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
                                 || name == QLatin1String("bezz_merge_playlists"));
-        spec.gateTier = (name == QLatin1String("bezz_remove_channel"))
+        spec.gateTier = (name == QLatin1String("bezz_remove_channel")
+                         || name == QLatin1String("bezz_vault_send")
+                         || name == QLatin1String("bezz_vault_pull"))
                             ? GateTier::ExceptionGate
                             : GateTier::AutoAllow;
 
