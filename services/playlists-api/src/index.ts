@@ -1,3 +1,4 @@
+import { handleMeshRoute } from './mesh';
 import {
 	MAX_BODY_BYTES,
 	buildFtsMatchQuery,
@@ -15,6 +16,8 @@ interface Env {
 	SITE_URL?: string;
 	SENTINEL_API_URL?: string;
 	SEED_ADMIN_KEY?: string;
+	MESH_LEASE_SIGNING_SEED_B64?: string;
+	MESH_LEASE_PUBLIC_KEY_B64?: string;
 }
 
 interface PlaylistRow {
@@ -81,7 +84,7 @@ const CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
 	'Access-Control-Allow-Headers':
-		'Content-Type, Authorization, X-Seed-Key, X-Omarchy-Rocks-Device-Id, X-Omarchy-Rocks-Creator-Did, X-AIMVC-Device-Id, X-AIMVC-Creator-Did, Mcp-Session-Id',
+		'Content-Type, Authorization, X-Seed-Key, X-Omarchy-Rocks-Device-Id, X-Omarchy-Rocks-Creator-Did, X-AIMVC-Device-Id, X-AIMVC-Creator-Did, X-Omarchy-Mesh-Lease, X-Omarchy-Timestamp, X-Omarchy-Device-Sig, Mcp-Session-Id',
 	'Access-Control-Max-Age': '86400'
 };
 
@@ -1267,9 +1270,21 @@ export default {
 					genres: '/v1/genres',
 					feed: '/v1/feed',
 					tags: '/v1/tags',
+					mesh: '/v1/mesh',
 					mcp: '/mcp'
 				}
 			});
+		}
+
+		// Ecosystem Mesh Entitlement, X-Wing Prekey Directory & Blind Relay
+		if (path.startsWith('/v1/mesh')) {
+			return handleMeshRoute(
+				request,
+				path,
+				env,
+				() => requireAuthorizedIdentity(authOpts, env),
+				(payload, status) => jsonResponse(payload, status)
+			);
 		}
 
 		// Health
