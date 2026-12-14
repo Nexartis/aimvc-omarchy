@@ -53,6 +53,7 @@
 #include "connectors/content_connector.h"
 #include "daemon/rocks_daemon.h"
 #include "hls_live_edge_proxy.h"
+#include "linked_playlist_manager.h"
 #include "local_vault_manager.h"
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
 #include "omarchy_kit/agent_mesh/action_gate.hpp"
@@ -64,6 +65,7 @@
 #include "omarchy_kit/core/peer_provenance.hpp"
 #include "omarchy_kit/core/posix_listen_fds.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
+#include "omarchy_kit/crypto/media_companion_wire.hpp"
 #include "omarchy_kit/crypto/receipt_signer.hpp"
 #include "platform/audio_meter.h"
 #include "platform/desktop_window_controller.h"
@@ -1718,6 +1720,8 @@ private slots:
         engine.rootContext()->setContextProperty("castManager", &castManager);
         engine.rootContext()->setContextProperty("uploader", &uploader);
         engine.rootContext()->setContextProperty("vault", &vault);
+        LinkedPlaylistManager linkedPlaylists1(&backend, &vault, dir.path() + QStringLiteral("/linked-playlists"));
+        engine.rootContext()->setContextProperty("linkedPlaylists", &linkedPlaylists1);
         engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2156,6 +2160,7 @@ private slots:
         CastManager castManager(&backend, false);
         CreatorUploadManager uploader(&backend);
         LocalVaultManager vault(&backend);
+        LinkedPlaylistManager linkedPlaylists(&backend, &vault, cfgDir.path() + QStringLiteral("/linked-playlists"));
         bezz.setCastManager(&castManager);
         bezz.setSkinManager(&skin);
         DesktopWindowController desktopWin;
@@ -2176,6 +2181,7 @@ private slots:
         engine.rootContext()->setContextProperty("castManager", &castManager);
         engine.rootContext()->setContextProperty("uploader", &uploader);
         engine.rootContext()->setContextProperty("vault", &vault);
+        engine.rootContext()->setContextProperty("linkedPlaylists", &linkedPlaylists);
         engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -2658,7 +2664,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 30);
+        QCOMPARE(specs.size(), 37);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -4996,7 +5002,7 @@ private slots:
                         {QStringLiteral("method"), QStringLiteral("tools/list")},
                         {QStringLiteral("params"), QJsonObject{}}},
             callerA, QString(), sid25);
-        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 30);
+        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 37);
 
         // 2. Stateless 2026-07-28 server/discover (no initialize required).
         const QJsonObject disc26 = daemon.dispatchMcpRpc(
@@ -7827,6 +7833,265 @@ private slots:
         QCOMPARE(mcpItem.value(QStringLiteral("takeNumber")).toInt(), 2);
         QCOMPARE(mcpItem.value(QStringLiteral("c2paPresent")).toBool(), true);
         QCOMPARE(mcpItem.value(QStringLiteral("musicalKey")).toString(), QStringLiteral("Am"));
+    }
+
+    void linkedPlaylistSyncSettingsAndProgress() {
+        QTemporaryDir rootTmp;
+        QVERIFY(rootTmp.isValid());
+        const QString cfgDir = rootTmp.filePath(QStringLiteral("cfg"));
+        const QString vaultRoot = rootTmp.filePath(QStringLiteral("vault"));
+        const QString lockDir = rootTmp.filePath(QStringLiteral("lock.d"));
+        QVERIFY(QDir().mkpath(cfgDir));
+        QVERIFY(QDir().mkpath(vaultRoot));
+        QVERIFY(QDir().mkpath(lockDir));
+
+        const QString localClip = vaultRoot + QStringLiteral("/local_clip.mp4");
+        {
+            QFile f(localClip);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QVERIFY(f.write("local-vault-blob-data") > 0);
+        }
+        const QString shaLocal = QStringLiteral("a1b2c3d4e5f60708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
+        const QString shaCloud = QStringLiteral("b1b2c3d4e5f60708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f21");
+        const QJsonObject reg{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.local-video-vault/v1")},
+            {QStringLiteral("videos"), QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("v-local")},
+                    {QStringLiteral("title"), QStringLiteral("Local Take 1")},
+                    {QStringLiteral("sha256"), shaLocal},
+                    {QStringLiteral("vaultPath"), localClip},
+                    {QStringLiteral("filePath"), localClip},
+                    {QStringLiteral("durationSec"), 12.0},
+                    {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")},
+                    {QStringLiteral("studioApp"), QStringLiteral("open-creator-studio")},
+                    {QStringLiteral("takeGroupId"), QStringLiteral("tg_demo_1")},
+                    {QStringLiteral("cubicleThreadId"), QStringLiteral("thr_demo_1")},
+                }
+            }},
+        };
+        {
+            QFile rf(vaultRoot + QStringLiteral("/vault-registry.json"));
+            QVERIFY(rf.open(QIODevice::WriteOnly));
+            rf.write(QJsonDocument(reg).toJson());
+        }
+
+        const QByteArray prevVaultEnv = qgetenv("OMARCHY_VAULT_ROOT");
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.toUtf8());
+        auto restoreEnv = qScopeGuard([&]() {
+            if (prevVaultEnv.isNull()) qunsetenv("OMARCHY_VAULT_ROOT");
+            else qputenv("OMARCHY_VAULT_ROOT", prevVaultEnv);
+        });
+
+        Backend backend(cfgDir);
+        LocalVaultManager vault(&backend);
+        LinkedPlaylistManager lpm(&backend, &vault, cfgDir + QStringLiteral("/linked-playlists"));
+        lpm.setPrivacyLockDir(lockDir);
+        backend.setLinkedPlaylistManager(&lpm);
+
+        // 1. Create linked playlist -> default mode is strictly metadata_only, files are 0600
+        const QVariantMap created = lpm.createLinkedPlaylist(
+            QStringLiteral("Channel 10 Screening"), QStringLiteral("dom_tony_01"),
+            {QStringLiteral("dev_peer_02")}, QStringLiteral("collaborative_append"));
+        QVERIFY(created.value(QStringLiteral("ok")).toBool());
+        const QString pid = created.value(QStringLiteral("playlistId")).toString();
+        QCOMPARE(created.value(QStringLiteral("syncPolicyMode")).toString(), QStringLiteral("metadata_only"));
+        const QString settingsFile = cfgDir + QStringLiteral("/linked-playlists/") + pid + QStringLiteral(".sync-settings.json");
+        struct stat st{};
+        QCOMPARE(::stat(settingsFile.toUtf8().constData(), &st), 0);
+        QCOMPARE(static_cast<int>(st.st_mode & 0777), 0600);
+
+        // 2. Add one local Vault item + one cloud-only item and verify 0-byte SHA-256 hydration
+        QFile mf(cfgDir + QStringLiteral("/linked-playlists/") + pid + QStringLiteral(".manifest.json"));
+        QVERIFY(mf.open(QIODevice::ReadOnly));
+        auto parsedLp = OmarchyKit::Crypto::LinkedPlaylistV1::fromJson(QJsonDocument::fromJson(mf.readAll()).object());
+        mf.close();
+        QVERIFY(parsedLp.has_value());
+
+        OmarchyKit::Crypto::LinkedPlaylistItemV1 it1;
+        it1.itemId = QStringLiteral("lpi_local_01");
+        it1.orderKey = QStringLiteral("a0");
+        it1.addedAt = QStringLiteral("2026-12-14T06:00:00Z");
+        it1.addedByKid = QStringLiteral("dev_owner_local");
+        it1.kind = QStringLiteral("vault_blob");
+        it1.title = QStringLiteral("Local Take 1");
+        it1.durationMs = 12000;
+        it1.sha256 = shaLocal;
+        it1.workflowStatus = QStringLiteral("screening");
+        OmarchyKit::Crypto::LinkedPlaylistVaultRefV1 ref1;
+        ref1.bundleId = QStringLiteral("vb_01JFXLOCAL0001");
+        ref1.grantUrl = QStringLiteral("https://cubicube.com/api/v1/vault/dom_tony_01/bundles/vb_01JFXLOCAL0001/download-grant");
+        ref1.manifestSha256 = QString(64, QLatin1Char('1'));
+        ref1.ciphertextMerkleSha256 = QString(64, QLatin1Char('2'));
+        ref1.totalCiphertextBytes = 2048;
+        ref1.epochWrappedItemDekB64 = QString::fromLatin1(QByteArray(60, 0x05).toBase64());
+        it1.vaultRef = ref1;
+
+        OmarchyKit::Crypto::LinkedPlaylistItemV1 it2 = it1;
+        it2.itemId = QStringLiteral("lpi_cloud_02");
+        it2.orderKey = QStringLiteral("a1");
+        it2.sha256 = shaCloud;
+        it2.title = QStringLiteral("Cloud Take 2");
+        it2.vaultRef->bundleId = QStringLiteral("vb_01JFXCLOUD0002");
+        it2.vaultRef->grantUrl = QStringLiteral("https://cubicube.com/api/v1/vault/dom_tony_01/bundles/vb_01JFXCLOUD0002/download-grant");
+        parsedLp->items = {it1, it2};
+        QString saveErr;
+        QVERIFY2(lpm.saveManifestAtomic(*parsedLp, &saveErr), qPrintable(saveErr));
+        lpm.reload();
+
+        const QJsonObject snap = lpm.transferProgressSnapshot(pid);
+        QVERIFY(snap.value(QStringLiteral("ok")).toBool());
+        const auto prog = OmarchyKit::Crypto::TransferProgressV1::fromJson(snap.value(QStringLiteral("progress")).toObject());
+        QVERIFY(prog.has_value());
+        QCOMPARE(prog->totalItems, 2);
+        QCOMPARE(prog->localItems, 1);
+        QCOMPARE(prog->cloudItems, 1);
+
+        // 3. Update local-only expandable sync_settings and verify persistence
+        QVERIFY(lpm.updateSyncSettings(pid, QVariantMap{
+            {QStringLiteral("mode"), QStringLiteral("pin_offline")},
+            {QStringLiteral("bandwidthProfile"), QStringLiteral("polite")},
+            {QStringLiteral("maxParallelChunks"), 6},
+            {QStringLiteral("latestTakeOnly"), false},
+        }));
+        lpm.reload();
+        QCOMPARE(lpm.playlists().first().toMap().value(QStringLiteral("syncSettings")).toMap().value(QStringLiteral("mode")).toString(),
+                 QStringLiteral("pin_offline"));
+        QCOMPARE(lpm.playlists().first().toMap().value(QStringLiteral("syncSettings")).toMap().value(QStringLiteral("maxParallelChunks")).toInt(),
+                 6);
+
+        // 4. Deep-link acceptance & ping coalescing
+        QVERIFY(backend.previewImportFromString(
+            QStringLiteral("omarchy-rocks://linked-playlist/lp_01JFXDEEPLINK01?bundle=vb_01JFXDL001&domain=dom_tony_01")));
+        const QVariantMap sync1 = lpm.syncLinkedPlaylist(pid);
+        QVERIFY(sync1.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(sync1.value(QStringLiteral("coalesced")).toBool(), false);
+        const QVariantMap sync2 = lpm.syncLinkedPlaylist(pid);
+        QVERIFY(sync2.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(sync2.value(QStringLiteral("coalesced")).toBool(), true);
+
+        // 5. freeLocalSpace never deletes canonical Vault files
+        (void)lpm.freeLocalSpace(pid);
+        QVERIFY(QFileInfo::exists(localClip));
+
+        // 6. Privacy Shield fail-closed abort / blocking
+        ::chmod(lockDir.toUtf8().constData(), 0700);
+        OmarchyKit::AgentMesh::PrivacyShieldLock shieldLock(lockDir);
+        QString shieldErr;
+        QVERIFY2(shieldLock.acquire(QStringLiteral("lp-test-shield"),
+                                    QStringLiteral("ctx-lp-test"),
+                                    OmarchyKit::Core::PrivacyTier::LocalOnly,
+                                    &shieldErr),
+                 qPrintable(shieldErr));
+        QVERIFY(lpm.isPrivacyShieldBlockingEgress());
+        QVERIFY(!lpm.downloadAll(pid));
+        QCOMPARE(lpm.createLinkedPlaylist(QStringLiteral("Blocked"), QStringLiteral("dom_1")).value(QStringLiteral("ok")).toBool(), false);
+        QCOMPARE(lpm.syncLinkedPlaylist(pid).value(QStringLiteral("ok")).toBool(), false);
+        QVERIFY(lpm.transferProgressSnapshot(pid).value(QStringLiteral("progress")).toObject()
+                    .value(QStringLiteral("privacy_shield_paused")).toBool());
+    }
+
+    void screeningMarkerAndLinkedPlaylistMcpTools() {
+        QTemporaryDir rootTmp;
+        QVERIFY(rootTmp.isValid());
+        const QString cfgDir = rootTmp.filePath(QStringLiteral("cfg"));
+        const QString stateDir = rootTmp.filePath(QStringLiteral("state"));
+        const QString dataDir = rootTmp.filePath(QStringLiteral("data"));
+        const QString lockDir = rootTmp.filePath(QStringLiteral("lock.d"));
+        QVERIFY(QDir().mkpath(cfgDir));
+        QVERIFY(QDir().mkpath(stateDir));
+        QVERIFY(QDir().mkpath(dataDir));
+        QVERIFY(QDir().mkpath(lockDir));
+
+        Backend backend(cfgDir);
+        LocalVaultManager vault(&backend);
+        LinkedPlaylistManager lpm(&backend, &vault, cfgDir + QStringLiteral("/linked-playlists"));
+        lpm.setPrivacyLockDir(lockDir);
+        BezzController bezz(&backend, stateDir, dataDir, /*mockHost=*/true, /*startServer=*/false);
+        bezz.setPrivacyLockDir(lockDir);
+        bezz.setVaultManager(&vault);
+        bezz.setLinkedPlaylistManager(&lpm);
+
+        // Verify all 37 Bezz MCP tools are exposed
+        QCOMPARE(BezzController::mcpToolSpecs().size(), 37);
+        OmarchyKit::AgentMesh::McpRequestContext readCtx;
+        readCtx.protocolVersion = QString::fromLatin1(OmarchyKit::AgentMesh::kMcpVersion2026);
+        const QJsonObject toolsResp = bezz.mcpServer().rawServer().handleJsonRpc(
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), 1},
+                {QStringLiteral("method"), QStringLiteral("tools/list")},
+                {QStringLiteral("params"), QJsonObject{}},
+            },
+            readCtx);
+        const QJsonArray listed = toolsResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("tools")).toArray();
+        QCOMPARE(listed.size(), 37);
+
+        // Read-only tools succeed with AutoAllow
+        const QJsonObject xferResp = bezz.mcpServer().rawServer().handleJsonRpc(
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), 2},
+                {QStringLiteral("method"), QStringLiteral("tools/call")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("bezz_vault_transfers")},
+                    {QStringLiteral("arguments"), QJsonObject{}},
+                }},
+            },
+            readCtx);
+        QVERIFY(!xferResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool());
+
+        // ExceptionGate enforces approval on mutating/egress tools
+        const QJsonObject gatedResp = bezz.mcpServer().rawServer().handleJsonRpc(
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), 3},
+                {QStringLiteral("method"), QStringLiteral("tools/call")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("name"), QStringLiteral("bezz_screening_mark")},
+                    {QStringLiteral("arguments"), QJsonObject{
+                        {QStringLiteral("verdict"), QStringLiteral("needs_fix")},
+                    }},
+                }},
+            },
+            readCtx);
+        QVERIFY(gatedResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool());
+        const QJsonObject gatedPayload = QJsonDocument::fromJson(
+            gatedResp.value(QStringLiteral("result")).toObject()
+                .value(QStringLiteral("content")).toArray().first().toObject()
+                .value(QStringLiteral("text")).toString().toUtf8()).object();
+        QCOMPARE(gatedPayload.value(QStringLiteral("error")).toString(), QStringLiteral("exception_gate_required"));
+        QCOMPARE(gatedPayload.value(QStringLiteral("a2a_task_state")).toString(), QStringLiteral("TASK_STATE_AUTH_REQUIRED"));
+
+        // Screening marker generation, validation, 0600 storage, and Privacy Shield block on mesh dispatch
+        const QString testSha = QStringLiteral("b9c0b9858b1ca34cfb5e93e89d217826366fedfc1d91e8bfd0aa686d3baa987f");
+        const QVariantMap mark1 = bezz.dropScreeningMarker(
+            QStringLiteral("needs_fix"), QStringLiteral("pacing"), QStringLiteral("Trim 1.5s dead air"),
+            43800, QStringLiteral("open-creator-studio"), QStringLiteral("thr_demo_1"), testSha, 42300);
+        QVERIFY(mark1.value(QStringLiteral("ok")).toBool());
+        const auto parsedMark = OmarchyKit::Crypto::ScreeningMarkerV1::fromJson(
+            QJsonObject::fromVariantMap(mark1.value(QStringLiteral("marker")).toMap()));
+        QVERIFY(parsedMark.has_value());
+        QCOMPARE(parsedMark->timecodeMs, 42300);
+        QCOMPARE(parsedMark->verdict, QStringLiteral("needs_fix"));
+        const QString markerFile = mark1.value(QStringLiteral("markerLogPath")).toString();
+        struct stat mst{};
+        QCOMPARE(::stat(markerFile.toUtf8().constData(), &mst), 0);
+        QCOMPARE(static_cast<int>(mst.st_mode & 0777), 0600);
+
+        ::chmod(lockDir.toUtf8().constData(), 0700);
+        OmarchyKit::AgentMesh::PrivacyShieldLock shieldLock(lockDir);
+        QString shieldErr;
+        QVERIFY2(shieldLock.acquire(QStringLiteral("marker-test-shield"),
+                                    QStringLiteral("ctx-marker-test"),
+                                    OmarchyKit::Core::PrivacyTier::LocalOnly,
+                                    &shieldErr),
+                 qPrintable(shieldErr));
+        const QVariantMap markBlocked = bezz.dropScreeningMarker(
+            QStringLiteral("approved"), QStringLiteral("general"), QString(), -1, QString(), QString(), testSha, 1000);
+        QVERIFY(markBlocked.value(QStringLiteral("ok")).toBool());
+        QVERIFY(markBlocked.value(QStringLiteral("blockedByPrivacyShield")).toBool());
+        QVERIFY(!markBlocked.value(QStringLiteral("meshDispatched")).toBool());
     }
 };
 

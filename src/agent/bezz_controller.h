@@ -28,6 +28,7 @@
 
 class Backend;
 class CastManager;
+class LinkedPlaylistManager;
 class LocalVaultManager;
 class QQuickWindow;
 class SkinManager;
@@ -100,6 +101,7 @@ public:
 
     void setCastManager(CastManager *castManager);
     void setVaultManager(LocalVaultManager *vaultManager);
+    void setLinkedPlaylistManager(LinkedPlaylistManager *linkedPlaylistManager);
     void setSkinManager(SkinManager *skinManager);
     void setTrustedUiWindow(QQuickWindow *window, bool forceTrustedInTests = false);
     void setMeshSocketPath(const QString &socketPath);
@@ -219,6 +221,15 @@ public:
     Q_INVOKABLE bool respondElicitation(const QString &elicitationId, const QString &action,
                                         const QVariantMap &content = {});
 
+    Q_INVOKABLE QVariantMap dropScreeningMarker(const QString &verdict,
+                                                const QString &category = QStringLiteral("general"),
+                                                const QString &note = {},
+                                                qint64 rangeEndMs = -1,
+                                                const QString &targetStudioApp = {},
+                                                const QString &cubicleThreadId = {},
+                                                const QString &assetSha256Override = {},
+                                                qint64 timecodeMsOverride = -1);
+
     McpLoopbackServer &mcpServer() { return m_mcp; }
     OmarchyKit::AgentMesh::ActionGate *activeActionGate();
     OmarchyKit::AgentMesh::RuntimeGrantStore *activeGrantStore();
@@ -270,6 +281,7 @@ private:
     QPointer<Backend> m_backend;
     QPointer<CastManager> m_cast;
     QPointer<LocalVaultManager> m_vault;
+    QPointer<LinkedPlaylistManager> m_linkedPlaylists;
     QPointer<SkinManager> m_skin;
     QPointer<QQuickWindow> m_trustedUiWindow;
     bool m_forceTrustedUiInTests = false;

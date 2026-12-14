@@ -97,6 +97,10 @@ public:
                                   const QString &query = {},
                                   int limit = 25);
 
+    bool hasVideoSha256(const QString &sha256) const;
+    QString vaultPathForSha256(const QString &sha256) const;
+    QJsonObject activeVideoMetadata() const;
+
     // Automatically called when CreatorUploadManager completes an upload or detects
     // an existing OCME duplicate DID for a local video file.
     void recordOcmeUploadByFileOrHash(const QString &sha256, const QString &filePath,

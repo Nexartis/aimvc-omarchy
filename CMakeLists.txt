@@ -182,6 +182,8 @@ add_library(omarchy_rocks_core STATIC
   src/upload/creator_upload_manager.cpp
   src/local_vault_manager.h
   src/local_vault_manager.cpp
+  src/linked_playlist_manager.h
+  src/linked_playlist_manager.cpp
 )
 target_include_directories(omarchy_rocks_core PUBLIC src)
 target_link_libraries(omarchy_rocks_core PUBLIC

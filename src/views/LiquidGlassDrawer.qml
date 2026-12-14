@@ -19,6 +19,8 @@ Item {
     property bool bottomDocked: false
     property string activeTab: "explorer" // "explorer" | "channels" | "bezz"
     property bool pinned: false
+    property bool showLinkedPlaylists: false
+    readonly property var linkedPlaylistsRef: (typeof linkedPlaylists !== "undefined" ? linkedPlaylists : null)
     property real rightOffset: 0
     property int drawerWidth: Math.min(372, Math.max(240, parent ? parent.width : 360))
 
@@ -1658,6 +1660,33 @@ Item {
                         Item { Layout.fillWidth: true }
 
                         Rectangle {
+                            visible: root.linkedPlaylistsRef !== null
+                            implicitHeight: 24
+                            implicitWidth: lpToggleLbl.implicitWidth + 14
+                            radius: 7
+                            color: root.showLinkedPlaylists ? Qt.rgba(0.22, 0.91, 1.0, 0.20) : Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: root.showLinkedPlaylists ? "#38e8ff" : Qt.rgba(1, 1, 1, 0.08)
+
+                            Text {
+                                id: lpToggleLbl
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: qsTr("Linked (%1)").arg(root.linkedPlaylistsRef ? root.linkedPlaylistsRef.count : 0)
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 10
+                                font.weight: root.showLinkedPlaylists ? Font.Bold : Font.Medium
+                                color: root.showLinkedPlaylists ? "#38e8ff" : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.showLinkedPlaylists = !root.showLinkedPlaylists
+                            }
+                        }
+
+                        Rectangle {
                             implicitHeight: 24
                             implicitWidth: gtLbl.implicitWidth + 14
                             radius: 7
@@ -2064,6 +2093,296 @@ Item {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: vault.toggleOcmeStatus(modelData.sha256)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Compact Progressive-Disclosure Linked Playlists & Sync Settings Panel
+                    Rectangle {
+                        visible: root.linkedPlaylistsRef !== null && (root.showLinkedPlaylists || root.linkedPlaylistsRef.count > 0)
+                        Layout.fillWidth: true
+                        implicitHeight: lpCol.implicitHeight + 14
+                        Layout.maximumHeight: 280
+                        radius: 10
+                        color: Qt.rgba(0.22, 0.91, 1.0, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(0.22, 0.91, 1.0, 0.24)
+
+                        ColumnLayout {
+                            id: lpCol
+                            anchors.fill: parent
+                            anchors.margins: 7
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: qsTr("Linked Playlists")
+                                    font.family: Tokens.sansFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Text {
+                                    visible: root.linkedPlaylistsRef !== null && root.linkedPlaylistsRef.count === 0
+                                    textFormat: Text.PlainText
+                                    text: qsTr("Metadata-only default sync")
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 9
+                                    color: theme.mutedText
+                                }
+                            }
+
+                            Repeater {
+                                model: root.linkedPlaylistsRef ? root.linkedPlaylistsRef.playlists : []
+
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool isDownloading: modelData.activeDownloads > 0
+                                    readonly property bool hasCloud: modelData.cloudItems > 0
+                                    Layout.fillWidth: true
+                                    implicitHeight: lpCardCol.implicitHeight + 12
+                                    radius: 8
+                                    color: Qt.rgba(1, 1, 1, 0.04)
+                                    border.width: 1
+                                    border.color: modelData.privacyShieldPaused ? "#f59e0b" : Qt.rgba(1, 1, 1, 0.10)
+
+                                    ColumnLayout {
+                                        id: lpCardCol
+                                        anchors.fill: parent
+                                        anchors.margins: 6
+                                        spacing: 5
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 1
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.title
+                                                    font.family: Tokens.sansFamily
+                                                    font.pixelSize: 11
+                                                    font.weight: Font.DemiBold
+                                                    color: theme.foreground
+                                                    elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.privacyShieldPaused
+                                                          ? qsTr("Paused · Privacy Shield active")
+                                                          : qsTr("%1 / %2 local · %3 cloud (%4)").arg(modelData.localItems).arg(modelData.totalItems).arg(modelData.cloudItems).arg(modelData.cloudBytesLabel)
+                                                    font.family: Tokens.monoFamily
+                                                    font.pixelSize: 9
+                                                    color: modelData.privacyShieldPaused ? "#fbbf24" : theme.secondaryText
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: hasCloud || isDownloading
+                                                implicitHeight: 22
+                                                implicitWidth: dlActLbl.implicitWidth + 12
+                                                radius: 6
+                                                color: isDownloading ? Qt.rgba(0.96, 0.62, 0.04, 0.24) : Qt.rgba(0.22, 0.91, 1.0, 0.18)
+                                                border.width: 1
+                                                border.color: isDownloading ? "#f59e0b" : "#38e8ff"
+                                                Text {
+                                                    id: dlActLbl
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: isDownloading ? qsTr("Pause") : qsTr("Download All")
+                                                    font.family: Tokens.sansFamily
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.DemiBold
+                                                    color: isDownloading ? "#fde68a" : "#38e8ff"
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        if (isDownloading)
+                                                            root.linkedPlaylistsRef.pauseTransfers(modelData.playlistId)
+                                                        else
+                                                            root.linkedPlaylistsRef.downloadAll(modelData.playlistId)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Live aggregate transfer bar when downloading
+                                        Rectangle {
+                                            visible: isDownloading || (modelData.progressFraction > 0 && modelData.progressFraction < 1.0)
+                                            Layout.fillWidth: true
+                                            implicitHeight: 4
+                                            radius: 2
+                                            color: Qt.rgba(1, 1, 1, 0.10)
+                                            Rectangle {
+                                                width: Math.max(4, parent.width * Math.min(1.0, Math.max(0.0, modelData.progressFraction)))
+                                                height: parent.height
+                                                radius: 2
+                                                color: modelData.privacyShieldPaused ? "#f59e0b" : "#38e8ff"
+                                            }
+                                        }
+
+                                        // Default 3-control sync row: Mode | Free Cache | Sync Settings ▸
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+
+                                            Rectangle {
+                                                implicitHeight: 20
+                                                implicitWidth: mOnlyLbl.implicitWidth + 10
+                                                radius: 5
+                                                color: modelData.syncSettings.mode === "metadata_only" ? theme.accentSoft : Qt.rgba(1, 1, 1, 0.04)
+                                                border.width: 1
+                                                border.color: modelData.syncSettings.mode === "metadata_only" ? theme.accent : Qt.rgba(1, 1, 1, 0.08)
+                                                Text { id: mOnlyLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: qsTr("Metadata"); font.family: Tokens.monoFamily; font.pixelSize: 9; color: theme.foreground }
+                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.linkedPlaylistsRef.updateSyncSettings(modelData.playlistId, { mode: "metadata_only" }) }
+                                            }
+
+                                            Rectangle {
+                                                implicitHeight: 20
+                                                implicitWidth: mPinLbl.implicitWidth + 10
+                                                radius: 5
+                                                color: modelData.syncSettings.mode === "pin_offline" ? theme.accentSoft : Qt.rgba(1, 1, 1, 0.04)
+                                                border.width: 1
+                                                border.color: modelData.syncSettings.mode === "pin_offline" ? theme.accent : Qt.rgba(1, 1, 1, 0.08)
+                                                Text { id: mPinLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: qsTr("Pin Offline"); font.family: Tokens.monoFamily; font.pixelSize: 9; color: theme.foreground }
+                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.linkedPlaylistsRef.updateSyncSettings(modelData.playlistId, { mode: "pin_offline" }) }
+                                            }
+
+                                            Rectangle {
+                                                implicitHeight: 20
+                                                implicitWidth: freeLbl.implicitWidth + 10
+                                                radius: 5
+                                                color: Qt.rgba(1, 1, 1, 0.04)
+                                                border.width: 1
+                                                border.color: Qt.rgba(1, 1, 1, 0.08)
+                                                Text { id: freeLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: qsTr("Free Cache"); font.family: Tokens.monoFamily; font.pixelSize: 9; color: theme.secondaryText }
+                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.linkedPlaylistsRef.freeLocalSpace(modelData.playlistId) }
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+
+                                            Rectangle {
+                                                implicitHeight: 20
+                                                implicitWidth: sExpLbl.implicitWidth + 10
+                                                radius: 5
+                                                color: modelData.syncSettingsExpanded ? Qt.rgba(0.55, 0.36, 0.96, 0.22) : Qt.rgba(1, 1, 1, 0.04)
+                                                border.width: 1
+                                                border.color: modelData.syncSettingsExpanded ? "#a78bfa" : Qt.rgba(1, 1, 1, 0.08)
+                                                Text {
+                                                    id: sExpLbl
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: modelData.syncSettingsExpanded ? qsTr("Sync Settings ▾") : qsTr("Sync Settings ▸")
+                                                    font.family: Tokens.monoFamily
+                                                    font.pixelSize: 9
+                                                    color: theme.secondaryText
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: root.linkedPlaylistsRef.toggleSyncSettingsExpanded(modelData.playlistId)
+                                                }
+                                            }
+                                        }
+
+                                        // Per-item hydration status pills (1-click P0 download for cloud items)
+                                        Repeater {
+                                            model: modelData.items.slice(0, 6)
+                                            RowLayout {
+                                                id: itRow
+                                                required property var modelData
+                                                readonly property var lpItem: itRow.modelData
+                                                readonly property string plId: lpCardCol.parent.modelData.playlistId
+                                                Layout.fillWidth: true
+                                                spacing: 5
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    textFormat: Text.PlainText
+                                                    text: itRow.lpItem.title
+                                                    font.family: Tokens.sansFamily
+                                                    font.pixelSize: 9
+                                                    color: theme.secondaryText
+                                                    elide: Text.ElideRight
+                                                }
+                                                Rectangle {
+                                                    implicitHeight: 16
+                                                    implicitWidth: itStLbl.implicitWidth + 8
+                                                    radius: 4
+                                                    color: itRow.lpItem.state === "local" ? Qt.rgba(0.06, 0.72, 0.51, 0.20) : Qt.rgba(0.22, 0.91, 1.0, 0.14)
+                                                    Text {
+                                                        id: itStLbl
+                                                        anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
+                                                        text: itRow.lpItem.state === "local"
+                                                              ? qsTr("✓ Local")
+                                                              : (itRow.lpItem.state === "downloading"
+                                                                 ? qsTr("%1%").arg(Math.round(itRow.lpItem.progressFraction * 100))
+                                                                 : (itRow.lpItem.state === "paused_privacy_shield" ? qsTr("Shield Paused") : qsTr("↓ Cloud")))
+                                                        font.family: Tokens.monoFamily
+                                                        font.pixelSize: 8
+                                                        color: itRow.lpItem.state === "local" ? "#10b981" : "#38e8ff"
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        enabled: itRow.lpItem.state !== "local"
+                                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                        onClicked: root.linkedPlaylistsRef.downloadItemNow(itRow.plId, itRow.lpItem.itemId)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Expandable Sync Settings Drawer
+                                        ColumnLayout {
+                                            visible: !!modelData.syncSettingsExpanded
+                                            Layout.fillWidth: true
+                                            spacing: 4
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 4
+                                                Text {
+                                                    textFormat: Text.PlainText
+                                                    text: qsTr("Parallel %1x · %2").arg(modelData.syncSettings.maxParallelChunks).arg(modelData.syncSettings.bandwidthProfile)
+                                                    font.family: Tokens.monoFamily
+                                                    font.pixelSize: 9
+                                                    color: theme.secondaryText
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                                Rectangle {
+                                                    implicitHeight: 18
+                                                    implicitWidth: polLbl.implicitWidth + 8
+                                                    radius: 4
+                                                    color: Qt.rgba(1, 1, 1, 0.06)
+                                                    Text { id: polLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData.syncSettings.bandwidthProfile === "polite" ? qsTr("Unlimited") : qsTr("Polite 4MB/s"); font.family: Tokens.monoFamily; font.pixelSize: 8; color: theme.foreground }
+                                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.linkedPlaylistsRef.updateSyncSettings(modelData.playlistId, { bandwidthProfile: modelData.syncSettings.bandwidthProfile === "polite" ? "unlimited" : "polite" }) }
+                                                }
+                                                Rectangle {
+                                                    implicitHeight: 18
+                                                    implicitWidth: parLbl.implicitWidth + 8
+                                                    radius: 4
+                                                    color: Qt.rgba(1, 1, 1, 0.06)
+                                                    Text { id: parLbl; anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData.syncSettings.latestTakeOnly ? qsTr("Latest Take: ON") : qsTr("Latest Take: OFF"); font.family: Tokens.monoFamily; font.pixelSize: 8; color: theme.foreground }
+                                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.linkedPlaylistsRef.updateSyncSettings(modelData.playlistId, { latestTakeOnly: !modelData.syncSettings.latestTakeOnly }) }
+                                                }
+                                            }
                                         }
                                     }
                                 }

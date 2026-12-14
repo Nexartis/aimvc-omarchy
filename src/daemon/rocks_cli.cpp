@@ -4,6 +4,7 @@
 #include "agent/mcp_loopback.h"
 #include "backend.h"
 #include "daemon/rocks_daemon.h"
+#include "linked_playlist_manager.h"
 #include "local_vault_manager.h"
 #include "omarchy_kit/agent_mesh/acp_server.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
@@ -187,9 +188,14 @@ int runDaemonCli(int argc, char *argv[]) {
     const bool mockMode = identity.readEnvVar(identity.envMockVar) == QLatin1String("1");
     BezzController bezz(&backend, opts.stateDir, opts.dataDir, mockMode, /*startServer=*/false);
     LocalVaultManager vault(&backend);
-    if (!opts.lockDir.isEmpty())
+    LinkedPlaylistManager linkedPlaylists(&backend, &vault);
+    if (!opts.lockDir.isEmpty()) {
         vault.setPrivacyLockDir(opts.lockDir);
+        linkedPlaylists.setPrivacyLockDir(opts.lockDir);
+    }
     bezz.setVaultManager(&vault);
+    bezz.setLinkedPlaylistManager(&linkedPlaylists);
+    backend.setLinkedPlaylistManager(&linkedPlaylists);
     bezz.setRuntimeDir(daemon.runtimeDir());
     bezz.setAgentsDir(opts.agentsDir.isEmpty() ? OmarchyKit::AgentMesh::AgentsDirProjection::defaultAgentsDir() : opts.agentsDir);
     if (!opts.meshSocketPath.isEmpty())
@@ -280,7 +286,10 @@ int runAcpBridgeCli(int argc, char *argv[]) {
     const bool mockMode = identity.readEnvVar(identity.envMockVar) == QLatin1String("1");
     BezzController bezz(&backend, {}, {}, mockMode, /*startServer=*/false);
     LocalVaultManager vault(&backend);
+    LinkedPlaylistManager linkedPlaylists(&backend, &vault);
     bezz.setVaultManager(&vault);
+    bezz.setLinkedPlaylistManager(&linkedPlaylists);
+    backend.setLinkedPlaylistManager(&linkedPlaylists);
 
     OmarchyKit::AgentMesh::AcpServerInfo info;
     info.name = QStringLiteral("bezz");
@@ -342,7 +351,10 @@ int runMcpBridgeCli(int argc, char *argv[]) {
     const bool mockMode = identity.readEnvVar(identity.envMockVar) == QLatin1String("1");
     BezzController bezz(&backend, {}, {}, mockMode, /*startServer=*/false);
     LocalVaultManager vault(&backend);
+    LinkedPlaylistManager linkedPlaylists(&backend, &vault);
     bezz.setVaultManager(&vault);
+    bezz.setLinkedPlaylistManager(&linkedPlaylists);
+    backend.setLinkedPlaylistManager(&linkedPlaylists);
 
     std::string line;
     QByteArray currentSessionId;

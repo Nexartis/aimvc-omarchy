@@ -1099,3 +1099,47 @@ QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode,
         {QStringLiteral("items"), items},
     };
 }
+
+bool LocalVaultManager::hasVideoSha256(const QString &sha256) const {
+    return !vaultPathForSha256(sha256).isEmpty();
+}
+
+QString LocalVaultManager::vaultPathForSha256(const QString &sha256) const {
+    const QString key = sha256.trimmed().toLower();
+    if (key.size() != 64)
+        return {};
+    for (const QJsonValue &v : m_allVideos) {
+        const QJsonObject obj = v.toObject();
+        if (obj.value(QStringLiteral("sha256")).toString().trimmed().toLower() == key) {
+            const QString vp = resolvePlayableVaultPath(obj);
+            if (!vp.isEmpty())
+                return vp;
+        }
+    }
+    return {};
+}
+
+QJsonObject LocalVaultManager::activeVideoMetadata() const {
+    const QString activeCanon = m_activeVaultPath.isEmpty() ? QString() : QFileInfo(m_activeVaultPath).canonicalFilePath();
+    if (!m_activeVaultPath.isEmpty()) {
+        for (const QJsonValue &v : m_allVideos) {
+            const QJsonObject obj = v.toObject();
+            const QString vp = resolvePlayableVaultPath(obj);
+            const QString fp = obj.value(QStringLiteral("filePath")).toString();
+            if (vp == m_activeVaultPath || fp == m_activeVaultPath
+                || (!activeCanon.isEmpty()
+                    && (QFileInfo(vp).canonicalFilePath() == activeCanon
+                        || QFileInfo(fp).canonicalFilePath() == activeCanon))) {
+                return QJsonObject{
+                    {QStringLiteral("sha256"), obj.value(QStringLiteral("sha256")).toString().toLower()},
+                    {QStringLiteral("title"), obj.value(QStringLiteral("title")).toString()},
+                    {QStringLiteral("takeGroupId"), obj.value(QStringLiteral("takeGroupId")).toString()},
+                    {QStringLiteral("studioApp"), obj.value(QStringLiteral("studioApp")).toString()},
+                    {QStringLiteral("cubicleThreadId"), obj.value(QStringLiteral("cubicleThreadId")).toString()},
+                    {QStringLiteral("vaultPath"), vp},
+                };
+            }
+        }
+    }
+    return {};
+}
