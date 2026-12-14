@@ -435,6 +435,8 @@ bool OcmeDirectoryClient::parseChannel(const QJsonObject &raw, OcmeChannel *out)
     ch.branding.logoUrl = resolvePublicHttpsUrl(brandObj.value(QStringLiteral("logoUrl")).toString(), ch.publicOrigin);
     ch.branding.posterUrl = resolvePublicHttpsUrl(brandObj.value(QStringLiteral("posterUrl")).toString(), ch.publicOrigin);
     ch.branding.accentColor = normalizeHexColor(brandObj.value(QStringLiteral("accentColor")).toString());
+    if (ch.branding.accentColor.isEmpty())
+        ch.branding.accentColor = normalizeHexColor(raw.value(QStringLiteral("accentColor")).toString());
     ch.branding.placeholder = brandObj.value(QStringLiteral("placeholder")).toBool(false);
 
     if (brandObj.value(QStringLiteral("socialLinks")).isObject()) {

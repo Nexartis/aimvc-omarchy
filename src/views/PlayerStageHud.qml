@@ -22,6 +22,22 @@ Item {
 
     readonly property bool isOcme: backend.currentIsOcme
     readonly property bool isLiveNow: backend.currentLive && backend.liveOnAir && backend.liveChannelMode !== "test"
+    readonly property string currentAccentHex: {
+        const _id = backend.currentChannelId
+        const _len = backend.ocmeChannels.length
+        void _len
+        if (!_id || _id.length === 0)
+            return ""
+        const details = backend.channelDetails(_id)
+        const raw = details && details.accentColor ? String(details.accentColor).trim() : ""
+        return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(raw) ? raw : ""
+    }
+    readonly property bool hasChannelAccent: currentAccentHex.length > 0
+    readonly property color channelAccent: {
+        if (!hasChannelAccent)
+            return theme.accent
+        return Qt.color(currentAccentHex.length === 9 ? currentAccentHex.slice(0, 7) : currentAccentHex)
+    }
     readonly property var showrunner: backend.liveShowrunner || ({})
     readonly property bool hasShowrunner: isOcme && ((showrunner.name && showrunner.name.length > 0)
                                                      || (showrunner.domain && showrunner.domain.length > 0))
@@ -153,7 +169,9 @@ Item {
                 implicitHeight: 30
                 implicitWidth: Math.min(topWhisperWrap.width * 0.58, liveWhisperRow.implicitWidth + 22)
                 fillColor: Qt.rgba(theme.glassFillStrong.r, theme.glassFillStrong.g, theme.glassFillStrong.b, 0.72)
-                borderColor: Qt.rgba(1, 1, 1, 0.16)
+                borderColor: root.hasChannelAccent
+                             ? Qt.rgba(root.channelAccent.r, root.channelAccent.g, root.channelAccent.b, 0.45)
+                             : Qt.rgba(1, 1, 1, 0.16)
 
                 RowLayout {
                     id: liveWhisperRow
@@ -169,7 +187,7 @@ Item {
                         font.family: Tokens.monoFamily
                         font.pixelSize: Tokens.fontMeta
                         font.weight: Font.Bold
-                        color: theme.accentBright
+                        color: root.hasChannelAccent ? Qt.lighter(root.channelAccent, 1.18) : theme.accentBright
                     }
 
                     RowLayout {
@@ -221,7 +239,7 @@ Item {
                         visible: root.isPlaying
                         running: root.isPlaying && root.hudVisible
                         muted: backend.muted
-                        barColor: theme.accentBright
+                        barColor: root.hasChannelAccent ? Qt.lighter(root.channelAccent, 1.18) : theme.accentBright
                         scaleFactor: 0.68
                         bassLevel: backend.audioMeter.active ? backend.audioMeter.bassLevel : -1.0
                         midLevel: backend.audioMeter.active ? backend.audioMeter.midLevel : -1.0

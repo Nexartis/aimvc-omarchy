@@ -443,6 +443,9 @@ Basic.ApplicationWindow {
     Shortcut { sequence: "5"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(5) }
     Shortcut { sequence: "6"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(6) }
     Shortcut { sequence: "7"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(7) }
+    Shortcut { sequence: "8"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(8) }
+    Shortcut { sequence: "9"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(9) }
+    Shortcut { sequence: "Alt+0"; enabled: !win.typing; onActivated: backend.tuneOcmeNumber(10) }
     Shortcut {
         sequence: "T"
         enabled: !win.typing
@@ -1883,6 +1886,7 @@ Basic.ApplicationWindow {
                     { key: "Enter", desc: qsTr("Watch selected channel") },
                     { key: "Space", desc: qsTr("Play or pause") },
                     { key: "↑ / ↓", desc: qsTr("Previous / next channel") },
+                    { key: "1–9 / Alt+0", desc: qsTr("Tune OCME CH 01–10") },
                     { key: "← / →", desc: qsTr("Seek VoD ±10s (Shift ±30s)") },
                     { key: "[ / ]", desc: qsTr("VoD playback speed") },
                     { key: "V", desc: qsTr("Toggle closed captions") },

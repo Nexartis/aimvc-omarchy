@@ -86,6 +86,22 @@ Item {
     }
 
     readonly property var activeOriginAliases: inspectedDetails.originAliases || []
+    readonly property bool hasInspectedAccent: hasValidHexAccent(inspectedDetails.accentColor)
+    readonly property color inspectedAccent: resolveAccentColor(inspectedDetails.accentColor, theme.accent)
+
+    function hasValidHexAccent(hex) {
+        const raw = hex ? String(hex).trim() : ""
+        return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(raw)
+    }
+
+    function resolveAccentColor(hex, fallback) {
+        const raw = hex ? String(hex).trim() : ""
+        if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw))
+            return Qt.color(raw)
+        if (/^#[0-9a-fA-F]{8}$/.test(raw))
+            return Qt.color(raw.slice(0, 7))
+        return fallback
+    }
 
     signal closeRequested()
     signal togglePinRequested()
@@ -439,7 +455,9 @@ Item {
                             radius: 12
                             color: Qt.rgba(1, 1, 1, 0.045)
                             border.width: 1
-                            border.color: Qt.rgba(1, 1, 1, 0.09)
+                            border.color: root.hasInspectedAccent
+                                          ? Qt.rgba(root.inspectedAccent.r, root.inspectedAccent.g, root.inspectedAccent.b, 0.36)
+                                          : Qt.rgba(1, 1, 1, 0.09)
 
                             RowLayout {
                                 id: nowHeroRow
@@ -1123,6 +1141,8 @@ Item {
                                     readonly property bool isPlaying: modelData.id === backend.currentChannelId
                                     readonly property bool isInspected: modelData.id === root.effectiveChannelId
                                     readonly property bool isLiveCh: !!modelData.playable && modelData.channelMode !== "test"
+                                    readonly property bool hasChAccent: root.hasValidHexAccent(modelData.accentColor)
+                                    readonly property color chAccent: root.resolveAccentColor(modelData.accentColor, theme.accent)
                                     Layout.fillWidth: true
                                     implicitHeight: 54
                                     radius: 10
@@ -1131,8 +1151,10 @@ Item {
                                            : (netMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.055) : Qt.rgba(1, 1, 1, 0.03))
                                     border.width: 1
                                     border.color: isPlaying
-                                                  ? theme.accent
-                                                  : (isInspected ? theme.accentGlow : Qt.rgba(1, 1, 1, 0.07))
+                                                  ? chAccent
+                                                  : (isInspected
+                                                     ? (hasChAccent ? Qt.rgba(chAccent.r, chAccent.g, chAccent.b, 0.55) : theme.accentGlow)
+                                                     : (hasChAccent ? Qt.rgba(chAccent.r, chAccent.g, chAccent.b, 0.24) : Qt.rgba(1, 1, 1, 0.07)))
 
                                     RowLayout {
                                         anchors.fill: parent
@@ -1203,6 +1225,10 @@ Item {
                                             color: isPlaying
                                                    ? Qt.rgba(16/255, 185/255, 129/255, 0.20)
                                                    : (isLiveCh && playChipMouse.containsMouse ? theme.accent : Qt.rgba(1, 1, 1, 0.06))
+                                            border.width: 1
+                                            border.color: isPlaying
+                                                          ? Qt.rgba(16/255, 185/255, 129/255, 0.42)
+                                                          : (hasChAccent ? Qt.rgba(chAccent.r, chAccent.g, chAccent.b, 0.34) : "transparent")
 
                                             Text {
                                                 id: chStatLbl
@@ -1358,6 +1384,8 @@ Item {
                         required property var modelData
                         readonly property bool isCurrent: modelData.id === backend.currentChannelId
                         readonly property bool isLiveCh: !!modelData.playable && modelData.channelMode !== "test"
+                        readonly property bool hasChAccent: root.hasValidHexAccent(modelData.accentColor)
+                        readonly property color chAccent: root.resolveAccentColor(modelData.accentColor, theme.accent)
                         width: ListView.view.width
                         implicitHeight: 68
                         radius: 11
@@ -1365,7 +1393,9 @@ Item {
                                ? theme.accentSoft
                                : (ocMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : Qt.rgba(1, 1, 1, 0.035))
                         border.width: 1
-                        border.color: isCurrent ? theme.accent : Qt.rgba(1, 1, 1, 0.08)
+                        border.color: isCurrent
+                                      ? chAccent
+                                      : (hasChAccent ? Qt.rgba(chAccent.r, chAccent.g, chAccent.b, 0.24) : Qt.rgba(1, 1, 1, 0.08))
 
                         RowLayout {
                             anchors.fill: parent
@@ -1392,6 +1422,10 @@ Item {
                                     implicitWidth: numTxt.implicitWidth + 8
                                     radius: 4
                                     color: isCurrent ? theme.accent : "#cc06050b"
+                                    border.width: 1
+                                    border.color: hasChAccent
+                                                  ? Qt.rgba(chAccent.r, chAccent.g, chAccent.b, isCurrent ? 0.85 : 0.48)
+                                                  : (isCurrent ? theme.accent : Qt.rgba(1, 1, 1, 0.12))
 
                                     Text {
                                         id: numTxt

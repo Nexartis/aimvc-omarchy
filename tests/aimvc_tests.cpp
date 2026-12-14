@@ -3466,6 +3466,43 @@ private slots:
         QCOMPARE(snap.channels.at(2).directoryVisibility, QString("coming_soon"));
         QVERIFY(!snap.channels.at(2).isPlayable());
 
+        // 3b. 10-channel registry parity: CH 08, CH 09, and CH 10 Cybernetic Lab (eacctv.com) + accentColor.
+        const QByteArray dir10Json = QJsonDocument(QJsonObject{
+            {"success", true},
+            {"channels", QJsonArray{
+                QJsonObject{
+                    {"id", "ch-08"}, {"name", "Channel Eight"}, {"slug", "ch-eight"},
+                    {"channelNumber", 8}, {"sortOrder", 80}, {"directoryVisibility", "public"},
+                    {"url", "https://example.org"}, {"publicOrigin", "https://example.org"},
+                    {"accentColor", "#F59E0B"}
+                },
+                QJsonObject{
+                    {"id", "ch-09"}, {"name", "Channel Nine"}, {"slug", "ch-nine"},
+                    {"channelNumber", 9}, {"sortOrder", 90}, {"directoryVisibility", "coming_soon"},
+                    {"url", "https://example.net"}, {"publicOrigin", "https://example.net"}
+                },
+                QJsonObject{
+                    {"id", "ch-10"}, {"name", "Cybernetic Lab"}, {"slug", "cybernetic-lab"},
+                    {"channelNumber", 10}, {"sortOrder", 100}, {"directoryVisibility", "public"},
+                    {"url", "https://eacctv.com"}, {"publicOrigin", "https://eacctv.com"},
+                    {"branding", QJsonObject{{"accentColor", "#06B6D4"}}}
+                }
+            }}
+        }).toJson(QJsonDocument::Compact);
+        const OcmeDirectorySnapshot snap10 = OcmeDirectoryClient::parseDirectoryResponse(dir10Json);
+        QVERIFY(snap10.success);
+        QCOMPARE(snap10.channels.size(), 3);
+        QCOMPARE(snap10.channels.at(0).displayNumber, QString("CH 08"));
+        QCOMPARE(snap10.channels.at(0).branding.accentColor, QString("#f59e0b"));
+        QCOMPARE(snap10.channels.at(1).displayNumber, QString("CH 09"));
+        QVERIFY(!snap10.channels.at(1).isPlayable());
+        QVERIFY(snap10.channels.at(1).branding.accentColor.isEmpty());
+        QCOMPARE(snap10.channels.at(2).displayNumber, QString("CH 10"));
+        QCOMPARE(snap10.channels.at(2).canonicalLocalChannelId(), QString("ocme-cybernetic-lab"));
+        QCOMPARE(snap10.channels.at(2).displayDomain(), QString("eacctv.com"));
+        QCOMPARE(snap10.channels.at(2).branding.accentColor, QString("#06b6d4"));
+        QVERIFY(snap10.channels.at(2).isPlayable());
+
         // 4. OcmeGuidePoller passive mini-player query, attribution parsing & channelMode=="test" fail-closed.
         QVERIFY(OcmeGuidePoller::ensureMiniPlayerQuery("https://solunaria.link/api/broadcasts/schedule/weekly/now-playing")
                     .contains("source=mini-player"));
