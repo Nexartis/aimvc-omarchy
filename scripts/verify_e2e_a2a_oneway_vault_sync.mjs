@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// 6-Act End-to-End Verification: A2A Thread Mesh + ContentVaultDO (512 KiB / Merkle / PoP v2) + Signed Single-Owner LinkedPlaylist Sync
+// 7-Act End-to-End Verification: A2A Thread Mesh + ContentVaultDO (512 KiB / Merkle / PoP v2) + Signed Single-Owner LinkedPlaylist Sync
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -1060,7 +1060,7 @@ async function main() {
 		// =========================================================================
 		// ACT 7: Adversarial Security Checks (7a..7e)
 		// =========================================================================
-		// 6a. One-way read-only subscriber mutation attempt rejected fail-closed (local ACP & remote Mesh)
+		// 7a. One-way read-only subscriber mutation attempt rejected fail-closed (local ACP & remote Mesh)
 		const viewerMutReply = await sendAcpIntent(machBAcp, {
 			schema: 'omarchy.a2a-vault-intent/v1',
 			action: 'playlist.link.add_items',
@@ -1083,7 +1083,7 @@ async function main() {
 		assert.equal(remoteRevokeDenied.ok, false);
 		assert.equal(remoteRevokeDenied.error, 'remote_mesh_approval_required');
 
-		// 6b. Tampered ciphertext chunk fails Merkle proof / AEAD verification on vault-pull
+		// 7b. Tampered ciphertext chunk fails Merkle proof / AEAD verification on vault-pull
 		const manifestPtrBundleId = addReply.manifest_pointer.bundle_id;
 		const r2ChunkKey = [...vaultServer.r2.objects.keys()].find(
 			(k) => k.includes(manifestPtrBundleId) && k.endsWith('/chunks/00000000')
@@ -1121,7 +1121,7 @@ async function main() {
 		}
 		assert.equal(tamperCaught, true, 'Tampered chunk MUST fail vault-pull Merkle/AEAD verification');
 
-		// 6c. Rollback attack (re-submitting earlier rev 2 manifest_pointer) & forged signature must fail
+		// 7c. Rollback attack (re-submitting earlier rev 2 manifest_pointer) & forged signature must fail
 		const rollbackReply = await sendMeshIntentAndAwaitReply(meshSock, {
 			senderDid: orchDid,
 			recipientDid: devKeyB.device_kid,
@@ -1181,7 +1181,7 @@ async function main() {
 		});
 		assert.equal(forgedSyncRes.ok, false, 'Forged manifest signature must be rejected');
 
-		// 6d. Privacy Shield (local_only) lock held with kernel flock() on Machine B immediately blocks A2A sync
+		// 7d. Privacy Shield (local_only) lock held with kernel flock() on Machine B immediately blocks A2A sync
 		const bShieldLockPath = path.join(machB, 'locks', 'e2e-shield.lock');
 		const shieldHolder = spawn(
 			'python3',
@@ -1281,7 +1281,7 @@ async function main() {
 			if (fs.existsSync(bShieldLockPath)) fs.unlinkSync(bShieldLockPath);
 		}
 
-		// 6e. Immediate 0s Revocation: Machine A revokes Machine B (epoch -> 2) & MKA revokes device on ContentVaultDO
+		// 7e. Immediate 0s Revocation: Machine A revokes Machine B (epoch -> 2) & MKA revokes device on ContentVaultDO
 		const revokeReply = await sendAcpIntent(machAAcp, {
 			schema: 'omarchy.a2a-vault-intent/v1',
 			action: 'playlist.link.revoke',

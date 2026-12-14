@@ -6,13 +6,15 @@ Policy:
   1. Sweeps all approved Nexartis / Omarchy / DJ Squircle / personal video project roots
      while excluding upstream third-party reference footage (omarchytv/docs/media),
      testdata, node_modules, .git, and intermediate work/proof scratch clips.
-  2. Deduplicates by SHA-256 so every unique finished master appears once, preserving
-     all existing OCME upload status, Content DIDs, Showrunner channels, and notes
-     in /home/tony/Media/omarchy-vault/vault-registry.json.
+  2. Deduplicates by SHA-256 so every unique finished master appears once, hydrating
+     existing OCME upload status, Content DIDs, Showrunner channels, and notes first
+     from Omarchy Rocks' encrypted vault-catalog.db over mcp.sock (bezz_vault_list
+     offset pagination) before ingesting into SQLCipher (with --write-legacy-manifest
+     available when legacy vault-registry.json JSON output is explicitly needed).
   3. Generates 16:9 JPEG poster thumbnails under /home/tony/Media/omarchy-vault/thumbs/
      and non-duplicating symlinks under /home/tony/Media/omarchy-vault/by-project/.
   4. Sorts newest-first so freshly rendered studio videos immediately surface at the top
-     of the Omarchy Rocks player's Vault tab (which watches vault-registry.json live).
+     of the Omarchy Rocks player's Vault tab via vault-catalog.db.
 """
 
 from __future__ import annotations

@@ -18,7 +18,7 @@
 			src: './assets/omarchy-player-hero.webp',
 			alt: 'Omarchy Rocks v2.3.1 Architecture Overview graphic — minimalist dark Wayland cinema display silhouette',
 			caption:
-				'v2.3.1 Architecture Overview (illustrative graphic) — Zero-overlap Full App split-pane layout, OmarchyKit single-owner daemon, 27 bezz_* MCP tools, Privacy Shield, and live HLS edge proxy.'
+				'v2.3.1 Architecture Overview (illustrative graphic) — Zero-overlap Full App split-pane layout, OmarchyKit single-owner daemon, 38 bezz_* MCP tools, Privacy Shield, and live HLS edge proxy.'
 		}
 	};
 

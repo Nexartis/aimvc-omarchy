@@ -4960,7 +4960,7 @@ private slots:
         }
     }
 
-    void dualSpecMcpCallerIsolationExceptionGateAnd27Tools() {
+    void dualSpecMcpCallerIsolationExceptionGateAnd38Tools() {
         using namespace OmarchyKit::AgentMesh;
         using namespace OmarchyKit::Core;
 
@@ -4994,7 +4994,7 @@ private slots:
         PeerProvenance callerB = callerA;
         callerB.pid = ::getpid() + 1000;
 
-        // 1. Stateful 2025-11-25 initialize + Mcp-Session-Id + all 29 tools listed.
+        // 1. Stateful 2025-11-25 initialize + Mcp-Session-Id + all 38 tools listed.
         const QJsonObject init25 = daemon.dispatchMcpRpc(
             QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
                         {QStringLiteral("id"), 1},
@@ -5011,7 +5011,18 @@ private slots:
                         {QStringLiteral("method"), QStringLiteral("tools/list")},
                         {QStringLiteral("params"), QJsonObject{}}},
             callerA, QString(), sid25);
-        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 38);
+        const QJsonArray tools25 = list25.value("result").toObject().value("tools").toArray();
+        QCOMPARE(tools25.size(), 38);
+        bool sawVaultOffset = false;
+        for (const QJsonValue &tv : tools25) {
+            const QJsonObject to = tv.toObject();
+            if (to.value(QStringLiteral("name")).toString() == QStringLiteral("bezz_vault_list")) {
+                sawVaultOffset = to.value(QStringLiteral("inputSchema")).toObject()
+                                     .value(QStringLiteral("properties")).toObject()
+                                     .contains(QStringLiteral("offset"));
+            }
+        }
+        QVERIFY(sawVaultOffset);
 
         // 2. Stateless 2026-07-28 server/discover (no initialize required).
         const QJsonObject disc26 = daemon.dispatchMcpRpc(
