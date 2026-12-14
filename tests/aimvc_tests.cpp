@@ -7549,10 +7549,19 @@ private slots:
         const QString sheetSrc = QString::fromUtf8(sheetFile.readAll());
         QVERIFY(sheetSrc.contains(QStringLiteral("property bool shareWithShowrunners: false")));
 
-        // Verify Bezz MCP tool registry includes bezz_vault_send & bezz_vault_pull and refuses under Privacy Shield.
+        // Verify Bezz MCP tool registry includes bezz_vault_send & bezz_vault_pull,
+        // refuses under observe mode (allowSafeWrite), and refuses under Privacy Shield in copilot mode.
         Backend backend;
         BezzController bezz(&backend);
         bezz.setVaultManager(&vault);
+        bezz.setDrivingMode(QStringLiteral("observe"));
+        const QJsonObject observeRes = bezz.invokeMcpTool(
+            QStringLiteral("bezz_vault_send"),
+            QJsonObject{{QStringLiteral("paths"), QJsonArray{clipA}}, {QStringLiteral("cubiDomainId"), QStringLiteral("dom_test")}});
+        QVERIFY(!observeRes.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(observeRes.value(QStringLiteral("error")).toString(), QStringLiteral("authority_refused_observe_or_wheel_held"));
+
+        bezz.setDrivingMode(QStringLiteral("codrive"));
         const QJsonObject sendRes = bezz.invokeMcpTool(
             QStringLiteral("bezz_vault_send"),
             QJsonObject{{QStringLiteral("paths"), QJsonArray{clipA}}, {QStringLiteral("cubiDomainId"), QStringLiteral("dom_test")}});
