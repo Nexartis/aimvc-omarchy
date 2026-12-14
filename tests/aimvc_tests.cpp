@@ -7464,6 +7464,7 @@ private slots:
         }
     }
 
+<<<<<<< HEAD
     void shareVaultSelectionShieldAndBezzGates() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -7675,6 +7676,84 @@ private slots:
         QVERIFY2(taintedPayload.contains(QStringLiteral("exception_gate_required")), qPrintable(taintedPayload));
         QVERIFY2(taintedPayload.contains(QStringLiteral("\"taint_escalated\":true")), qPrintable(taintedPayload));
         daemon.stop();
+    }
+
+    void canonicalChannelTenDirectoryAndTune() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QDir root(dir.path());
+        QVERIFY(root.mkpath(QStringLiteral("cache")));
+
+        const QByteArray payload = QJsonDocument(QJsonObject{
+            {QStringLiteral("success"), true},
+            {QStringLiteral("channels"), QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("channel-45b16b46-d3ae-4622-9700-9c54d85189d8")},
+                    {QStringLiteral("name"), QStringLiteral("The AI Music and Video Channel")},
+                    {QStringLiteral("shortName"), QStringLiteral("MVC")},
+                    {QStringLiteral("slug"), QStringLiteral("mvc")},
+                    {QStringLiteral("channelNumber"), 1},
+                    {QStringLiteral("sortOrder"), 1},
+                    {QStringLiteral("directoryVisibility"), QStringLiteral("public")},
+                    {QStringLiteral("status"), QStringLiteral("active")},
+                    {QStringLiteral("url"), QStringLiteral("https://www.musicvideochannel.ai")},
+                    {QStringLiteral("publicOrigin"), QStringLiteral("https://www.musicvideochannel.ai")},
+                    {QStringLiteral("hlsMasterUrl"), QStringLiteral("https://www.musicvideochannel.ai/api/hls/channel/master.m3u8")},
+                    {QStringLiteral("branding"), QJsonObject{{QStringLiteral("accentColor"), QStringLiteral("#818cf8")}}},
+                    {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T05:25:22.000Z")}
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("channel-a5de8e9b-5b39-45c5-b694-0de597c815d9")},
+                    {QStringLiteral("name"), QStringLiteral("Channel 10")},
+                    {QStringLiteral("shortName"), QStringLiteral("CH 10")},
+                    {QStringLiteral("slug"), QStringLiteral("channel-10")},
+                    {QStringLiteral("channelNumber"), 10},
+                    {QStringLiteral("sortOrder"), 10},
+                    {QStringLiteral("directoryVisibility"), QStringLiteral("public")},
+                    {QStringLiteral("status"), QStringLiteral("active")},
+                    {QStringLiteral("url"), QStringLiteral("https://eacctv.com")},
+                    {QStringLiteral("publicOrigin"), QStringLiteral("https://eacctv.com")},
+                    {QStringLiteral("hlsMasterUrl"), QStringLiteral("https://eacctv.com/api/hls/channel/master.m3u8")},
+                    {QStringLiteral("branding"), QJsonObject{
+                        {QStringLiteral("displayName"), QStringLiteral("Channel 10")},
+                        {QStringLiteral("shortName"), QStringLiteral("CH 10")},
+                        {QStringLiteral("accentColor"), QStringLiteral("#39FF88")}
+                    }},
+                    {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T05:25:22.000Z")}
+                }
+            }}
+        }).toJson(QJsonDocument::Compact);
+
+        const OcmeDirectorySnapshot snap = OcmeDirectoryClient::parseDirectoryResponse(payload);
+        QVERIFY(snap.success);
+        QCOMPARE(snap.channels.size(), 2);
+        const OcmeChannel &ch10 = snap.channels.at(1);
+        QCOMPARE(ch10.channelNumber, 10);
+        QCOMPARE(ch10.displayNumber, QStringLiteral("CH 10"));
+        QCOMPARE(ch10.slug, QStringLiteral("channel-10"));
+        QCOMPARE(ch10.publicOrigin, QStringLiteral("https://eacctv.com"));
+        QCOMPARE(ch10.hlsMasterUrl, QStringLiteral("https://eacctv.com/api/hls/channel/master.m3u8"));
+        QCOMPARE(ch10.branding.accentColor, QStringLiteral("#39ff88"));
+        QCOMPARE(ch10.status, QStringLiteral("active"));
+        QVERIFY(ch10.isPlayable());
+
+        const QByteArray cacheBytes = QJsonDocument(QJsonObject{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("endpoint"), QStringLiteral("https://prod.ocmeregistry.com/api/public/channels?includeComingSoon=1")},
+            {QStringLiteral("etag"), QStringLiteral("W/\"ch10-test\"")},
+            {QStringLiteral("channels"), QJsonDocument::fromJson(payload).object().value(QStringLiteral("channels")).toArray()}
+        }).toJson(QJsonDocument::Compact);
+        QFile f(root.filePath(QStringLiteral("cache/ocme-directory.json")));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(cacheBytes), cacheBytes.size());
+        f.close();
+
+        Backend backend(root.path());
+        QCOMPARE(backend.ocmeChannels().size(), 2);
+        QVERIFY(backend.tuneOcmeNumber(10));
+        QCOMPARE(backend.currentChannelId(), ch10.canonicalLocalChannelId());
+        QCOMPARE(backend.currentDisplayNumber(), QStringLiteral("CH 10"));
+        QCOMPARE(backend.currentPublicOrigin(), QStringLiteral("https://eacctv.com"));
     }
 };
 
