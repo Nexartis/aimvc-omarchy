@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS ecosystem_mesh_nodes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ecosystem_mesh_nodes_user ON ecosystem_mesh_nodes(user_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ecosystem_mesh_nodes_spk_unique ON ecosystem_mesh_nodes(xwing_spk_kid);
 CREATE INDEX IF NOT EXISTS idx_ecosystem_mesh_nodes_spk ON ecosystem_mesh_nodes(xwing_spk_kid, status);
 
 CREATE TABLE IF NOT EXISTS mesh_lease_revocations (
@@ -28,12 +29,13 @@ CREATE TABLE IF NOT EXISTS mesh_lease_revocations (
 CREATE INDEX IF NOT EXISTS idx_mesh_lease_revocations_device ON mesh_lease_revocations(device_kid, revoked_at);
 
 CREATE TABLE IF NOT EXISTS mesh_relay_envelopes (
-	wire_digest TEXT PRIMARY KEY NOT NULL,
+	wire_digest TEXT NOT NULL,
 	recipient_kid TEXT NOT NULL,
 	envelope_json TEXT NOT NULL,
 	expires_at INTEGER NOT NULL,
 	acked_at INTEGER,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (recipient_kid, wire_digest)
 );
 
 CREATE INDEX IF NOT EXISTS idx_mesh_relay_envelopes_recipient ON mesh_relay_envelopes(recipient_kid, acked_at, expires_at);

@@ -259,13 +259,16 @@ export function isOpaqueRecipientKid(kid: string): boolean {
 
 /**
  * Validates strict metadata-stripped 5-key `omarchy.relay-envelope/v1` matching
- * `OmarchyKit::Crypto::RelayEnvelopeV1` (zero DIDs, thread IDs, or plaintext allowed).
+ * `OmarchyKit::Crypto::RelayEnvelopeV1` (zero DIDs, thread IDs, or plaintext allowed),
+ * enforces the strict 8-key `omarchy.sealed-box/v1` schema, and verifies
+ * `wire_digest === sha256(canonicalizeJson(sealed_box))`.
  */
-export function validateRelayEnvelopeV1(
+export async function validateRelayEnvelopeV1(
 	rawText: string
-):
+): Promise<
 	| { ok: true; recipientKid: string; wireDigest: string; canonicalEnvelopeJson: string }
-	| { ok: false; code: string; error: string } {
+	| { ok: false; code: string; error: string }
+> {
 	if (rawText.length === 0 || rawText.length > MAX_RELAY_ENVELOPE_BYTES) {
 		return {
 			ok: false,
@@ -314,11 +317,52 @@ export function validateRelayEnvelopeV1(
 		return { ok: false, code: 'invalid_sealed_box', error: 'sealed_box must be an object.' };
 	}
 	const boxObj = box as Record<string, unknown>;
-	if (boxObj.schema !== 'omarchy.sealed-box/v1' || boxObj.recipient_kid !== recipientKid) {
+	const allowedBoxKeys = new Set([
+		'schema',
+		'v',
+		'suite',
+		'recipient_kid',
+		'kem_ct_b64',
+		'nonce_b64',
+		'ciphertext_b64',
+		'tag_b64'
+	]);
+	const boxKeys = Object.keys(boxObj);
+	if (boxKeys.length !== 8 || boxKeys.some((k) => !allowedBoxKeys.has(k))) {
+		return {
+			ok: false,
+			code: 'sealed_box_metadata_rejected',
+			error: 'sealed_box must contain strictly the 8 omarchy.sealed-box/v1 keys.'
+		};
+	}
+	if (
+		boxObj.schema !== 'omarchy.sealed-box/v1' ||
+		boxObj.v !== 1 ||
+		typeof boxObj.suite !== 'string' ||
+		boxObj.suite.trim().length === 0 ||
+		boxObj.recipient_kid !== recipientKid ||
+		typeof boxObj.kem_ct_b64 !== 'string' ||
+		boxObj.kem_ct_b64.length === 0 ||
+		typeof boxObj.nonce_b64 !== 'string' ||
+		boxObj.nonce_b64.length === 0 ||
+		typeof boxObj.ciphertext_b64 !== 'string' ||
+		boxObj.ciphertext_b64.length === 0 ||
+		typeof boxObj.tag_b64 !== 'string' ||
+		boxObj.tag_b64.length === 0
+	) {
 		return {
 			ok: false,
 			code: 'sealed_box_mismatch',
-			error: 'sealed_box schema or recipient_kid mismatch.'
+			error: 'sealed_box schema, fields, or recipient_kid mismatch.'
+		};
+	}
+
+	const expectedDigest = await sha256HexBytes(canonicalizeJson(boxObj));
+	if (wireDigest !== expectedDigest) {
+		return {
+			ok: false,
+			code: 'wire_digest_mismatch',
+			error: 'wire_digest must equal SHA-256 of canonical sealed_box.'
 		};
 	}
 
@@ -396,17 +440,37 @@ export async function handleMeshRoute(
 			return jsonResp({ ok: false, error: 'device_pop_invalid' }, 401);
 		}
 
-		// Prevent hijacking an existing deviceKid belonging to a different user
-		const existing = await env.DB.prepare(
-			'SELECT user_id, status FROM ecosystem_mesh_nodes WHERE device_kid = ?1'
+		// Prevent cross-user or cross-column hijacking of device_kid OR xwing_spk_kid,
+		// and prevent silently diverging device_ed25519_pk_b64 on an existing device_kid.
+		const conflicts = await env.DB.prepare(
+			`SELECT device_kid, xwing_spk_kid, user_id, status, device_ed25519_pk_b64
+			 FROM ecosystem_mesh_nodes
+			 WHERE device_kid IN (?1, ?2) OR xwing_spk_kid IN (?1, ?2)`
 		)
-			.bind(deviceKid)
-			.first<{ user_id: string; status: string }>();
-		if (existing && existing.user_id !== auth.userId) {
-			return jsonResp({ ok: false, error: 'device_kid_conflict' }, 409);
-		}
-		if (existing && existing.status === 'revoked') {
-			return jsonResp({ ok: false, error: 'device_revoked' }, 403);
+			.bind(deviceKid, xwingSpkKid)
+			.all<{
+				device_kid: string;
+				xwing_spk_kid: string;
+				user_id: string;
+				status: string;
+				device_ed25519_pk_b64: string;
+			}>();
+
+		for (const row of conflicts.results ?? []) {
+			if (row.user_id !== auth.userId) {
+				return jsonResp({ ok: false, error: 'kid_conflict' }, 409);
+			}
+			if (row.device_kid === deviceKid) {
+				if (row.status === 'revoked') {
+					return jsonResp({ ok: false, error: 'device_revoked' }, 403);
+				}
+				if (row.device_ed25519_pk_b64 !== deviceEd25519PkB64) {
+					return jsonResp({ ok: false, error: 'device_key_mismatch' }, 409);
+				}
+			} else {
+				// Another device belonging to the same user already owns this kid/spk_kid
+				return jsonResp({ ok: false, error: 'kid_conflict' }, 409);
+			}
 		}
 
 		await env.DB.prepare(
@@ -533,7 +597,7 @@ export async function handleMeshRoute(
 		return jsonResp({ ok: false, error: leaseAuth.code, message: leaseAuth.error }, 401);
 	}
 
-	// Verify caller's device is still active (instant revocation check)
+	// Verify caller's device is still active AND lease jti has not been revoked
 	const callerNode = await env.DB.prepare(
 		`SELECT device_kid, xwing_spk_kid, status FROM ecosystem_mesh_nodes WHERE device_kid = ?1`
 	)
@@ -541,6 +605,14 @@ export async function handleMeshRoute(
 		.first<{ device_kid: string; xwing_spk_kid: string; status: string }>();
 	if (!callerNode || callerNode.status !== 'active') {
 		return jsonResp({ ok: false, error: 'device_revoked' }, 403);
+	}
+	const revokedLease = await env.DB.prepare(
+		`SELECT jti FROM mesh_lease_revocations WHERE jti = ?1 LIMIT 1`
+	)
+		.bind(leaseAuth.lease.jti)
+		.first<{ jti: string }>();
+	if (revokedLease) {
+		return jsonResp({ ok: false, error: 'lease_revoked' }, 403);
 	}
 
 	// 5. Lookup peer X-Wing prekey by opaque kid
@@ -563,13 +635,21 @@ export async function handleMeshRoute(
 
 	// 6. Blind relay POST strict 5-key RelayEnvelopeV1 (<= 64 KiB, zero plaintext)
 	if (request.method === 'POST' && path === '/v1/mesh/envelopes') {
-		const check = validateRelayEnvelopeV1(rawBody);
+		const check = await validateRelayEnvelopeV1(rawBody);
 		if (!check.ok) {
 			return jsonResp({ ok: false, error: check.code, message: check.error }, 400);
 		}
 		const expiresAt = nowSec + MAX_ENVELOPE_TTL_SEC;
+		const existingEnv = await env.DB.prepare(
+			`SELECT wire_digest FROM mesh_relay_envelopes WHERE recipient_kid = ?1 AND wire_digest = ?2 LIMIT 1`
+		)
+			.bind(check.recipientKid, check.wireDigest)
+			.first<{ wire_digest: string }>();
+		if (existingEnv) {
+			return jsonResp({ ok: false, error: 'duplicate_wire_digest' }, 409);
+		}
 		await env.DB.prepare(
-			`INSERT OR IGNORE INTO mesh_relay_envelopes
+			`INSERT INTO mesh_relay_envelopes
 			 (wire_digest, recipient_kid, envelope_json, expires_at, acked_at, created_at)
 			 VALUES (?1, ?2, ?3, ?4, NULL, ?5)`
 		)

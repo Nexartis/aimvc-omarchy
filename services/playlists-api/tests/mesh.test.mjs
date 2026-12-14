@@ -97,28 +97,58 @@ test('signMeshLeaseV1 + verifyMeshLeaseAndPop enforces Ed25519 signature, PoP, a
 	assert.equal(expired.code, 'mesh_lease_expired');
 });
 
-test('validateRelayEnvelopeV1 enforces strict 5-key zero-metadata envelope and <=64 KiB cap', () => {
+test('validateRelayEnvelopeV1 enforces strict 5-key envelope, 8-key sealed_box, wire_digest, and <=64 KiB cap', async () => {
+	const box = {
+		schema: 'omarchy.sealed-box/v1',
+		v: 1,
+		suite: 'xwing-hkdf-sha256-aes256gcm',
+		recipient_kid: 'spk-1',
+		kem_ct_b64: 'AA==',
+		nonce_b64: 'BB==',
+		ciphertext_b64: 'CC==',
+		tag_b64: 'DD=='
+	};
+	const wireDigest = await sha256HexBytes(canonicalizeJson(box));
 	const valid = {
 		schema: RELAY_ENVELOPE_SCHEMA_V1,
 		v: 1,
 		recipient_kid: 'spk-1',
-		sealed_box: { schema: 'omarchy.sealed-box/v1', recipient_kid: 'spk-1', ciphertext_b64: 'AA==' },
-		wire_digest: 'c'.repeat(64)
+		sealed_box: box,
+		wire_digest: wireDigest
 	};
-	const ok = validateRelayEnvelopeV1(JSON.stringify(valid));
+	const ok = await validateRelayEnvelopeV1(JSON.stringify(valid));
 	assert.equal(ok.ok, true);
 
-	// Extra metadata key rejected fail-closed
-	const leaky = validateRelayEnvelopeV1(JSON.stringify({ ...valid, sender_did: 'did:key:leak' }));
+	// Forged wire_digest rejected
+	const forgedDigest = await validateRelayEnvelopeV1(JSON.stringify({ ...valid, wire_digest: 'c'.repeat(64) }));
+	assert.equal(forgedDigest.ok, false);
+	assert.equal(forgedDigest.code, 'wire_digest_mismatch');
+
+	// Smuggled metadata key inside sealed_box rejected
+	const smuggledBox = { ...box, sender_did: 'did:key:smuggle' };
+	const smuggled = await validateRelayEnvelopeV1(
+		JSON.stringify({
+			...valid,
+			sealed_box: smuggledBox,
+			wire_digest: await sha256HexBytes(canonicalizeJson(smuggledBox))
+		})
+	);
+	assert.equal(smuggled.ok, false);
+	assert.equal(smuggled.code, 'sealed_box_metadata_rejected');
+
+	// Extra metadata key on outer envelope rejected fail-closed
+	const leaky = await validateRelayEnvelopeV1(JSON.stringify({ ...valid, sender_did: 'did:key:leak' }));
 	assert.equal(leaky.ok, false);
 	assert.equal(leaky.code, 'metadata_leak_rejected');
 
 	// DID inside recipient_kid rejected
-	const didKid = validateRelayEnvelopeV1(
+	const didBox = { ...box, recipient_kid: 'did:key:zLeak' };
+	const didKid = await validateRelayEnvelopeV1(
 		JSON.stringify({
 			...valid,
 			recipient_kid: 'did:key:zLeak',
-			sealed_box: { schema: 'omarchy.sealed-box/v1', recipient_kid: 'did:key:zLeak' }
+			sealed_box: didBox,
+			wire_digest: await sha256HexBytes(canonicalizeJson(didBox))
 		})
 	);
 	assert.equal(didKid.ok, false);
@@ -128,7 +158,7 @@ test('validateRelayEnvelopeV1 enforces strict 5-key zero-metadata envelope and <
 	assert.equal(isOpaqueRecipientKid('spk-01_mac'), true);
 
 	// Oversized (>64 KiB) rejected
-	const huge = validateRelayEnvelopeV1('x'.repeat(MAX_RELAY_ENVELOPE_BYTES + 1));
+	const huge = await validateRelayEnvelopeV1('x'.repeat(MAX_RELAY_ENVELOPE_BYTES + 1));
 	assert.equal(huge.ok, false);
 	assert.equal(huge.code, 'envelope_too_large');
 	assert.equal(canonicalizeJson({ b: 1, a: 2 }), '{"a":2,"b":1}');
