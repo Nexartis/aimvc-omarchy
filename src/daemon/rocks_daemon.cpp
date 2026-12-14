@@ -949,6 +949,44 @@ void RocksDaemon::dispatchMcpRpcAsync(
     ctx.provenance = effectivePeer;
     ctx.callerPid = effectivePeer.pid;
     ctx.callerId = deriveCallerId(effectivePeer, effSess);
+    {
+        // Bind TaintLatch strictly to caller principal (verified PID/startTime or loopback bearer),
+        // NEVER to rotatable Mcp-Session-Id, so session rotation or 2026-07-28 stateless calls
+        // cannot reset taint. Never evict a tainted latch; fail closed if all 128 slots are tainted.
+        const QString latchKey = isLoopbackBearer
+                                     ? QStringLiteral("http-loopback-principal")
+                                     : (effectivePeer.verified
+                                            ? QStringLiteral("pid:%1:%2:%3")
+                                                  .arg(effectivePeer.uid)
+                                                  .arg(effectivePeer.pid)
+                                                  .arg(effectivePeer.startTimeTicks)
+                                            : ctx.callerId);
+        std::lock_guard<std::mutex> lock(m_sessionOwnersMutex);
+        auto it = m_sessionTaintLatches.find(latchKey);
+        if (it == m_sessionTaintLatches.end()) {
+            if (m_sessionTaintLatches.size() >= 128) {
+                bool evictedClean = false;
+                for (auto ev = m_sessionTaintLatches.begin(); ev != m_sessionTaintLatches.end(); ++ev) {
+                    if (ev.value() && !ev.value()->blocksPersistentMemoryWrite()) {
+                        m_sessionTaintLatches.erase(ev);
+                        evictedClean = true;
+                        break;
+                    }
+                }
+                if (!evictedClean) {
+                    auto failClosedLatch = std::make_shared<TaintLatch>(ContextTaintLevel::EphemeralRemote);
+                    ctx.taintLatch = failClosedLatch;
+                }
+            }
+            if (!ctx.taintLatch) {
+                auto latch = std::make_shared<TaintLatch>();
+                it = m_sessionTaintLatches.insert(latchKey, latch);
+                ctx.taintLatch = it.value();
+            }
+        } else {
+            ctx.taintLatch = it.value();
+        }
+    }
 
     if (!effSess.isEmpty()) {
         bool rejectedSession = false;
@@ -974,6 +1012,24 @@ void RocksDaemon::dispatchMcpRpcAsync(
     const QString toolName = params.value(QStringLiteral("name")).toString().trimmed();
     const QJsonObject toolArgs = params.value(QStringLiteral("arguments")).toObject();
     const QString callerId = ctx.callerId;
+    // Latch session TaintLatch synchronously PRE-DISPATCH whenever an open-world external
+    // read tool is invoked so concurrent/async calls cannot race past prompt-injection defenses.
+    if (method == QLatin1String("tools/call") && ctx.taintLatch) {
+        static const QSet<QString> kTaintingExternalTools{
+            QStringLiteral("bezz_search_sources"),
+            QStringLiteral("bezz_search_community_playlists"),
+            QStringLiteral("bezz_import_community_playlist"),
+            QStringLiteral("bezz_monitor_community_feed"),
+            QStringLiteral("bezz_expand_playlist"),
+            QStringLiteral("bezz_vault_pull"),
+        };
+        if (kTaintingExternalTools.contains(toolName)) {
+            ctx.taintLatch->observe(
+                ContextTaintLevel::EphemeralRemote,
+                toolName,
+                QStringLiteral("external:mcp-read"));
+        }
+    }
     using StopCb = std::stop_callback<std::function<void()>>;
     std::shared_ptr<StopCb> cancelBridge;
     const QString reqCancelKey = scopedMcpCancelKey(ctx, id);
@@ -998,7 +1054,7 @@ void RocksDaemon::dispatchMcpRpcAsync(
     m_mcpServer->handleJsonRpcAsync(
         request,
         ctx,
-        [self, method, toolName, toolArgs, callerId, isLoopbackBearer, cancelBridge, respond = std::move(respond)](const QJsonObject &resp) mutable {
+        [self, method, toolName, toolArgs, callerId, isLoopbackBearer, cancelBridge, taintLatch = ctx.taintLatch, respond = std::move(respond)](const QJsonObject &resp) mutable {
             cancelBridge.reset();
             if (self && method == QLatin1String("initialize") && !resp.contains(QStringLiteral("error"))) {
                 const QString newSid = resp.value(QStringLiteral("result"))
@@ -1013,8 +1069,9 @@ void RocksDaemon::dispatchMcpRpcAsync(
                     self->m_mcpSessionOwners.insert(newSid, owner);
                 }
             }
-            if (self && method == QLatin1String("tools/call"))
+            if (self && method == QLatin1String("tools/call")) {
                 self->recordMcpSideEffects(toolName, toolArgs, resp, callerId);
+            }
             if (respond)
                 respond(resp);
         },

@@ -35,12 +35,23 @@ bool isReadOnlyBezzTool(const QString &name) {
         QStringLiteral("bezz_get_state"),
         QStringLiteral("bezz_list_channels"),
         QStringLiteral("bezz_search_sources"),
+        QStringLiteral("bezz_search_library"),
         QStringLiteral("bezz_get_playlist"),
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
         QStringLiteral("bezz_list_cast_targets"),
+        QStringLiteral("bezz_vault_list"),
+        QStringLiteral("bezz_vault_transfers"),
+        QStringLiteral("bezz_playlist_link_status"),
     };
     return kReadOnly.contains(name);
+}
+
+bool isSensitiveReadBezzTool(const QString &name) {
+    return name == QLatin1String("bezz_search_library")
+           || name == QLatin1String("bezz_vault_list")
+           || name == QLatin1String("bezz_vault_transfers")
+           || name == QLatin1String("bezz_playlist_link_status");
 }
 
 bool isOpenWorldBezzTool(const QString &name) {
@@ -53,6 +64,12 @@ bool isOpenWorldBezzTool(const QString &name) {
         QStringLiteral("bezz_rate_community_playlist"),
         QStringLiteral("bezz_comment_community_playlist"),
         QStringLiteral("bezz_monitor_community_feed"),
+        QStringLiteral("bezz_vault_send"),
+        QStringLiteral("bezz_vault_pull"),
+        QStringLiteral("bezz_playlist_link_create"),
+        QStringLiteral("bezz_playlist_link_accept"),
+        QStringLiteral("bezz_playlist_link_sync"),
+        QStringLiteral("bezz_playlist_link_revoke"),
     };
     return kOpenWorld.contains(name);
 }
@@ -121,10 +138,18 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
         spec.description = obj.value(QStringLiteral("description")).toString();
         spec.inputSchema = obj.value(QStringLiteral("inputSchema")).toObject();
         spec.readOnlyHint = isReadOnlyBezzTool(name);
+        spec.sensitiveReadHint = isSensitiveReadBezzTool(name);
         spec.openWorldHint = isOpenWorldBezzTool(name);
         spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
-                                || name == QLatin1String("bezz_merge_playlists"));
-        spec.gateTier = (name == QLatin1String("bezz_remove_channel"))
+                                || name == QLatin1String("bezz_merge_playlists")
+                                || name == QLatin1String("bezz_playlist_link_revoke"));
+        spec.gateTier = (name == QLatin1String("bezz_remove_channel")
+                         || name == QLatin1String("bezz_vault_send")
+                         || name == QLatin1String("bezz_vault_pull")
+                         || name == QLatin1String("bezz_playlist_link_create")
+                         || name == QLatin1String("bezz_playlist_link_accept")
+                         || name == QLatin1String("bezz_playlist_link_sync")
+                         || name == QLatin1String("bezz_playlist_link_revoke"))
                             ? GateTier::ExceptionGate
                             : GateTier::AutoAllow;
 

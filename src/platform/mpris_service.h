@@ -62,6 +62,7 @@ private:
     AppIdentity m_identity;
     OmarchyKit::PlatformGui::MprisService m_kit;
     bool m_privacyRedacted = false;
+    bool m_lastWasPrivate = false;
     bool m_hasState = false;
     QString m_lastStatus = QStringLiteral("Stopped");
     QString m_lastTrackId;

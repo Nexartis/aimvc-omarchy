@@ -19,6 +19,8 @@ Item {
     property bool bottomDocked: false
     property string activeTab: "explorer" // "explorer" | "channels" | "bezz"
     property bool pinned: false
+    property bool showLinkedPlaylists: false
+    readonly property var linkedPlaylistsRef: (typeof linkedPlaylists !== "undefined" ? linkedPlaylists : null)
     property real rightOffset: 0
     property int drawerWidth: Math.min(372, Math.max(240, parent ? parent.width : 360))
 
@@ -1656,17 +1658,176 @@ Item {
                         }
 
                         Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            visible: root.linkedPlaylistsRef !== null
+                            implicitHeight: 24
+                            implicitWidth: lpToggleLbl.implicitWidth + 14
+                            radius: 7
+                            color: root.showLinkedPlaylists ? Qt.rgba(0.22, 0.91, 1.0, 0.20) : Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: root.showLinkedPlaylists ? "#38e8ff" : Qt.rgba(1, 1, 1, 0.08)
+
+                            Text {
+                                id: lpToggleLbl
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: qsTr("Linked (%1)").arg(root.linkedPlaylistsRef ? root.linkedPlaylistsRef.count : 0)
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 10
+                                font.weight: root.showLinkedPlaylists ? Font.Bold : Font.Medium
+                                color: root.showLinkedPlaylists ? "#38e8ff" : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.showLinkedPlaylists = !root.showLinkedPlaylists
+                            }
+                        }
                     }
 
                     SearchField {
                         id: vaultSearchField
+                        visible: !root.showLinkedPlaylists
                         Layout.fillWidth: true
                         iconName: "search"
                         placeholderText: qsTr("Filter local videos or projects...")
                         onTextChanged: vault.searchQuery = text
                     }
 
+                    // Linked Playlists Panel (One-Way & E2EE Shared Archives)
                     ListView {
+                        visible: root.showLinkedPlaylists
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 7
+                        clip: true
+                        model: root.linkedPlaylistsRef ? root.linkedPlaylistsRef.playlists : []
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
+
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: ListView.view.width
+                            implicitHeight: lpCol.implicitHeight + 16
+                            radius: 11
+                            color: Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: modelData.syncMode === "single_owner"
+                                          ? Qt.rgba(0.22, 0.91, 1.0, 0.35)
+                                          : Qt.rgba(1, 1, 1, 0.12)
+
+                            ColumnLayout {
+                                id: lpCol
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                spacing: 5
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: modelData.title
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Rectangle {
+                                        implicitHeight: 18
+                                        implicitWidth: lpModeLbl.implicitWidth + 10
+                                        radius: 5
+                                        color: Qt.rgba(0.22, 0.91, 1.0, 0.14)
+                                        Text {
+                                            id: lpModeLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: modelData.syncMode === "single_owner" ? qsTr("One-Way") : qsTr("Shared")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            color: "#38e8ff"
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: qsTr("%1/%2 local · rev %3 · epoch %4")
+                                              .arg(modelData.localItems)
+                                              .arg(modelData.totalItems)
+                                              .arg(modelData.revision)
+                                              .arg(modelData.epoch)
+                                    font.family: Tokens.monoFamily
+                                    font.pixelSize: 10
+                                    color: theme.secondaryText
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    Rectangle {
+                                        implicitHeight: 22
+                                        implicitWidth: dlAllLbl.implicitWidth + 12
+                                        radius: 6
+                                        color: Qt.rgba(0.22, 0.91, 1.0, 0.16)
+                                        border.width: 1
+                                        border.color: Qt.rgba(0.22, 0.91, 1.0, 0.40)
+
+                                        Text {
+                                            id: dlAllLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Download All")
+                                            font.family: Tokens.sansFamily
+                                            font.pixelSize: 10
+                                            color: "#38e8ff"
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.linkedPlaylistsRef.downloadAll(modelData.playlistId)
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        implicitHeight: 22
+                                        implicitWidth: fcLbl.implicitWidth + 12
+                                        radius: 6
+                                        color: Qt.rgba(1, 1, 1, 0.06)
+                                        border.width: 1
+                                        border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                                        Text {
+                                            id: fcLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Free Cache")
+                                            font.family: Tokens.sansFamily
+                                            font.pixelSize: 10
+                                            color: theme.secondaryText
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.linkedPlaylistsRef.freeLocalSpace(modelData.playlistId)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ListView {
+                        visible: !root.showLinkedPlaylists
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 7
@@ -1678,6 +1839,7 @@ Item {
                             required property var modelData
                             readonly property bool isPlayingThis: vault.activeVaultPath === modelData.vaultPath
                             readonly property bool isUploaded: !!modelData.isUploaded
+                            readonly property bool isSelectedForShare: vault.selectedPaths.indexOf(modelData.vaultPath) >= 0
                             width: ListView.view.width
                             implicitHeight: 96
                             radius: 11
@@ -1851,6 +2013,32 @@ Item {
 
                                     Rectangle {
                                         implicitHeight: 22
+                                        implicitWidth: selLbl.implicitWidth + 10
+                                        radius: 6
+                                        color: isSelectedForShare ? Qt.rgba(0.55, 0.36, 0.96, 0.28) : Qt.rgba(1, 1, 1, 0.06)
+                                        border.width: 1
+                                        border.color: isSelectedForShare ? "#a78bfa" : Qt.rgba(1, 1, 1, 0.14)
+
+                                        Text {
+                                            id: selLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: isSelectedForShare ? "☑" : "☐"
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            color: isSelectedForShare ? "#ddd6fe" : theme.secondaryText
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: vault.toggleSelect(modelData.vaultPath)
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        implicitHeight: 22
                                         implicitWidth: togLbl.implicitWidth + 10
                                         radius: 6
                                         color: Qt.rgba(1, 1, 1, 0.06)
@@ -1875,6 +2063,124 @@ Item {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Compact E2EE Share Vault Action Bar (Creator Cubi + Thread Mesh)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: shareVaultCol.implicitHeight + 14
+                        radius: 10
+                        color: Qt.rgba(0.55, 0.36, 0.96, 0.10)
+                        border.width: 1
+                        border.color: Qt.rgba(0.65, 0.54, 0.98, 0.32)
+
+                        ColumnLayout {
+                            id: shareVaultCol
+                            anchors.fill: parent
+                            anchors.margins: 7
+                            spacing: 5
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 26
+                                    radius: 7
+                                    color: (vault.selectedCount > 0 && !vault.shareVaultBusy)
+                                           ? Qt.rgba(0.55, 0.36, 0.96, 0.34)
+                                           : Qt.rgba(1, 1, 1, 0.05)
+                                    border.width: 1
+                                    border.color: (vault.selectedCount > 0 && !vault.shareVaultBusy)
+                                                  ? "#a78bfa"
+                                                  : Qt.rgba(1, 1, 1, 0.12)
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: vault.selectedCount > 0
+                                              ? qsTr("Send %1 to Cubi Vault (E2EE)").arg(vault.selectedCount)
+                                              : qsTr("Select items to Share Vault")
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        color: vault.selectedCount > 0 ? "#ede9fe" : theme.secondaryText
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: vault.selectedCount > 0 && !vault.shareVaultBusy
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: vault.shareSelectedToCubi("", "", "")
+                                    }
+                                }
+
+                                Rectangle {
+                                    implicitHeight: 26
+                                    implicitWidth: pullLbl.implicitWidth + 14
+                                    radius: 7
+                                    color: Qt.rgba(0.22, 0.91, 1.0, 0.14)
+                                    border.width: 1
+                                    border.color: Qt.rgba(0.22, 0.91, 1.0, 0.38)
+
+                                    Text {
+                                        id: pullLbl
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: qsTr("Pull")
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        color: "#38e8ff"
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: !vault.shareVaultBusy
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: vault.pullFromCubi("", "")
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: vault.selectedCount > 0
+                                    implicitHeight: 26
+                                    implicitWidth: clrLbl.implicitWidth + 12
+                                    radius: 7
+                                    color: Qt.rgba(1, 1, 1, 0.06)
+                                    border.width: 1
+                                    border.color: Qt.rgba(1, 1, 1, 0.14)
+
+                                    Text {
+                                        id: clrLbl
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: qsTr("Clear")
+                                        font.family: Tokens.sansFamily
+                                        font.pixelSize: 10
+                                        color: theme.secondaryText
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: vault.clearSelection()
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: vault.shareVaultStatus.length > 0 || vault.shareVaultError.length > 0
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: vault.shareVaultError.length > 0 ? vault.shareVaultError : vault.shareVaultStatus
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 9
+                                color: vault.shareVaultError.length > 0 ? "#fbbf24" : "#c4b5fd"
+                                elide: Text.ElideRight
                             }
                         }
                     }
