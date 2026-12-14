@@ -751,5 +751,15 @@
   "you@example.com": "dig@eksempel.dk",
   "• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.": "• Allerede i OCME? Indtast din e-mail for at godkende denne Omarchy-maskine én gang — din eksisterende konto og Creator DID forbliver uændrede.",
   "• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*": "• Ny i OCME? Ét klik aktiverer dit Open Commercial Media Ecosystem (OCME) Creator Pass & DID på musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org og cubicube.com — plus en 6-måneders Creator CubiCube®-prøveperiode + .link-domæne.*",
+  "Linked playlists unavailable": "Linkede playlister ikke tilgængelige",
+  "Linked playlist accepted (Metadata Only): %1": "Linket playliste accepteret (kun metadata): %1",
+  "Linked playlist link rejected: %1": "Linket playliste-link afvist: %1",
+  "Drop screening marker (note / pass / fix / reject)": "Indsæt screeningsmarkør (note / godkendt / ret / afvist)",
+  "Linked (%1)": "Linket (%1)",
+  "One-Way": "Envejs",
+  "Shared": "Delt",
+  "%1/%2 local · rev %3 · epoch %4": "%1/%2 lokal · rev %3 · epoke %4",
+  "Download All": "Download alle",
+  "Free Cache": "Frigør cache",
   "← Playing: %1": "← Playing: %1"
 }

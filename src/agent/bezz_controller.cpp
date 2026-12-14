@@ -14,6 +14,7 @@
 
 #include "backend.h"
 #include "cast/cast_manager.h"
+#include "linked_playlist_manager.h"
 #include "local_vault_manager.h"
 #include "daemon/rocks_daemon.h"
 #include "omarchy_kit/agent_mesh/agents_dir_projection.hpp"
@@ -21,10 +22,12 @@
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/core/fs_util.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
+#include "omarchy_kit/crypto/media_companion_wire.hpp"
 #include "omarchy_kit/crypto/pqc_primitives.hpp"
 #include "platform/fs_util.h"
 #include "platform/skin_manager.h"
 #include "playlist_codec.h"
+#include <QUuid>
 
 namespace {
 
@@ -160,12 +163,20 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     if (m_startServer && (m_mockHost || m_consent.isGranted()) && !m_daemonRunning && !m_daemonExternal)
         m_mcp.start();
 
-    m_meshPollTimer.setInterval(3000);
+    {
+        bool okMs = false;
+        const int envMs = qEnvironmentVariableIntValue("OMARCHY_ROCKS_MESH_POLL_MS", &okMs);
+        m_meshPollTimer.setInterval(okMs ? qBound(200, envMs, 60000) : 3000);
+    }
     connect(&m_meshPollTimer, &QTimer::timeout, this, [this] {
         if (m_daemonExternal
             || (!m_meshSocketPath.isEmpty() && QFileInfo::exists(m_meshSocketPath))
             || (!m_lockDir.isEmpty() && QFileInfo::exists(m_lockDir))) {
             refreshTrustState();
+            if (!m_meshSocketPath.isEmpty() && QFileInfo::exists(m_meshSocketPath)
+                && (m_vault || m_linkedPlaylists)) {
+                (void)processMeshVaultInbox();
+            }
         }
     });
     if (!m_mockHost)
@@ -370,6 +381,10 @@ void BezzController::setCastManager(CastManager *castManager) {
 
 void BezzController::setVaultManager(LocalVaultManager *vaultManager) {
     m_vault = vaultManager;
+}
+
+void BezzController::setLinkedPlaylistManager(LinkedPlaylistManager *linkedPlaylistManager) {
+    m_linkedPlaylists = linkedPlaylistManager;
 }
 
 void BezzController::setSkinManager(SkinManager *skinManager) {
@@ -1326,6 +1341,77 @@ QJsonArray BezzController::mcpToolSpecs() {
                                                            {QStringLiteral("description"), QStringLiteral("Creator Cubi domain ID")}}},
               {QStringLiteral("bundleId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
                                                        {QStringLiteral("description"), QStringLiteral("Optional specific bundle_id (vb_...) to pull")}}}}),
+        spec(QStringLiteral("bezz_vault_list"),
+             QStringLiteral("List and filter locally indexed Omarchy Vault videos (read-only) with SHA-256, project, duration, resolution, and OCME upload status so agents can curate clips before Share Vault transfers."),
+             {{QStringLiteral("filterMode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional filter: all, not_uploaded, or uploaded")}}},
+              {QStringLiteral("project"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"), QStringLiteral("Optional exact project slug filter (e.g. ocme-open-media-kit)")}}},
+              {QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                    {QStringLiteral("description"), QStringLiteral("Optional case-insensitive substring or SHA-256 prefix filter")}}},
+              {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                                    {QStringLiteral("description"), QStringLiteral("Maximum items to return (1-100, default 25)")}}}}),
+        spec(QStringLiteral("bezz_vault_transfers"),
+             QStringLiteral("Read-only snapshot of active and pending Share Vault / Linked Playlist chunked transfers, aggregate bytes, and Privacy Shield pause state."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional linked playlist_id (lp_...) filter")}}}}),
+        spec(QStringLiteral("bezz_playlist_link_status"),
+             QStringLiteral("List linked playlists, local/cloud hydration counts, and per-playlist local sync_settings (read-only)."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional linked playlist_id (lp_...) to inspect")}}}}),
+        spec(QStringLiteral("bezz_playlist_link_create"),
+             QStringLiteral("Create an E2EE linked playlist anchored to a Creator Cubi domain and X-Wing member kids. Requires clear Privacy Shield and explicit ExceptionGate approval."),
+             {{QStringLiteral("title"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                    {QStringLiteral("description"), QStringLiteral("Linked playlist title (1-200 chars)")}}},
+              {QStringLiteral("cubiDomainId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                           {QStringLiteral("description"), QStringLiteral("Creator Cubi domain ID")}}},
+              {QStringLiteral("memberKids"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional peer/collaborator device kids")},
+                                                         {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}}}},
+              {QStringLiteral("syncMode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                       {QStringLiteral("description"), QStringLiteral("Sync mode: single_owner, collaborative_append, or collaborative_full")}}}},
+             {QStringLiteral("title"), QStringLiteral("cubiDomainId")}),
+        spec(QStringLiteral("bezz_playlist_link_accept"),
+             QStringLiteral("Accept an E2EE linked playlist invitation or omarchy-rocks://linked-playlist/... link (defaults to metadata_only local sync). Requires clear Privacy Shield and ExceptionGate approval."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Linked playlist ID (lp_...)")}}},
+              {QStringLiteral("manifestBundleId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                               {QStringLiteral("description"), QStringLiteral("Optional manifest bundle ID (vb_...)")}}},
+              {QStringLiteral("cubiDomainId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                           {QStringLiteral("description"), QStringLiteral("Creator Cubi domain ID")}}},
+              {QStringLiteral("grantUrl"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                       {QStringLiteral("description"), QStringLiteral("Optional authenticated Cubi grant URL")}}}},
+             {QStringLiteral("playlistId"), QStringLiteral("cubiDomainId")}),
+        spec(QStringLiteral("bezz_playlist_link_sync"),
+             QStringLiteral("Trigger a linked playlist manifest sync and Smart Channel hydration pass. Requires clear Privacy Shield and ExceptionGate approval."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Linked playlist ID (lp_...)")}}}},
+             {QStringLiteral("playlistId")}),
+        spec(QStringLiteral("bezz_playlist_link_revoke"),
+             QStringLiteral("Revoke a linked playlist collaborator kid and rotate to epoch + 1. Requires clear Privacy Shield and ExceptionGate approval."),
+             {{QStringLiteral("playlistId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                         {QStringLiteral("description"), QStringLiteral("Linked playlist ID (lp_...)")}}},
+              {QStringLiteral("memberKid"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                        {QStringLiteral("description"), QStringLiteral("Collaborator device kid to revoke")}}}},
+             {QStringLiteral("playlistId"), QStringLiteral("memberKid")}),
+        spec(QStringLiteral("bezz_screening_mark"),
+             QStringLiteral("Drop a timestamped screening marker (omarchy.screening-marker/v1) on the active Vault or playlist video for studio review."),
+             {{QStringLiteral("verdict"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                      {QStringLiteral("description"), QStringLiteral("Marker verdict: approved, needs_fix, rejected, or note")}}},
+              {QStringLiteral("category"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                       {QStringLiteral("description"), QStringLiteral("Marker category: audio, visual, cut, pacing, metadata, legal, or general")}}},
+              {QStringLiteral("note"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                   {QStringLiteral("description"), QStringLiteral("Optional short note (<=2000 chars)")}}},
+              {QStringLiteral("timecodeMs"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional timecode in ms (defaults to live player position)")}}},
+              {QStringLiteral("rangeEndMs"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                                         {QStringLiteral("description"), QStringLiteral("Optional range end in ms (> timecodeMs)")}}},
+              {QStringLiteral("assetSha256"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                          {QStringLiteral("description"), QStringLiteral("Optional explicit 64-hex asset SHA-256")}}},
+              {QStringLiteral("targetStudioApp"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                              {QStringLiteral("description"), QStringLiteral("Optional studio target: open-creator-studio, dj-squircle-studio, or showrunner-media-studio")}}},
+              {QStringLiteral("cubicleThreadId"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                              {QStringLiteral("description"), QStringLiteral("Optional Cubicle thread ID")}}}}),
     };
 }
 
@@ -2195,6 +2281,106 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         };
     }
 
+    if (toolName == QStringLiteral("bezz_vault_list")) {
+        if (!m_vault)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
+        const int limit = args.contains(QStringLiteral("limit")) ? args.value(QStringLiteral("limit")).toInt(25) : 25;
+        return m_vault->queryVideosForMcp(
+            args.value(QStringLiteral("filterMode")).toString(),
+            args.value(QStringLiteral("project")).toString(),
+            args.value(QStringLiteral("query")).toString(),
+            limit);
+    }
+
+    if (toolName == QLatin1String("bezz_vault_transfers")) {
+        if (!m_linkedPlaylists)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        return m_linkedPlaylists->transferProgressSnapshot(args.value(QStringLiteral("playlistId")).toString());
+    }
+
+    if (toolName == QLatin1String("bezz_playlist_link_status")) {
+        if (!m_linkedPlaylists)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        return m_linkedPlaylists->playlistStatusForMcp(args.value(QStringLiteral("playlistId")).toString());
+    }
+
+    if (toolName == QLatin1String("bezz_playlist_link_create")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        if (!m_linkedPlaylists)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        if (m_privacyShieldActive || m_linkedPlaylists->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        QStringList kids;
+        for (const QJsonValue &v : args.value(QStringLiteral("memberKids")).toArray())
+            kids.append(v.toString());
+        return QJsonObject::fromVariantMap(m_linkedPlaylists->createLinkedPlaylist(
+            args.value(QStringLiteral("title")).toString(),
+            args.value(QStringLiteral("cubiDomainId")).toString(),
+            kids,
+            args.value(QStringLiteral("syncMode")).toString()));
+    }
+
+    if (toolName == QLatin1String("bezz_playlist_link_accept")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        if (!m_linkedPlaylists)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        if (m_privacyShieldActive || m_linkedPlaylists->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        QString bid = args.value(QStringLiteral("manifestBundleId")).toString().trimmed();
+        if (bid.isEmpty())
+            bid = QStringLiteral("vb_pending_sync");
+        return QJsonObject::fromVariantMap(m_linkedPlaylists->acceptLinkedPlaylist(
+            args.value(QStringLiteral("playlistId")).toString(),
+            bid,
+            args.value(QStringLiteral("cubiDomainId")).toString(),
+            args.value(QStringLiteral("grantUrl")).toString()));
+    }
+
+    if (toolName == QLatin1String("bezz_playlist_link_sync")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        if (!m_linkedPlaylists)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        if (m_privacyShieldActive || m_linkedPlaylists->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        return QJsonObject::fromVariantMap(m_linkedPlaylists->syncLinkedPlaylist(
+            args.value(QStringLiteral("playlistId")).toString()));
+    }
+
+    if (toolName == QLatin1String("bezz_playlist_link_revoke")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        if (!m_linkedPlaylists)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("linked_playlists_unavailable")}};
+        if (m_privacyShieldActive || m_linkedPlaylists->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        return QJsonObject::fromVariantMap(m_linkedPlaylists->revokeMember(
+            args.value(QStringLiteral("playlistId")).toString(),
+            args.value(QStringLiteral("memberKid")).toString()));
+    }
+
+    if (toolName == QLatin1String("bezz_screening_mark")) {
+        if (!allowSafeWrite())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
+        const qint64 tc = args.contains(QStringLiteral("timecodeMs"))
+                              ? args.value(QStringLiteral("timecodeMs")).toInteger(-1)
+                              : -1;
+        const qint64 re = args.contains(QStringLiteral("rangeEndMs"))
+                              ? args.value(QStringLiteral("rangeEndMs")).toInteger(-1)
+                              : -1;
+        return QJsonObject::fromVariantMap(dropScreeningMarker(
+            args.value(QStringLiteral("verdict")).toString(),
+            args.contains(QStringLiteral("category")) ? args.value(QStringLiteral("category")).toString() : QStringLiteral("general"),
+            args.value(QStringLiteral("note")).toString(),
+            re,
+            args.value(QStringLiteral("targetStudioApp")).toString(),
+            args.value(QStringLiteral("cubicleThreadId")).toString(),
+            args.value(QStringLiteral("assetSha256")).toString(),
+            tc));
+    }
+
     if (toolName == QStringLiteral("bezz_vault_send")) {
         if (!allowSafeWrite())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
@@ -2208,7 +2394,12 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         if (!pathsArr.isEmpty()) {
             m_vault->clearSelection();
             for (const QJsonValue &pv : pathsArr) {
-                const QString p = pv.toString().trimmed();
+                QString p = pv.toString().trimmed();
+                if (p.startsWith(QStringLiteral("vault_ref:"))) {
+                    const auto resolved = m_vault->resolveOpaqueContentRef(p);
+                    if (resolved.has_value())
+                        p = resolved->value(QStringLiteral("vaultPath")).toString().trimmed();
+                }
                 if (m_vault->isSelected(p))
                     continue;
                 const int beforeCount = m_vault->selectedCount();
@@ -2429,9 +2620,15 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
         QStringLiteral("bezz_list_cast_targets"),
+        QStringLiteral("bezz_vault_list"),
+        QStringLiteral("bezz_vault_transfers"),
+        QStringLiteral("bezz_playlist_link_status"),
     };
     static const QSet<QString> kSensitiveRead{
         QStringLiteral("bezz_search_library"),
+        QStringLiteral("bezz_vault_list"),
+        QStringLiteral("bezz_vault_transfers"),
+        QStringLiteral("bezz_playlist_link_status"),
     };
     static const QSet<QString> kOpenWorld{
         QStringLiteral("bezz_search_sources"),
@@ -2444,6 +2641,10 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         QStringLiteral("bezz_monitor_community_feed"),
         QStringLiteral("bezz_vault_send"),
         QStringLiteral("bezz_vault_pull"),
+        QStringLiteral("bezz_playlist_link_create"),
+        QStringLiteral("bezz_playlist_link_accept"),
+        QStringLiteral("bezz_playlist_link_sync"),
+        QStringLiteral("bezz_playlist_link_revoke"),
     };
 
     auto formatAsyncPayload = [](const QJsonObject &payload, bool isError) -> QJsonObject {
@@ -2474,10 +2675,15 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         spec.sensitiveReadHint = kSensitiveRead.contains(name);
         spec.openWorldHint = kOpenWorld.contains(name);
         spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
-                                || name == QLatin1String("bezz_merge_playlists"));
+                                || name == QLatin1String("bezz_merge_playlists")
+                                || name == QLatin1String("bezz_playlist_link_revoke"));
         spec.gateTier = (name == QLatin1String("bezz_remove_channel")
                          || name == QLatin1String("bezz_vault_send")
-                         || name == QLatin1String("bezz_vault_pull"))
+                         || name == QLatin1String("bezz_vault_pull")
+                         || name == QLatin1String("bezz_playlist_link_create")
+                         || name == QLatin1String("bezz_playlist_link_accept")
+                         || name == QLatin1String("bezz_playlist_link_sync")
+                         || name == QLatin1String("bezz_playlist_link_revoke"))
                             ? GateTier::ExceptionGate
                             : GateTier::AutoAllow;
 
@@ -2650,6 +2856,33 @@ OmarchyKit::AgentMesh::AcpServer::PromptHandler BezzController::createAcpPromptH
                 promptText += obj.value(QStringLiteral("text")).toString();
         }
         const QString clean = promptText.trimmed();
+        if (clean.startsWith(QLatin1Char('{'))) {
+            QJsonParseError perr {};
+            const QJsonDocument pdoc = QJsonDocument::fromJson(clean.toUtf8(), &perr);
+            if (perr.error == QJsonParseError::NoError && pdoc.isObject()) {
+                const QJsonObject intent = pdoc.object();
+                if (intent.value(QStringLiteral("schema")).toString() == QLatin1String("omarchy.a2a-vault-intent/v1")) {
+                    const QString act = intent.value(QStringLiteral("action")).toString().trimmed();
+                    const bool isReadOnlyIntent = (act == QLatin1String("vault.list")
+                                                   || act == QLatin1String("playlist.link.status"));
+                    if (!isReadOnlyIntent
+                        && (session.mode == QLatin1String("observe") || !self->allowSafeWrite())) {
+                        const QJsonObject denied{
+                            {QStringLiteral("ok"), false},
+                            {QStringLiteral("action"), act},
+                            {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")},
+                        };
+                        emitChunk(QString::fromUtf8(QJsonDocument(denied).toJson(QJsonDocument::Compact)));
+                        finish(true, QStringLiteral("end_turn"));
+                        return;
+                    }
+                    const QJsonObject res = self->handleA2aVaultIntent(intent, /*fromRemoteMesh=*/false);
+                    emitChunk(QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact)));
+                    finish(true, QStringLiteral("end_turn"));
+                    return;
+                }
+            }
+        }
         if (clean.contains(QLatin1String("[request_permission]"))) {
             const QJsonObject toolCall{
                 {QStringLiteral("toolCallId"), QStringLiteral("acp_tc_perm_1")},
@@ -2713,7 +2946,12 @@ QJsonObject BezzController::executeDeferredGateTool(const QString &toolName, con
         }
         return {{QStringLiteral("ok"), ok}, {QStringLiteral("sourceChannelId"), srcId}, {QStringLiteral("targetChannelId"), dstId}};
     }
-    if (toolName == QLatin1String("bezz_vault_send") || toolName == QLatin1String("bezz_vault_pull")) {
+    if (toolName == QLatin1String("bezz_vault_send")
+        || toolName == QLatin1String("bezz_vault_pull")
+        || toolName == QLatin1String("bezz_playlist_link_create")
+        || toolName == QLatin1String("bezz_playlist_link_accept")
+        || toolName == QLatin1String("bezz_playlist_link_sync")
+        || toolName == QLatin1String("bezz_playlist_link_revoke")) {
         return invokeMcpTool(toolName, args);
     }
     return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("unsupported_gate_tool")}};
@@ -3559,4 +3797,512 @@ bool BezzController::respondElicitation(const QString &elicitationId, const QStr
     m_pendingElicitation.clear();
     emit pendingElicitationChanged();
     return true;
+}
+
+QVariantMap BezzController::dropScreeningMarker(const QString &verdict,
+                                                const QString &category,
+                                                const QString &note,
+                                                qint64 rangeEndMs,
+                                                const QString &targetStudioApp,
+                                                const QString &cubicleThreadId,
+                                                const QString &assetSha256,
+                                                qint64 timecodeMs) {
+    if (!m_vault) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("vault_unavailable")},
+        };
+    }
+
+    QString resolvedSha = assetSha256.trimmed().toLower();
+    if (resolvedSha.isEmpty() && !m_vault->activeVaultPath().isEmpty()) {
+        resolvedSha = m_vault->resolveSha256ByVaultPath(m_vault->activeVaultPath());
+    }
+
+    static const QRegularExpression kHex64Re(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+    if (!kHex64Re.match(resolvedSha).hasMatch()) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("missing_or_invalid_asset_sha256")},
+        };
+    }
+
+    const qint64 effectiveTimecodeMs = (timecodeMs >= 0)
+                                           ? timecodeMs
+                                           : (m_backend ? qMax<qint64>(0, m_backend->mediaPositionMs()) : 0);
+    OmarchyKit::Crypto::ScreeningMarkerV1 marker;
+    marker.markerId = QStringLiteral("sm_") + QString::fromLatin1(OmarchyKit::Crypto::randomBytes(12).toHex());
+    marker.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    marker.authorKid = (m_linkedPlaylists && !m_linkedPlaylists->localDeviceKid().isEmpty())
+                           ? m_linkedPlaylists->localDeviceKid()
+                           : QStringLiteral("local-bezz");
+    marker.assetSha256 = resolvedSha;
+    marker.timecodeMs = effectiveTimecodeMs;
+    if (rangeEndMs > effectiveTimecodeMs)
+        marker.rangeEndMs = rangeEndMs;
+    marker.category = category.trimmed().isEmpty() ? QStringLiteral("general") : category.trimmed().toLower();
+    marker.verdict = verdict.trimmed().isEmpty() ? QStringLiteral("note") : verdict.trimmed().toLower();
+    marker.note = note.trimmed();
+    if (!targetStudioApp.trimmed().isEmpty())
+        marker.targetStudioApp = targetStudioApp.trimmed();
+    if (!cubicleThreadId.trimmed().isEmpty())
+        marker.cubicleThreadId = cubicleThreadId.trimmed();
+
+    QString err;
+    const auto validated = OmarchyKit::Crypto::ScreeningMarkerV1::fromJson(marker.toJson(), &err);
+    if (!validated.has_value()) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), err.isEmpty() ? QStringLiteral("invalid_screening_marker") : err},
+        };
+    }
+
+    const QString markersDir = QDir(m_vault->vaultRootPath()).filePath(QStringLiteral("screening-markers"));
+    if (!QDir().mkpath(markersDir)) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("failed_to_create_markers_dir")},
+        };
+    }
+    const QString markerPath = QDir(markersDir).filePath(validated->markerId + QStringLiteral(".json"));
+    const QByteArray jsonBytes = QJsonDocument(validated->toJson()).toJson(QJsonDocument::Indented);
+    if (!OmarchyKit::Core::FsUtil::writeAtomicFile(markerPath, jsonBytes, /*executable=*/false, &err)) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), err.isEmpty() ? QStringLiteral("failed_to_write_marker") : err},
+        };
+    }
+
+    return {
+        {QStringLiteral("ok"), true},
+        {QStringLiteral("markerId"), validated->markerId},
+        {QStringLiteral("assetSha256"), validated->assetSha256},
+        {QStringLiteral("marker"), validated->toJson().toVariantMap()},
+    };
+}
+
+QJsonObject BezzController::handleA2aVaultIntent(const QJsonObject &intent, bool fromRemoteMesh) {
+    if (intent.value(QStringLiteral("schema")).toString() != QLatin1String("omarchy.a2a-vault-intent/v1")) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("invalid_a2a_vault_intent_schema")},
+        };
+    }
+    if (!m_vault || !m_linkedPlaylists) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("error"), QStringLiteral("vault_or_linked_playlists_unavailable")},
+        };
+    }
+
+    const QString action = intent.value(QStringLiteral("action")).toString().trimmed();
+    // SECURITY: Remote Thread Mesh peers MUST NEVER remotely trigger local private library dumps,
+    // encrypt/upload local private videos to attacker-supplied Vault URLs, revoke local members,
+    // or force allow_loopback=true SSRF against localhost services without operator approval.
+    if (fromRemoteMesh) {
+        if (action == QLatin1String("vault.list")
+            || action == QLatin1String("playlist.link.propose_one_way")
+            || action == QLatin1String("playlist.link.add_items")
+            || action == QLatin1String("playlist.link.revoke")) {
+            return {
+                {QStringLiteral("ok"), false},
+                {QStringLiteral("action"), action},
+                {QStringLiteral("error"), QStringLiteral("remote_mesh_approval_required")},
+            };
+        }
+    }
+    const bool allowLoopbackPolicy = !fromRemoteMesh
+                                     || qEnvironmentVariableIntValue("OMARCHY_ALLOW_TEST_MESH_LOOPBACK") == 1;
+    const bool privacyBlocked = m_privacyShieldActive
+                                || m_vault->isPrivacyShieldBlockingEgress()
+                                || m_linkedPlaylists->isPrivacyShieldBlockingEgress();
+    const auto *signer = activeSigner();
+    const QString myDid = (signer && signer->isValid() && !signer->signerDid().isEmpty())
+                              ? signer->signerDid()
+                              : QStringLiteral("did:omarchy:bezz:curator");
+
+    auto attachIdentity = [&](QJsonObject &out) {
+        out.insert(QStringLiteral("device_kid"), m_linkedPlaylists->localDeviceKid());
+        out.insert(QStringLiteral("ed25519_pub_b64"), m_linkedPlaylists->localEd25519PubB64());
+        out.insert(QStringLiteral("xwing_pub_b64"), m_linkedPlaylists->localXWingPubB64());
+        out.insert(QStringLiteral("signer_did"), myDid);
+    };
+
+    if (action == QLatin1String("playlist.link.status")) {
+        QJsonObject res = m_linkedPlaylists->playlistStatusForMcp(
+            intent.value(QStringLiteral("playlist_id")).toString(
+                intent.value(QStringLiteral("playlistId")).toString()));
+        res.insert(QStringLiteral("action"), action);
+        attachIdentity(res);
+        return res;
+    }
+
+    if (privacyBlocked) {
+        return {
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("action"), action},
+            {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")},
+        };
+    }
+
+    if (action == QLatin1String("vault.list")) {
+        const int limit = intent.contains(QStringLiteral("limit")) ? intent.value(QStringLiteral("limit")).toInt(25) : 25;
+        QJsonObject res = m_vault->queryVideosForMcp(
+            intent.value(QStringLiteral("filterMode")).toString(),
+            intent.value(QStringLiteral("project")).toString(),
+            intent.value(QStringLiteral("query")).toString(),
+            limit);
+        res.insert(QStringLiteral("action"), action);
+        attachIdentity(res);
+        return res;
+    }
+
+    if (action == QLatin1String("playlist.link.propose_one_way")) {
+        const QString title = intent.value(QStringLiteral("title")).toString().trimmed();
+        const QString cubiDomain = intent.value(QStringLiteral("cubi_domain")).toString(
+            intent.value(QStringLiteral("cubiDomain")).toString());
+        const QString domainId = intent.value(QStringLiteral("domain_id")).toString(
+            intent.value(QStringLiteral("cubiDomainId")).toString(QStringLiteral("dom_local_sync")));
+        const QString syncMode = intent.value(QStringLiteral("sync_mode")).toString(
+            intent.value(QStringLiteral("syncMode")).toString(QStringLiteral("single_owner")));
+        const QString playlistIdOverride = intent.value(QStringLiteral("playlist_id")).toString(
+            intent.value(QStringLiteral("playlistId")).toString()).trimmed();
+
+        QJsonArray viewers = intent.value(QStringLiteral("viewer_members")).toArray();
+        if (viewers.isEmpty())
+            viewers = intent.value(QStringLiteral("viewers")).toArray();
+        const QString singleViewerKid = intent.value(QStringLiteral("viewer_kid")).toString().trimmed();
+        if (!singleViewerKid.isEmpty()) {
+            viewers.append(QJsonObject{
+                {QStringLiteral("kid"), singleViewerKid},
+                {QStringLiteral("ed25519_pub_b64"), intent.value(QStringLiteral("viewer_ed25519_pub_b64")).toString().trimmed()},
+                {QStringLiteral("xwing_pub_b64"), intent.value(QStringLiteral("viewer_xwing_pub_b64")).toString().trimmed()},
+                {QStringLiteral("display_name"), intent.value(QStringLiteral("viewer_display_name")).toString(singleViewerKid)},
+            });
+        }
+
+        const QVariantMap createRes = m_linkedPlaylists->createOneWayPlaylistWithMembers(
+            title, cubiDomain, domainId, viewers, syncMode, playlistIdOverride);
+        if (!createRes.value(QStringLiteral("ok")).toBool()) {
+            QJsonObject errObj = QJsonObject::fromVariantMap(createRes);
+            errObj.insert(QStringLiteral("action"), action);
+            return errObj;
+        }
+
+        const QString pid = createRes.value(QStringLiteral("playlistId")).toString();
+        QStringList itemRefs;
+        const QJsonArray itemsArr = intent.contains(QStringLiteral("items"))
+                                        ? intent.value(QStringLiteral("items")).toArray()
+                                        : intent.value(QStringLiteral("refs")).toArray();
+        for (const QJsonValue &iv : itemsArr) {
+            if (iv.isString()) {
+                const QString s = iv.toString().trimmed();
+                if (!s.isEmpty())
+                    itemRefs.append(s);
+            } else if (iv.isObject()) {
+                const QJsonObject io = iv.toObject();
+                const QString ref = io.value(QStringLiteral("content_ref")).toString(
+                    io.value(QStringLiteral("sha256")).toString()).trimmed();
+                if (!ref.isEmpty())
+                    itemRefs.append(ref);
+            }
+        }
+
+        const QString vaultUrl = intent.value(QStringLiteral("vault_url")).toString(
+            intent.value(QStringLiteral("vaultUrl")).toString());
+        const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
+            intent.value(QStringLiteral("vaultScope")).toString());
+        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
+            intent.value(QStringLiteral("allowLoopback")).toBool(false));
+
+        QJsonObject out = QJsonObject::fromVariantMap(createRes);
+        out.insert(QStringLiteral("action"), action);
+        if (!itemRefs.isEmpty()) {
+            const QVariantMap addRes = m_linkedPlaylists->addVaultItemsToPlaylist(
+                pid, itemRefs, vaultUrl, vaultScope, allowLoopback);
+            if (!addRes.value(QStringLiteral("ok")).toBool()) {
+                QJsonObject errObj = QJsonObject::fromVariantMap(addRes);
+                errObj.insert(QStringLiteral("action"), action);
+                errObj.insert(QStringLiteral("playlistId"), pid);
+                return errObj;
+            }
+            out = QJsonObject::fromVariantMap(addRes);
+            out.insert(QStringLiteral("action"), action);
+        }
+
+        out.remove(QStringLiteral("signedManifest"));
+        out.insert(QStringLiteral("playlist_id"), pid);
+        out.insert(QStringLiteral("smart_channel_id"), QStringLiteral("smart-linked-") + pid);
+        out.insert(QStringLiteral("author_kid"), m_linkedPlaylists->localDeviceKid());
+        out.insert(QStringLiteral("author_ed25519_pub_b64"), m_linkedPlaylists->localEd25519PubB64());
+        out.insert(QStringLiteral("signed_manifest"), m_linkedPlaylists->signedManifestEnvelopeFor(pid));
+        QString bundleId;
+        QString grantUrl;
+        if (!vaultUrl.trimmed().isEmpty()) {
+            const QString recipientPub = intent.value(QStringLiteral("viewer_xwing_pub_b64")).toString().trimmed();
+            QString pubErr;
+            const QJsonObject ptr = m_linkedPlaylists->publishSignedManifestToVault(
+                pid, recipientPub, vaultUrl, vaultScope, allowLoopback, &pubErr);
+            if (ptr.isEmpty()) {
+                return {
+                    {QStringLiteral("ok"), false},
+                    {QStringLiteral("action"), action},
+                    {QStringLiteral("playlist_id"), pid},
+                    {QStringLiteral("error"), pubErr.isEmpty() ? QStringLiteral("manifest_publish_failed") : pubErr},
+                };
+            }
+            bundleId = ptr.value(QStringLiteral("bundle_id")).toString();
+            grantUrl = ptr.value(QStringLiteral("grant_url")).toString();
+            out.insert(QStringLiteral("manifest_pointer"), ptr);
+        }
+        out.insert(QStringLiteral("ping"), m_linkedPlaylists->buildPingFor(pid, bundleId, grantUrl));
+        return out;
+    }
+
+    if (action == QLatin1String("playlist.link.add_items")) {
+        const QString pid = intent.value(QStringLiteral("playlist_id")).toString(
+            intent.value(QStringLiteral("playlistId")).toString()).trimmed();
+        QStringList itemRefs;
+        const QJsonArray itemsArr = intent.contains(QStringLiteral("items"))
+                                        ? intent.value(QStringLiteral("items")).toArray()
+                                        : intent.value(QStringLiteral("refs")).toArray();
+        for (const QJsonValue &iv : itemsArr) {
+            const QString s = iv.isString() ? iv.toString().trimmed()
+                                            : iv.toObject().value(QStringLiteral("content_ref")).toString(
+                                                  iv.toObject().value(QStringLiteral("sha256")).toString()).trimmed();
+            if (!s.isEmpty())
+                itemRefs.append(s);
+        }
+        const QString vaultUrl = intent.value(QStringLiteral("vault_url")).toString(
+            intent.value(QStringLiteral("vaultUrl")).toString());
+        const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
+            intent.value(QStringLiteral("vaultScope")).toString());
+        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
+            intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const QVariantMap addRes = m_linkedPlaylists->addVaultItemsToPlaylist(
+            pid, itemRefs, vaultUrl, vaultScope, allowLoopback);
+        QJsonObject out = QJsonObject::fromVariantMap(addRes);
+        out.insert(QStringLiteral("action"), action);
+        out.insert(QStringLiteral("playlist_id"), pid);
+        if (addRes.value(QStringLiteral("ok")).toBool()) {
+            out.insert(QStringLiteral("author_kid"), m_linkedPlaylists->localDeviceKid());
+            out.insert(QStringLiteral("author_ed25519_pub_b64"), m_linkedPlaylists->localEd25519PubB64());
+            out.insert(QStringLiteral("signed_manifest"), m_linkedPlaylists->signedManifestEnvelopeFor(pid));
+            QString bundleId;
+            QString grantUrl;
+            if (!vaultUrl.trimmed().isEmpty()) {
+                const QString recipientPub = intent.value(QStringLiteral("viewer_xwing_pub_b64")).toString().trimmed();
+                QString pubErr;
+                const QJsonObject ptr = m_linkedPlaylists->publishSignedManifestToVault(
+                    pid, recipientPub, vaultUrl, vaultScope, allowLoopback, &pubErr);
+                if (ptr.isEmpty()) {
+                    return {
+                        {QStringLiteral("ok"), false},
+                        {QStringLiteral("action"), action},
+                        {QStringLiteral("playlist_id"), pid},
+                        {QStringLiteral("error"), pubErr.isEmpty() ? QStringLiteral("manifest_publish_failed") : pubErr},
+                    };
+                }
+                bundleId = ptr.value(QStringLiteral("bundle_id")).toString();
+                grantUrl = ptr.value(QStringLiteral("grant_url")).toString();
+                out.insert(QStringLiteral("manifest_pointer"), ptr);
+            }
+            out.insert(QStringLiteral("ping"), m_linkedPlaylists->buildPingFor(pid, bundleId, grantUrl));
+        }
+        return out;
+    }
+
+    if (action == QLatin1String("playlist.link.accept")
+        || action == QLatin1String("playlist.link.sync")
+        || action == QLatin1String("playlist.link.ping")) {
+        const QJsonObject signedEnvelope = intent.value(QStringLiteral("signed_manifest")).toObject();
+        const QJsonObject manifestPointer = intent.value(QStringLiteral("manifest_pointer")).toObject();
+        const QString vaultUrl = intent.value(QStringLiteral("vault_url")).toString(
+            intent.value(QStringLiteral("vaultUrl")).toString());
+        const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
+            intent.value(QStringLiteral("vaultScope")).toString());
+        const bool allowLoopback = allowLoopbackPolicy
+                                   && intent.value(QStringLiteral("allow_loopback")).toBool(
+                                       intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const bool pullBlobsNow = !fromRemoteMesh && intent.value(QStringLiteral("pull_blobs")).toBool(true);
+        const QString pinnedAuthorPub = intent.value(QStringLiteral("author_ed25519_pub_b64")).toString(
+            intent.value(QStringLiteral("pinnedAuthorPubB64")).toString()).trimmed();
+
+        QVariantMap resMap;
+        if (!signedEnvelope.isEmpty()) {
+            resMap = m_linkedPlaylists->acceptOrSyncSignedManifest(
+                signedEnvelope, pinnedAuthorPub, vaultUrl, vaultScope, allowLoopback, pullBlobsNow);
+        } else if (!manifestPointer.isEmpty()) {
+            resMap = m_linkedPlaylists->pullAndAcceptManifestPointer(
+                manifestPointer, pinnedAuthorPub, vaultUrl, vaultScope, allowLoopback, pullBlobsNow);
+        } else {
+            const QString pid = intent.value(QStringLiteral("playlist_id")).toString(
+                intent.value(QStringLiteral("playlistId")).toString()).trimmed();
+            if (action == QLatin1String("playlist.link.accept")) {
+                resMap = m_linkedPlaylists->acceptLinkedPlaylist(
+                    pid,
+                    intent.value(QStringLiteral("manifest_bundle_id")).toString(
+                        intent.value(QStringLiteral("manifestBundleId")).toString(QStringLiteral("vb_pending_sync"))),
+                    intent.value(QStringLiteral("domain_id")).toString(
+                        intent.value(QStringLiteral("cubiDomainId")).toString()),
+                    intent.value(QStringLiteral("grant_url")).toString(
+                        intent.value(QStringLiteral("grantUrl")).toString()));
+            } else {
+                resMap = m_linkedPlaylists->syncLinkedPlaylist(pid);
+            }
+        }
+        QJsonObject out = QJsonObject::fromVariantMap(resMap);
+        out.insert(QStringLiteral("action"), action);
+        const QString pid = out.value(QStringLiteral("playlistId")).toString(
+            intent.value(QStringLiteral("playlist_id")).toString()).trimmed();
+        if (!pid.isEmpty()) {
+            out.insert(QStringLiteral("playlist_id"), pid);
+            out.insert(QStringLiteral("smart_channel_id"), QStringLiteral("smart-linked-") + pid);
+        }
+        return out;
+    }
+
+    if (action == QLatin1String("playlist.link.revoke")) {
+        const QString pid = intent.value(QStringLiteral("playlist_id")).toString(
+            intent.value(QStringLiteral("playlistId")).toString()).trimmed();
+        const QString memberKid = intent.value(QStringLiteral("member_kid")).toString(
+            intent.value(QStringLiteral("memberKid")).toString()).trimmed();
+        const QString vaultUrl = intent.value(QStringLiteral("vault_url")).toString(
+            intent.value(QStringLiteral("vaultUrl")).toString());
+        const QString vaultScope = intent.value(QStringLiteral("vault_scope")).toString(
+            intent.value(QStringLiteral("vaultScope")).toString());
+        const bool allowLoopback = intent.value(QStringLiteral("allow_loopback")).toBool(
+            intent.value(QStringLiteral("allowLoopback")).toBool(false));
+        const QVariantMap resMap = m_linkedPlaylists->revokeMember(pid, memberKid);
+        QJsonObject out = QJsonObject::fromVariantMap(resMap);
+        out.insert(QStringLiteral("action"), action);
+        out.insert(QStringLiteral("playlist_id"), pid);
+        if (resMap.value(QStringLiteral("ok")).toBool()) {
+            out.insert(QStringLiteral("author_kid"), m_linkedPlaylists->localDeviceKid());
+            out.insert(QStringLiteral("author_ed25519_pub_b64"), m_linkedPlaylists->localEd25519PubB64());
+            out.insert(QStringLiteral("signed_manifest"), m_linkedPlaylists->signedManifestEnvelopeFor(pid));
+            if (!vaultUrl.trimmed().isEmpty()) {
+                QString pubErr;
+                const QJsonObject ptr = m_linkedPlaylists->publishSignedManifestToVault(
+                    pid, {}, vaultUrl, vaultScope, allowLoopback, &pubErr);
+                if (!ptr.isEmpty())
+                    out.insert(QStringLiteral("manifest_pointer"), ptr);
+            }
+        }
+        return out;
+    }
+
+    return {
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("action"), action},
+        {QStringLiteral("error"), QStringLiteral("unsupported_a2a_vault_intent_action")},
+    };
+}
+
+int BezzController::processMeshVaultInbox() {
+    if (m_meshSocketPath.isEmpty() || !m_linkedPlaylists || !m_vault)
+        return 0;
+
+    OmarchyKit::AgentMesh::MeshClient client(m_meshSocketPath);
+    QString err;
+    const QJsonObject pollResp = client.meshPoll(
+        QJsonObject{
+            {QStringLiteral("only_pending"), true},
+            {QStringLiteral("limit"), 50},
+        },
+        400,
+        &err);
+    if (pollResp.contains(QStringLiteral("error")))
+        return 0;
+
+    const QJsonArray messages = pollResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("messages")).toArray();
+    if (messages.isEmpty())
+        return 0;
+
+    const auto *signer = activeSigner();
+    const QString myDid = (signer && signer->isValid() && !signer->signerDid().isEmpty())
+                              ? signer->signerDid()
+                              : QStringLiteral("did:omarchy:bezz:curator");
+    int processed = 0;
+
+    for (const QJsonValue &mv : messages) {
+        const QJsonObject msg = mv.toObject();
+        const QString msgId = msg.value(QStringLiteral("message_id")).toString().trimmed();
+        if (msgId.isEmpty())
+            continue;
+
+        const QString senderDid = msg.value(QStringLiteral("sender_did")).toString().trimmed();
+        if (!senderDid.isEmpty() && senderDid == myDid)
+            continue;
+
+        const QString recipientDid = msg.value(QStringLiteral("recipient_did")).toString().trimmed();
+        if (!recipientDid.isEmpty()
+            && recipientDid != myDid
+            && recipientDid != QLatin1String("bezz")
+            && recipientDid != QLatin1String("did:omarchy:bezz:curator")
+            && recipientDid != QLatin1String("*")
+            && recipientDid != m_linkedPlaylists->localDeviceKid()) {
+            continue;
+        }
+
+        const QJsonObject payload = msg.value(QStringLiteral("payload")).toObject();
+        const QString topic = payload.value(QStringLiteral("topic")).toString().trimmed();
+        if (topic == QLatin1String("a2a.vault.reply"))
+            continue;
+
+        const QString bodyText = payload.value(QStringLiteral("body")).toString().trimmed();
+        if (!bodyText.startsWith(QLatin1Char('{')))
+            continue;
+
+        QJsonParseError perr {};
+        const QJsonDocument doc = QJsonDocument::fromJson(bodyText.toUtf8(), &perr);
+        if (perr.error != QJsonParseError::NoError || !doc.isObject())
+            continue;
+
+        const QJsonObject intent = doc.object();
+        if (intent.value(QStringLiteral("schema")).toString() != QLatin1String("omarchy.a2a-vault-intent/v1"))
+            continue;
+        if (intent.value(QStringLiteral("role")).toString() == QLatin1String("reply"))
+            continue;
+
+        QJsonObject reply = handleA2aVaultIntent(intent, /*fromRemoteMesh=*/true);
+        reply.remove(QStringLiteral("signedManifest"));
+        reply.insert(QStringLiteral("schema"), QStringLiteral("omarchy.a2a-vault-intent/v1"));
+        reply.insert(QStringLiteral("role"), QStringLiteral("reply"));
+        reply.insert(QStringLiteral("in_reply_to"), msgId);
+        if (intent.contains(QStringLiteral("request_id")))
+            reply.insert(QStringLiteral("request_id"), intent.value(QStringLiteral("request_id")));
+
+        if (reply.contains(QStringLiteral("manifest_pointer"))
+            && QJsonDocument(reply).toJson(QJsonDocument::Compact).size() > 3600) {
+            reply.remove(QStringLiteral("signed_manifest"));
+            if (QJsonDocument(reply).toJson(QJsonDocument::Compact).size() > 3800)
+                reply.remove(QStringLiteral("ping"));
+        }
+
+        const QString threadId = msg.value(QStringLiteral("thread_id")).toString().trimmed();
+        const QString ctxId = msg.value(QStringLiteral("context_id")).toString(QStringLiteral("personal")).trimmed();
+        const QString peerDid = msg.value(QStringLiteral("sender_did")).toString().trimmed();
+
+        QJsonObject sendParams{
+            {QStringLiteral("sender_did"), myDid},
+            {QStringLiteral("recipient_did"), peerDid.isEmpty() ? myDid : peerDid},
+            {QStringLiteral("context_id"), ctxId.isEmpty() ? QStringLiteral("personal") : ctxId},
+            {QStringLiteral("kind"), QStringLiteral("message")},
+            {QStringLiteral("payload"),
+             QJsonObject{
+                 {QStringLiteral("topic"), QStringLiteral("a2a.vault.reply")},
+                 {QStringLiteral("subject"), QStringLiteral("bezz:a2a-vault-reply")},
+                 {QStringLiteral("body"), QString::fromUtf8(QJsonDocument(reply).toJson(QJsonDocument::Compact))},
+             }},
+        };
+        if (!threadId.isEmpty())
+            sendParams.insert(QStringLiteral("thread_id"), threadId);
+
+        (void)client.meshSend(sendParams, 500, &err);
+        (void)client.call(QStringLiteral("mesh.ack"), QJsonObject{{QStringLiteral("message_id"), msgId}}, 400, &err);
+        ++processed;
+    }
+
+    return processed;
 }

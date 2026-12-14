@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -23,6 +24,8 @@
 #include "playlist_hub_client.h"
 #include "playlist_items_model.h"
 #include "preroll_catalog.h"
+
+class LinkedPlaylistManager;
 
 struct SessionResult {
     bool ok = false;
@@ -194,6 +197,8 @@ public:
     QString configDir() const { return m_configDir; }
     ConnectorManager *connectors() { return &m_connectors; }
     PlaylistHubClient *playlistHub() { return &m_playlistHub; }
+    void setLinkedPlaylistManager(LinkedPlaylistManager *mgr);
+    LinkedPlaylistManager *linkedPlaylistManager() const;
     VaultStreamProxy *vaultStreamProxy() { return &m_vaultStreamProxy; }
     bool currentIsPrivateVaultStream() const;
     bool playVaultStream(const VaultStreamProxy::StreamSpec &spec, const QString &title,
@@ -584,6 +589,7 @@ private:
     AudioMeter m_audioMeter;
     ConnectorManager m_connectors;
     PlaylistHubClient m_playlistHub;
+    QPointer<LinkedPlaylistManager> m_linkedPlaylists;
     QList<ChannelEntry> m_channels;
     QList<ChannelEntry> m_m3uChannels;
     QList<SmartChannel> m_smartChannels;

@@ -751,5 +751,15 @@
   "you@example.com": "you@example.com",
   "• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.": "• Already in OCME? Enter your email to authorize this Omarchy machine once — your existing account & Creator DID stay unchanged.",
   "• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*": "• New to OCME? One click activates your Open Commercial Media Ecosystem (OCME) Creator Pass & DID across musicvideochannel.ai, musicvideoshow.ai, omarchyrocks.com, ocmeco.org, and cubicube.com — plus a 6-month Creator CubiCube® trial + .link domain.*",
+  "Linked playlists unavailable": "Linked playlists unavailable",
+  "Linked playlist accepted (Metadata Only): %1": "Linked playlist accepted (Metadata Only): %1",
+  "Linked playlist link rejected: %1": "Linked playlist link rejected: %1",
+  "Drop screening marker (note / pass / fix / reject)": "Drop screening marker (note / pass / fix / reject)",
+  "Linked (%1)": "Linked (%1)",
+  "One-Way": "One-Way",
+  "Shared": "Shared",
+  "%1/%2 local · rev %3 · epoch %4": "%1/%2 local · rev %3 · epoch %4",
+  "Download All": "Download All",
+  "Free Cache": "Free Cache",
   "← Playing: %1": "← Playing: %1"
 }

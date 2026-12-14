@@ -18,9 +18,11 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QUrlQuery>
 #include <algorithm>
 #include <memory>
 
+#include "linked_playlist_manager.h"
 #include "platform/app_identity.h"
 #include "platform/fs_util.h"
 #include "playlist_codec.h"
@@ -2625,10 +2627,59 @@ void Backend::commentCommunityPlaylist(const QString &idOrSlug, const QString &b
     });
 }
 
+void Backend::setLinkedPlaylistManager(LinkedPlaylistManager *mgr) {
+    m_linkedPlaylists = mgr;
+}
+
+LinkedPlaylistManager *Backend::linkedPlaylistManager() const {
+    return m_linkedPlaylists.data();
+}
+
 bool Backend::previewImportFromString(const QString &uriOrPath) {
     QString input = uriOrPath.trimmed();
     if (input.isEmpty())
         return false;
+
+    if (input.startsWith(QStringLiteral("omarchy-rocks://"), Qt::CaseInsensitive)
+        || input.startsWith(QStringLiteral("omarchyrocks://"), Qt::CaseInsensitive)) {
+        const QUrl deepUrl(input);
+        const QString hostLower = deepUrl.host().toLower();
+        const QString pathStr = deepUrl.path();
+        if (hostLower == QLatin1String("linked-playlist")
+            || pathStr.startsWith(QLatin1String("/linked-playlist/"), Qt::CaseInsensitive)) {
+            if (!m_linkedPlaylists) {
+                showToast(tr("Linked playlists unavailable"), QStringLiteral("error"));
+                return false;
+            }
+            QString cleanPath = pathStr;
+            if (cleanPath.startsWith(QLatin1String("/linked-playlist/"), Qt::CaseInsensitive))
+                cleanPath = cleanPath.mid(17);
+            while (cleanPath.startsWith(QLatin1Char('/')))
+                cleanPath = cleanPath.mid(1);
+            const QString playlistId = cleanPath.section(QLatin1Char('/'), 0, 0).trimmed();
+            const QUrlQuery q(deepUrl);
+            QString bundleId = q.queryItemValue(QStringLiteral("bundle")).trimmed();
+            if (bundleId.isEmpty())
+                bundleId = q.queryItemValue(QStringLiteral("manifest_bundle_id")).trimmed();
+            if (bundleId.isEmpty())
+                bundleId = QStringLiteral("vb_pending_sync");
+            QString domainId = q.queryItemValue(QStringLiteral("domain")).trimmed();
+            if (domainId.isEmpty())
+                domainId = q.queryItemValue(QStringLiteral("domain_id")).trimmed();
+            QString grantUrl = q.queryItemValue(QStringLiteral("grant")).trimmed();
+            if (grantUrl.isEmpty())
+                grantUrl = q.queryItemValue(QStringLiteral("grant_url")).trimmed();
+            const QVariantMap res = m_linkedPlaylists->acceptLinkedPlaylist(playlistId, bundleId, domainId, grantUrl);
+            const bool ok = res.value(QStringLiteral("ok")).toBool();
+            if (ok) {
+                showToast(tr("Linked playlist accepted (Metadata Only): %1").arg(playlistId), QStringLiteral("success"));
+            } else {
+                showToast(tr("Linked playlist link rejected: %1").arg(res.value(QStringLiteral("error")).toString()),
+                          QStringLiteral("error"));
+            }
+            return ok;
+        }
+    }
 
     PlaylistDecodeResult decoded;
     QString sourceSummary;

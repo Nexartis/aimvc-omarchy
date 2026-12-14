@@ -184,6 +184,8 @@ add_library(omarchy_rocks_core STATIC
   src/upload/creator_upload_manager.cpp
   src/local_vault_manager.h
   src/local_vault_manager.cpp
+  src/linked_playlist_manager.h
+  src/linked_playlist_manager.cpp
 )
 target_include_directories(omarchy_rocks_core PUBLIC src)
 target_link_libraries(omarchy_rocks_core PUBLIC
@@ -218,6 +220,7 @@ set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM
 
 include(GNUInstallDirs)
 install(TARGETS omarchy-rocks RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS scripts/omarchy-vault-sync.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME omarchy-vault-sync)
 install(CODE "
   set(_bin_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
   foreach(_alias aimvc aimvc-omarchy)
