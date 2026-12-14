@@ -208,7 +208,10 @@ omarchy_rocks_apply_hardening(omarchy-rocks)
 
 enable_testing()
 add_executable(omarchy_rocks_tests tests/aimvc_tests.cpp src/resources.qrc)
-target_compile_definitions(omarchy_rocks_tests PRIVATE OMARCHY_ROCKS_TEST_BIN="$<TARGET_FILE:omarchy-rocks>")
+target_compile_definitions(omarchy_rocks_tests PRIVATE
+  OMARCHY_ROCKS_TEST_BIN="$<TARGET_FILE:omarchy-rocks>"
+  OMARCHY_ROCKS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
 target_link_libraries(omarchy_rocks_tests PRIVATE omarchy_rocks_core Qt6::Test)
 omarchy_rocks_apply_hardening(omarchy_rocks_tests)
 add_test(NAME omarchy_rocks_tests COMMAND omarchy_rocks_tests)

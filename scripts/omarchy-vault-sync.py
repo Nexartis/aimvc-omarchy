@@ -18,6 +18,7 @@ Policy:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from typing import Any
 HOME = Path.home()
 VAULT_ROOT = Path(os.environ.get("OMARCHY_VAULT_ROOT", str(HOME / "Media" / "omarchy-vault")))
 REGISTRY_PATH = VAULT_ROOT / "vault-registry.json"
+REGISTRY_LOCK_PATH = VAULT_ROOT / ".vault-registry.lock"
 MANIFEST_PATH = VAULT_ROOT / "manifest.json"
 THUMBS_DIR = VAULT_ROOT / "thumbs"
 BY_PROJECT_DIR = VAULT_ROOT / "by-project"
@@ -182,6 +185,58 @@ def humanize_title(stem: str) -> str:
     return cleaned.title() if cleaned.islower() else cleaned
 
 
+def load_omarchy_media_sidecar(video_path: Path, actual_sha256: str) -> dict[str, Any] | None:
+    """
+    Loads `<render>.omarchy-media.json` (`omarchy.media-sidecar/v1`) and strictly
+    verifies `asset.sha256 == actual_sha256` (failing closed on mismatch or malformed JSON).
+    """
+    candidates = [
+        video_path.parent / f"{video_path.stem}.omarchy-media.json",
+        video_path.parent / f"{video_path.name}.omarchy-media.json",
+    ]
+    expected_sha = actual_sha256.strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
+        return None
+    for cand in candidates:
+        if not cand.exists() or not cand.is_file() or cand.is_symlink():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("schema") != "omarchy.media-sidecar/v1" or data.get("v") != 1:
+            continue
+        asset = data.get("asset")
+        lineage = data.get("lineage")
+        technical = data.get("technical")
+        provenance = data.get("provenance")
+        workflow = data.get("workflow")
+        if not all(isinstance(x, dict) for x in (asset, lineage, technical, provenance, workflow)):
+            continue
+        sidecar_sha = str(asset.get("sha256") or "")
+        if sidecar_sha != expected_sha:
+            # Fail-closed: ignore stale or tampered sidecars on SHA-256 mismatch
+            return None
+        return data
+    return None
+
+
+@contextmanager
+def registry_lock():
+    VAULT_ROOT.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(REGISTRY_LOCK_PATH), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def load_sidecar_meta(video_path: Path) -> dict[str, Any]:
     candidates = [
         video_path.parent / f"{video_path.stem}-work" / f"{video_path.stem}-render-receipt.json",
@@ -231,14 +286,14 @@ def load_existing_registry() -> dict[str, dict[str, Any]]:
         return {}
 
 
-def sync_vault(extra_roots: list[str] | None = None) -> dict[str, Any]:
+def sync_vault(extra_roots: list[str] | None = None, no_default_roots: bool = False) -> dict[str, Any]:
     VAULT_ROOT.mkdir(parents=True, exist_ok=True)
     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
     BY_PROJECT_DIR.mkdir(parents=True, exist_ok=True)
 
     existing_by_sha = load_existing_registry()
 
-    roots: list[tuple[str, Path]] = list(SCAN_ROOTS)
+    roots: list[tuple[str, Path]] = [] if no_default_roots else list(SCAN_ROOTS)
     for raw in extra_roots or []:
         p = Path(raw).expanduser().resolve()
         if p.is_dir():
@@ -285,7 +340,8 @@ def sync_vault(extra_roots: list[str] | None = None) -> dict[str, Any]:
                     continue
 
                 prev = existing_by_sha.get(sha, {})
-                sidecar = load_sidecar_meta(real)
+                sidecar_v1 = load_omarchy_media_sidecar(real, sha)
+                sidecar = {} if sidecar_v1 is not None else load_sidecar_meta(real)
 
                 # Reuse ffprobe metadata if file size & mtime unchanged
                 mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
@@ -334,13 +390,24 @@ def sync_vault(extra_roots: list[str] | None = None) -> dict[str, Any]:
                         except OSError:
                             pass
 
+                human_stem_title = humanize_title(real.stem)
+                prev_title = str(prev.get("title") or "").strip()
+                sc_asset = (sidecar_v1 or {}).get("asset", {})
+                sc_lineage = (sidecar_v1 or {}).get("lineage", {})
+                sc_tech = (sidecar_v1 or {}).get("technical", {})
+                sc_prov = (sidecar_v1 or {}).get("provenance", {})
+                sc_wf = (sidecar_v1 or {}).get("workflow", {})
+
+                sc_title = str(sc_asset.get("title") or "").strip() if sidecar_v1 else ""
+                custom_prev_title = prev_title if (prev_title and prev_title != human_stem_title) else ""
                 title = (
-                    str(prev.get("title") or "").strip()
+                    sc_title
+                    or custom_prev_title
                     or str(sidecar.get("title") or "").strip()
-                    or humanize_title(real.stem)
+                    or human_stem_title
                 )
                 world_id = str(sidecar.get("worldId") or prev.get("worldId") or "").strip()
-                ocme_status = str(prev.get("ocmeStatus") or "not_uploaded").strip()
+                ocme_status = str(prev.get("ocmeStatus") or (sc_prov.get("ocme_status") if sidecar_v1 else "") or "not_uploaded").strip()
                 if ocme_status not in {"not_uploaded", "queued", "uploaded"}:
                     ocme_status = "not_uploaded"
 
@@ -364,46 +431,79 @@ def sync_vault(extra_roots: list[str] | None = None) -> dict[str, Any]:
                     "hasAudio": probe.get("hasAudio", False),
                     "worldId": world_id,
                     "ocmeStatus": ocme_status,
-                    "ocmeContentDid": str(prev.get("ocmeContentDid") or ""),
-                    "ocmeMediaDid": str(prev.get("ocmeMediaDid") or ""),
-                    "ocmeSplitSheetDid": str(prev.get("ocmeSplitSheetDid") or ""),
+                    "ocmeContentDid": str(prev.get("ocmeContentDid") or (sc_prov.get("ocme_content_did") or "" if sidecar_v1 else "")),
+                    "ocmeMediaDid": str(prev.get("ocmeMediaDid") or (sc_prov.get("ocme_media_did") or "" if sidecar_v1 else "")),
+                    "ocmeSplitSheetDid": str(prev.get("ocmeSplitSheetDid") or (sc_prov.get("ocme_split_sheet_did") or "" if sidecar_v1 else "")),
                     "ocmeChannels": prev.get("ocmeChannels") or [],
                     "uploadedAt": str(prev.get("uploadedAt") or ""),
                     "notes": str(prev.get("notes") or ""),
                     "duplicatePaths": [],
+                    "sidecarVerified": sidecar_v1 is not None,
+                    "studioApp": str(sc_lineage.get("studio_app") or "") if sidecar_v1 else "",
+                    "projectSlug": str(sc_lineage.get("project_slug") or project) if sidecar_v1 else project,
+                    "takeGroupId": str(sc_lineage.get("take_group_id") or "") if sidecar_v1 else "",
+                    "takeNumber": int(sc_lineage["take_number"]) if (sidecar_v1 and isinstance(sc_lineage.get("take_number"), int)) else 0,
+                    "parentSha256": str(sc_lineage.get("parent_sha256") or "") if sidecar_v1 else "",
+                    "cubicleThreadId": str(sc_lineage.get("cubicle_thread_id") or "") if sidecar_v1 else "",
+                    "integratedLufs": sc_tech.get("integrated_lufs") if sidecar_v1 else None,
+                    "truePeakDbtp": sc_tech.get("true_peak_dbtp") if sidecar_v1 else None,
+                    "bpm": sc_tech.get("bpm") if sidecar_v1 else None,
+                    "musicalKey": str(sc_tech.get("musical_key") or "") if sidecar_v1 else "",
+                    "c2paPresent": bool(sc_prov.get("c2pa_present")) if sidecar_v1 else False,
+                    "c2paManifestSha256": str(sc_prov.get("c2pa_manifest_sha256") or "") if sidecar_v1 else "",
+                    "triageState": str(sc_wf.get("triage_state") or "") if sidecar_v1 else "",
+                    "tags": sc_wf.get("tags") if (sidecar_v1 and isinstance(sc_wf.get("tags"), list)) else [],
+                    "crateHints": sc_wf.get("crate_hints") if (sidecar_v1 and isinstance(sc_wf.get("crate_hints"), list)) else [],
                 }
 
-    # Sort newest first (mtimeEpoch desc, then project priority)
-    videos = sorted(
-        by_sha.values(),
-        key=lambda v: (-int(v["mtimeEpoch"]), str(v["project"]), str(v["title"]).lower()),
-    )
+    # Acquire exclusive lock, re-read fresh existing registry to merge concurrent OCME status
+    # updates from LocalVaultManager without clobbering, and atomically commit.
+    with registry_lock():
+        fresh_by_sha = load_existing_registry()
+        for sha, entry in by_sha.items():
+            fresh = fresh_by_sha.get(sha)
+            if not fresh:
+                continue
+            fresh_status = str(fresh.get("ocmeStatus") or "").strip()
+            if fresh_status in {"not_uploaded", "queued", "uploaded"}:
+                entry["ocmeStatus"] = fresh_status
+            for k in ("ocmeContentDid", "ocmeMediaDid", "ocmeSplitSheetDid", "uploadedAt", "notes", "worldId"):
+                if str(fresh.get(k) or "").strip():
+                    entry[k] = str(fresh.get(k))
+            if fresh.get("ocmeChannels"):
+                entry["ocmeChannels"] = fresh.get("ocmeChannels")
 
-    uploaded_count = sum(1 for v in videos if v["ocmeStatus"] == "uploaded")
-    queued_count = sum(1 for v in videos if v["ocmeStatus"] == "queued")
-    pending_count = len(videos) - uploaded_count
+        # Sort newest first (mtimeEpoch desc, then project priority)
+        videos = sorted(
+            by_sha.values(),
+            key=lambda v: (-int(v["mtimeEpoch"]), str(v["project"]), str(v["title"]).lower()),
+        )
 
-    registry_payload = {
-        "schema": "omarchy.local-video-vault/v1",
-        "updatedAt": datetime.now(tz=timezone.utc).isoformat(),
-        "vaultRoot": str(VAULT_ROOT),
-        "totalVideos": len(videos),
-        "uploadedCount": uploaded_count,
-        "queuedCount": queued_count,
-        "notUploadedCount": pending_count,
-        "scanRoots": [{"project": proj, "path": str(p)} for proj, p in roots if p.exists()],
-        "videos": videos,
-    }
-    atomic_write_json(REGISTRY_PATH, registry_payload)
+        uploaded_count = sum(1 for v in videos if v["ocmeStatus"] == "uploaded")
+        queued_count = sum(1 for v in videos if v["ocmeStatus"] == "queued")
+        pending_count = len(videos) - uploaded_count
 
-    # Also emit an omarchy-rocks compatible manifest.json for legacy studio playlist sync
-    manifest_payload = {
-        "title": "Omarchy Consolidated Video Vault",
-        "creator": "Tony Rose · Nexartis Local Studio",
-        "series": "Omarchy Video Vault",
-        "masters": [v["filePath"] for v in videos],
-    }
-    atomic_write_json(MANIFEST_PATH, manifest_payload)
+        registry_payload = {
+            "schema": "omarchy.local-video-vault/v1",
+            "updatedAt": datetime.now(tz=timezone.utc).isoformat(),
+            "vaultRoot": str(VAULT_ROOT),
+            "totalVideos": len(videos),
+            "uploadedCount": uploaded_count,
+            "queuedCount": queued_count,
+            "notUploadedCount": pending_count,
+            "scanRoots": [{"project": proj, "path": str(p)} for proj, p in roots if p.exists()],
+            "videos": videos,
+        }
+        atomic_write_json(REGISTRY_PATH, registry_payload)
+
+        # Also emit an omarchy-rocks compatible manifest.json for legacy studio playlist sync
+        manifest_payload = {
+            "title": "Omarchy Consolidated Video Vault",
+            "creator": "Tony Rose · Nexartis Local Studio",
+            "series": "Omarchy Video Vault",
+            "masters": [v["filePath"] for v in videos],
+        }
+        atomic_write_json(MANIFEST_PATH, manifest_payload)
 
     return registry_payload
 
@@ -411,10 +511,11 @@ def sync_vault(extra_roots: list[str] | None = None) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Consolidate local project videos & track OCME upload status.")
     parser.add_argument("--extra-root", action="append", default=[], help="Additional directory to sweep")
+    parser.add_argument("--no-default-roots", action="store_true", help="Scan only --extra-root paths")
     parser.add_argument("--json", action="store_true", help="Print full JSON summary")
     args = parser.parse_args()
 
-    payload = sync_vault(args.extra_root)
+    payload = sync_vault(args.extra_root, no_default_roots=bool(args.no_default_roots))
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

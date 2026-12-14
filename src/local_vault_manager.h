@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -37,6 +38,7 @@ class LocalVaultManager : public QObject {
     Q_PROPERTY(bool shareVaultBusy READ shareVaultBusy NOTIFY shareVaultStateChanged)
     Q_PROPERTY(QString shareVaultStatus READ shareVaultStatus NOTIFY shareVaultStateChanged)
     Q_PROPERTY(QString shareVaultError READ shareVaultError NOTIFY shareVaultStateChanged)
+    Q_PROPERTY(bool groupTakes READ groupTakes WRITE setGroupTakes NOTIFY filterChanged)
 
 public:
     explicit LocalVaultManager(Backend *backend, QObject *parent = nullptr);
@@ -52,6 +54,9 @@ public:
 
     QString searchQuery() const { return m_searchQuery; }
     void setSearchQuery(const QString &query);
+
+    bool groupTakes() const { return m_groupTakes; }
+    void setGroupTakes(bool enabled);
 
     bool rescanning() const { return m_rescanning; }
     QString lastSyncedAt() const { return m_lastSyncedAt; }
@@ -83,6 +88,8 @@ public:
                                          const QString &summaryLabel = {});
     Q_INVOKABLE bool pullFromCubi(const QString &cubiDomainId = {}, const QString &bundleId = {});
     Q_INVOKABLE void abortShareVaultTransfer();
+    Q_INVOKABLE void toggleTakeGroupExpanded(const QString &takeGroupKey);
+    Q_INVOKABLE bool isTakeGroupExpanded(const QString &takeGroupKey) const;
 
     // Read-only MCP query helper (never mutates UI filterMode, searchQuery, or selection).
     QJsonObject queryVideosForMcp(const QString &filterMode = {},
@@ -110,6 +117,7 @@ private:
     void setupPrivacyShieldWatcher();
     void rebuildFiltered();
     bool writeRegistryAtomic();
+    bool writeRegistryAtomicLocked();
     QString resolveSyncToolPath() const;
     QString resolveVaultCliPath() const;
     void syncVaultSmartPlaylist();
@@ -127,6 +135,8 @@ private:
     int m_notUploadedCount = 0;
     QString m_filterMode = QStringLiteral("all"); // "all" | "not_uploaded" | "uploaded"
     QString m_searchQuery;
+    bool m_groupTakes = true;
+    QSet<QString> m_expandedTakeGroups;
     bool m_rescanning = false;
     QString m_lastSyncedAt;
     QString m_activeVaultPath;

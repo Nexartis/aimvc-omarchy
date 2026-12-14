@@ -7585,6 +7585,249 @@ private slots:
         shieldLock.release();
         QVERIFY(!vault.isPrivacyShieldBlockingEgress());
     }
+
+    void vaultSidecarTakeGroupingAndCompactedIndex() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString vaultRoot = tmp.filePath(QStringLiteral("vault"));
+        const QString srcRoot = tmp.filePath(QStringLiteral("renders"));
+        QDir().mkpath(vaultRoot);
+        QDir().mkpath(srcRoot);
+
+        // 1. Create two >=16 KiB test files and verify omarchy-vault-sync.py sidecar SHA-256 verification.
+        const QString clipV1 = srcRoot + QStringLiteral("/stream_take1.mp4");
+        const QString clipV2 = srcRoot + QStringLiteral("/stream_take2.mp4");
+        QByteArray data1(20 * 1024, 'A');
+        QByteArray data2(20 * 1024, 'B');
+        {
+            QFile f1(clipV1);
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write(data1);
+            QFile f2(clipV2);
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write(data2);
+        }
+        const QString sha1 = QString::fromLatin1(QCryptographicHash::hash(data1, QCryptographicHash::Sha256).toHex());
+        const QString sha2 = QString::fromLatin1(QCryptographicHash::hash(data2, QCryptographicHash::Sha256).toHex());
+
+        auto makeSidecar = [](const QString &sha, int takeNo, const QString &title) {
+            return QJsonObject{
+                {QStringLiteral("schema"), QStringLiteral("omarchy.media-sidecar/v1")},
+                {QStringLiteral("v"), 1},
+                {QStringLiteral("asset"), QJsonObject{
+                    {QStringLiteral("sha256"), sha},
+                    {QStringLiteral("size_bytes"), 20480},
+                    {QStringLiteral("duration_ms"), 1000},
+                    {QStringLiteral("mime_type"), QStringLiteral("video/mp4")},
+                    {QStringLiteral("title"), title},
+                    {QStringLiteral("created_at"), QStringLiteral("2026-12-14T05:00:00Z")},
+                }},
+                {QStringLiteral("lineage"), QJsonObject{
+                    {QStringLiteral("studio_app"), QStringLiteral("open-creator-studio")},
+                    {QStringLiteral("studio_version"), QStringLiteral("0.9.4")},
+                    {QStringLiteral("project_slug"), QStringLiteral("dj-squircle-sets")},
+                    {QStringLiteral("take_group_id"), QStringLiteral("tg_01JFX_GROUP_A")},
+                    {QStringLiteral("take_number"), takeNo},
+                    {QStringLiteral("parent_sha256"), QJsonValue::Null},
+                    {QStringLiteral("source_session_id"), QJsonValue::Null},
+                    {QStringLiteral("cubicle_thread_id"), QStringLiteral("thr_01JFX")},
+                }},
+                {QStringLiteral("technical"), QJsonObject{
+                    {QStringLiteral("width"), 1920},
+                    {QStringLiteral("height"), 1080},
+                    {QStringLiteral("fps_num"), 30},
+                    {QStringLiteral("fps_den"), 1},
+                    {QStringLiteral("video_codec"), QStringLiteral("h264")},
+                    {QStringLiteral("audio_codec"), QStringLiteral("aac")},
+                    {QStringLiteral("integrated_lufs"), -14.1},
+                    {QStringLiteral("true_peak_dbtp"), -1.2},
+                    {QStringLiteral("bpm"), 124.0},
+                    {QStringLiteral("musical_key"), QStringLiteral("Am")},
+                }},
+                {QStringLiteral("provenance"), QJsonObject{
+                    {QStringLiteral("c2pa_present"), true},
+                    {QStringLiteral("c2pa_manifest_sha256"), sha},
+                    {QStringLiteral("ocme_status"), QStringLiteral("not_uploaded")},
+                    {QStringLiteral("ocme_content_did"), QJsonValue::Null},
+                    {QStringLiteral("ocme_media_did"), QJsonValue::Null},
+                    {QStringLiteral("ocme_split_sheet_did"), QJsonValue::Null},
+                    {QStringLiteral("share_with_showrunners_default"), false},
+                }},
+                {QStringLiteral("workflow"), QJsonObject{
+                    {QStringLiteral("triage_state"), QStringLiteral("screening")},
+                    {QStringLiteral("tags"), QJsonArray{QStringLiteral("intro")}},
+                    {QStringLiteral("crate_hints"), QJsonArray{QStringLiteral("ch10")}},
+                }},
+            };
+        };
+
+        {
+            QFile sc2(srcRoot + QStringLiteral("/stream_take2.omarchy-media.json"));
+            QVERIFY(sc2.open(QIODevice::WriteOnly));
+            sc2.write(QJsonDocument(makeSidecar(sha2, 2, QStringLiteral("Midnight Loft v2"))).toJson());
+
+            // Deliberately tamper sha256 inside stream_take1's sidecar -> must fail closed!
+            QFile sc1(srcRoot + QStringLiteral("/stream_take1.omarchy-media.json"));
+            QVERIFY(sc1.open(QIODevice::WriteOnly));
+            sc1.write(QJsonDocument(makeSidecar(QString(64, QLatin1Char('f')), 1, QStringLiteral("Tampered Title"))).toJson());
+        }
+
+        // Verify load_omarchy_media_sidecar() directly in python3 (independent of ffprobe binary)
+        const QString syncScript = QString::fromUtf8(OMARCHY_ROCKS_SOURCE_DIR) + QStringLiteral("/scripts/omarchy-vault-sync.py");
+        QVERIFY(QFileInfo::exists(syncScript));
+        {
+            QProcess py;
+            const QString code = QStringLiteral(
+                "import importlib.util, json\n"
+                "spec = importlib.util.spec_from_file_location('sync', r'%1')\n"
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+                "from pathlib import Path\n"
+                "ok_sc = m.load_omarchy_media_sidecar(Path(r'%2'), '%3')\n"
+                "bad_sc = m.load_omarchy_media_sidecar(Path(r'%4'), '%5')\n"
+                "assert ok_sc is not None and ok_sc['asset']['title'] == 'Midnight Loft v2'\n"
+                "assert bad_sc is None\n"
+                "print('SIDECAR_CHECK_OK')\n")
+                .arg(syncScript, clipV2, sha2, clipV1, sha1);
+            py.start(QStringLiteral("python3"), {QStringLiteral("-c"), code});
+            QVERIFY(py.waitForFinished(5000));
+            QCOMPARE(py.exitCode(), 0);
+            QVERIFY(QString::fromUtf8(py.readAllStandardOutput()).contains(QStringLiteral("SIDECAR_CHECK_OK")));
+        }
+
+        // 2. Write a registry containing a missing file entry BEFORE playable takes so we verify:
+        //    (a) compacted SmartChannel track index in playVideo() ignores missing files cleanly,
+        //    (b) Take Grouping collapses same-(project, takeGroupId) takes onto highest takeNumber,
+        //    (c) toggleTakeGroupExpanded() reveals child take,
+        //    (d) readiness pills (lufsLabel, bpmKeyLabel, c2paPresent) & Bezz MCP metadata populate.
+        const QJsonObject reg{
+            {QStringLiteral("schema"), QStringLiteral("omarchy.local-video-vault/v1")},
+            {QStringLiteral("updatedAt"), QStringLiteral("2026-12-14T05:05:00Z")},
+            {QStringLiteral("videos"), QJsonArray{
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("v-missing")},
+                    {QStringLiteral("sha256"), QString(64, QLatin1Char('0'))},
+                    {QStringLiteral("title"), QStringLiteral("Deleted Phantom Clip")},
+                    {QStringLiteral("project"), QStringLiteral("ghost-proj")},
+                    {QStringLiteral("vaultPath"), srcRoot + QStringLiteral("/does_not_exist.mp4")},
+                    {QStringLiteral("filePath"), srcRoot + QStringLiteral("/does_not_exist.mp4")},
+                    {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")},
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("v-take1")},
+                    {QStringLiteral("sha256"), sha1},
+                    {QStringLiteral("title"), QStringLiteral("Midnight Loft v1")},
+                    {QStringLiteral("project"), QStringLiteral("dj-squircle-sets")},
+                    {QStringLiteral("projectSlug"), QStringLiteral("dj-squircle-sets")},
+                    {QStringLiteral("vaultPath"), clipV1},
+                    {QStringLiteral("filePath"), clipV1},
+                    {QStringLiteral("durationSec"), 5.0},
+                    {QStringLiteral("width"), 1920},
+                    {QStringLiteral("height"), 1080},
+                    {QStringLiteral("sizeBytes"), 20480},
+                    {QStringLiteral("mtimeEpoch"), 1000},
+                    {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")},
+                    {QStringLiteral("sidecarVerified"), true},
+                    {QStringLiteral("studioApp"), QStringLiteral("open-creator-studio")},
+                    {QStringLiteral("takeGroupId"), QStringLiteral("tg_01JFX_GROUP_A")},
+                    {QStringLiteral("takeNumber"), 1},
+                    {QStringLiteral("c2paPresent"), false},
+                    {QStringLiteral("triageState"), QStringLiteral("needs_review")},
+                },
+                QJsonObject{
+                    {QStringLiteral("id"), QStringLiteral("v-take2")},
+                    {QStringLiteral("sha256"), sha2},
+                    {QStringLiteral("title"), QStringLiteral("Midnight Loft v2")},
+                    {QStringLiteral("project"), QStringLiteral("dj-squircle-sets")},
+                    {QStringLiteral("projectSlug"), QStringLiteral("dj-squircle-sets")},
+                    {QStringLiteral("vaultPath"), clipV2},
+                    {QStringLiteral("filePath"), clipV2},
+                    {QStringLiteral("durationSec"), 6.0},
+                    {QStringLiteral("width"), 1920},
+                    {QStringLiteral("height"), 1080},
+                    {QStringLiteral("sizeBytes"), 20480},
+                    {QStringLiteral("mtimeEpoch"), 2000},
+                    {QStringLiteral("ocmeStatus"), QStringLiteral("not_uploaded")},
+                    {QStringLiteral("sidecarVerified"), true},
+                    {QStringLiteral("studioApp"), QStringLiteral("open-creator-studio")},
+                    {QStringLiteral("takeGroupId"), QStringLiteral("tg_01JFX_GROUP_A")},
+                    {QStringLiteral("takeNumber"), 2},
+                    {QStringLiteral("integratedLufs"), -14.1},
+                    {QStringLiteral("bpm"), 124.0},
+                    {QStringLiteral("musicalKey"), QStringLiteral("Am")},
+                    {QStringLiteral("c2paPresent"), true},
+                    {QStringLiteral("triageState"), QStringLiteral("screening")},
+                },
+            }},
+        };
+        {
+            QFile rf(vaultRoot + QStringLiteral("/vault-registry.json"));
+            QVERIFY(rf.open(QIODevice::WriteOnly));
+            rf.write(QJsonDocument(reg).toJson());
+        }
+
+        const QByteArray prevVaultEnv = qgetenv("OMARCHY_VAULT_ROOT");
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.toUtf8());
+        auto restoreEnv = qScopeGuard([&]() {
+            if (prevVaultEnv.isNull())
+                qunsetenv("OMARCHY_VAULT_ROOT");
+            else
+                qputenv("OMARCHY_VAULT_ROOT", prevVaultEnv);
+        });
+
+        QTemporaryDir cfgDir;
+        Backend backend(cfgDir.path());
+        LocalVaultManager vault(&backend);
+        QCOMPARE(vault.totalCount(), 3);
+        QVERIFY(vault.groupTakes());
+
+        // Collapsed view: phantom (ungrouped) + 1 head row for take group = 2 visible rows
+        const QVariantList collapsed = vault.filteredVideos();
+        QCOMPARE(collapsed.size(), 2);
+        const QVariantMap head = collapsed.at(1).toMap();
+        QCOMPARE(head.value(QStringLiteral("id")).toString(), QStringLiteral("v-take2"));
+        QCOMPARE(head.value(QStringLiteral("takeCount")).toInt(), 2);
+        QCOMPARE(head.value(QStringLiteral("isTakeChild")).toBool(), false);
+        QCOMPARE(head.value(QStringLiteral("c2paPresent")).toBool(), true);
+        QCOMPARE(head.value(QStringLiteral("lufsLabel")).toString(), QStringLiteral("-14.1 LUFS"));
+        QCOMPARE(head.value(QStringLiteral("bpmKeyLabel")).toString(), QStringLiteral("124 BPM · Am"));
+
+        // Expand take group -> reveals v-take1 immediately below as isTakeChild=true
+        const QString tgKey = head.value(QStringLiteral("takeGroupKey")).toString();
+        QCOMPARE(tgKey, QStringLiteral("dj-squircle-sets::tg_01JFX_GROUP_A"));
+        vault.toggleTakeGroupExpanded(tgKey);
+        QVERIFY(vault.isTakeGroupExpanded(tgKey));
+        const QVariantList expanded = vault.filteredVideos();
+        QCOMPARE(expanded.size(), 3);
+        QCOMPARE(expanded.at(2).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("v-take1"));
+        QCOMPARE(expanded.at(2).toMap().value(QStringLiteral("isTakeChild")).toBool(), true);
+
+        // Toggle groupTakes off -> all rows ungrouped (takeCount == 1)
+        vault.setGroupTakes(false);
+        QCOMPARE(vault.filteredVideos().size(), 3);
+        QCOMPARE(vault.filteredVideos().at(2).toMap().value(QStringLiteral("takeCount")).toInt(), 1);
+        vault.setGroupTakes(true);
+
+        // Compacted SmartChannel playback index: `v-missing` is skipped when syncing SmartChannel,
+        // so playing `v-take2` MUST select compacted index 1 (NOT raw index 2)!
+        backend.connectors()->setLocalMediaDir(srcRoot);
+        QVERIFY(vault.playVideo(clipV2));
+        QCOMPARE(backend.currentChannelId(), QStringLiteral("smart-local-omarchy-vault"));
+        QCOMPARE(backend.currentSmartTrackIndex(), 1);
+
+        // Concurrent OCME update acquires flock and preserves all registry videos
+        QVERIFY(vault.setOcmeStatus(sha2, QStringLiteral("uploaded"), QStringLiteral("did:ocme:content:123")));
+        QCOMPARE(vault.uploadedCount(), 1);
+
+        // Bezz MCP read-only query returns sidecar & take fields
+        const QJsonObject mcp = vault.queryVideosForMcp(QStringLiteral("uploaded"), QString(), QStringLiteral("Midnight"), 10);
+        QCOMPARE(mcp.value(QStringLiteral("returnedCount")).toInt(), 1);
+        const QJsonObject mcpItem = mcp.value(QStringLiteral("items")).toArray().at(0).toObject();
+        QCOMPARE(mcpItem.value(QStringLiteral("studioApp")).toString(), QStringLiteral("open-creator-studio"));
+        QCOMPARE(mcpItem.value(QStringLiteral("takeGroupId")).toString(), QStringLiteral("tg_01JFX_GROUP_A"));
+        QCOMPARE(mcpItem.value(QStringLiteral("takeNumber")).toInt(), 2);
+        QCOMPARE(mcpItem.value(QStringLiteral("c2paPresent")).toBool(), true);
+        QCOMPARE(mcpItem.value(QStringLiteral("musicalKey")).toString(), QStringLiteral("Am"));
+    }
 };
 
 QTEST_MAIN(AimvcTests)

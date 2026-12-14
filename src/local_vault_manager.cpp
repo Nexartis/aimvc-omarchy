@@ -5,10 +5,18 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
+
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include "backend.h"
 #include "connectors/content_connector.h"
@@ -80,6 +88,57 @@ QString resolvePlayableVaultPath(const QJsonObject &obj) {
     return obj.value(QStringLiteral("filePath")).toString().trimmed();
 }
 
+class VaultRegistryLock {
+public:
+    explicit VaultRegistryLock(const QString &vaultRoot) {
+        QDir().mkpath(vaultRoot);
+        const QByteArray lockPath = QFile::encodeName(vaultRoot + QStringLiteral("/.vault-registry.lock"));
+        m_fd = ::open(lockPath.constData(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (m_fd >= 0) {
+            while (::flock(m_fd, LOCK_EX) < 0 && errno == EINTR) {
+            }
+        }
+    }
+
+    ~VaultRegistryLock() {
+        if (m_fd >= 0) {
+            ::flock(m_fd, LOCK_UN);
+            ::close(m_fd);
+            m_fd = -1;
+        }
+    }
+
+    VaultRegistryLock(const VaultRegistryLock &) = delete;
+    VaultRegistryLock &operator=(const VaultRegistryLock &) = delete;
+
+private:
+    int m_fd = -1;
+};
+
+QString formatLufsLabel(const QJsonObject &obj) {
+    const QJsonValue v = obj.value(QStringLiteral("integratedLufs"));
+    if (!v.isDouble())
+        return QString();
+    const double lufs = v.toDouble();
+    if (!std::isfinite(lufs))
+        return QString();
+    return QStringLiteral("%1 LUFS").arg(lufs, 0, 'f', 1);
+}
+
+QString formatBpmKeyLabel(const QJsonObject &obj) {
+    const QJsonValue v = obj.value(QStringLiteral("bpm"));
+    const QString key = obj.value(QStringLiteral("musicalKey")).toString().trimmed();
+    QStringList parts;
+    if (v.isDouble()) {
+        const double bpm = v.toDouble();
+        if (std::isfinite(bpm) && bpm > 0.0)
+            parts.append(QStringLiteral("%1 BPM").arg(qRound(bpm)));
+    }
+    if (!key.isEmpty())
+        parts.append(key);
+    return parts.join(QStringLiteral(" · "));
+}
+
 } // namespace
 
 LocalVaultManager::LocalVaultManager(Backend *backend, QObject *parent)
@@ -131,6 +190,31 @@ void LocalVaultManager::setSearchQuery(const QString &query) {
     emit vaultChanged();
 }
 
+void LocalVaultManager::setGroupTakes(bool enabled) {
+    if (m_groupTakes == enabled)
+        return;
+    m_groupTakes = enabled;
+    rebuildFiltered();
+    emit filterChanged();
+    emit vaultChanged();
+}
+
+void LocalVaultManager::toggleTakeGroupExpanded(const QString &takeGroupKey) {
+    const QString clean = takeGroupKey.trimmed();
+    if (clean.isEmpty())
+        return;
+    if (m_expandedTakeGroups.contains(clean))
+        m_expandedTakeGroups.remove(clean);
+    else
+        m_expandedTakeGroups.insert(clean);
+    rebuildFiltered();
+    emit vaultChanged();
+}
+
+bool LocalVaultManager::isTakeGroupExpanded(const QString &takeGroupKey) const {
+    return m_expandedTakeGroups.contains(takeGroupKey.trimmed());
+}
+
 void LocalVaultManager::reloadRegistry() {
     QFile f(m_registryPath);
     if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
@@ -166,7 +250,7 @@ void LocalVaultManager::reloadRegistry() {
 }
 
 void LocalVaultManager::rebuildFiltered() {
-    QVariantList out;
+    QVector<QVariantMap> rawRows;
     const QString q = m_searchQuery.trimmed().toLower();
 
     for (const QJsonValue &val : m_allVideos) {
@@ -179,14 +263,20 @@ void LocalVaultManager::rebuildFiltered() {
 
         const QString title = obj.value(QStringLiteral("title")).toString();
         const QString project = obj.value(QStringLiteral("project")).toString();
+        const QString projectSlug = obj.value(QStringLiteral("projectSlug")).toString();
         const QString worldId = obj.value(QStringLiteral("worldId")).toString();
         const QString filePath = obj.value(QStringLiteral("filePath")).toString();
         const QString vaultPath = resolvePlayableVaultPath(obj);
         const QString contentDid = obj.value(QStringLiteral("ocmeContentDid")).toString();
+        const QString studioApp = obj.value(QStringLiteral("studioApp")).toString();
+        const QString takeGroupId = obj.value(QStringLiteral("takeGroupId")).toString().trimmed();
+        const QString triageState = obj.value(QStringLiteral("triageState")).toString();
 
         if (!q.isEmpty()) {
-            const QString hay = (title + QLatin1Char(' ') + project + QLatin1Char(' ') + worldId + QLatin1Char(' ')
-                                 + filePath + QLatin1Char(' ') + contentDid)
+            const QString hay = (title + QLatin1Char(' ') + project + QLatin1Char(' ') + projectSlug + QLatin1Char(' ')
+                                 + worldId + QLatin1Char(' ') + filePath + QLatin1Char(' ') + contentDid
+                                 + QLatin1Char(' ') + studioApp + QLatin1Char(' ') + takeGroupId
+                                 + QLatin1Char(' ') + triageState)
                                     .toLower();
             if (!hay.contains(q))
                 continue;
@@ -200,12 +290,17 @@ void LocalVaultManager::rebuildFiltered() {
         const int w = obj.value(QStringLiteral("width")).toInt(0);
         const int h = obj.value(QStringLiteral("height")).toInt(0);
         const qint64 sz = static_cast<qint64>(obj.value(QStringLiteral("sizeBytes")).toDouble(0.0));
+        const int takeNumber = obj.value(QStringLiteral("takeNumber")).toInt(0);
+        const qint64 mtimeEpoch = static_cast<qint64>(obj.value(QStringLiteral("mtimeEpoch")).toDouble(0.0));
+        const QString effectiveProj = projectSlug.isEmpty() ? project : projectSlug;
+        const QString groupKey = takeGroupId.isEmpty() ? QString() : (effectiveProj + QStringLiteral("::") + takeGroupId);
 
         QVariantMap row;
         row.insert(QStringLiteral("id"), obj.value(QStringLiteral("id")).toString());
         row.insert(QStringLiteral("sha256"), obj.value(QStringLiteral("sha256")).toString());
         row.insert(QStringLiteral("title"), title);
         row.insert(QStringLiteral("project"), project);
+        row.insert(QStringLiteral("projectSlug"), effectiveProj);
         row.insert(QStringLiteral("worldId"), worldId);
         row.insert(QStringLiteral("filePath"), filePath);
         row.insert(QStringLiteral("vaultPath"), vaultPath);
@@ -219,7 +314,79 @@ void LocalVaultManager::rebuildFiltered() {
         row.insert(QStringLiteral("ocmeContentDid"), contentDid);
         row.insert(QStringLiteral("uploadedAt"), obj.value(QStringLiteral("uploadedAt")).toString());
         row.insert(QStringLiteral("hasAudio"), obj.value(QStringLiteral("hasAudio")).toBool(true));
-        out.append(row);
+        row.insert(QStringLiteral("sidecarVerified"), obj.value(QStringLiteral("sidecarVerified")).toBool(false));
+        row.insert(QStringLiteral("studioApp"), studioApp);
+        row.insert(QStringLiteral("takeGroupId"), takeGroupId);
+        row.insert(QStringLiteral("takeNumber"), takeNumber);
+        row.insert(QStringLiteral("mtimeEpoch"), mtimeEpoch);
+        row.insert(QStringLiteral("c2paPresent"), obj.value(QStringLiteral("c2paPresent")).toBool(false));
+        row.insert(QStringLiteral("lufsLabel"), formatLufsLabel(obj));
+        row.insert(QStringLiteral("bpmKeyLabel"), formatBpmKeyLabel(obj));
+        row.insert(QStringLiteral("triageState"), triageState);
+        row.insert(QStringLiteral("takeGroupKey"), groupKey);
+        row.insert(QStringLiteral("takeCount"), 1);
+        row.insert(QStringLiteral("isTakeGroupExpanded"), false);
+        row.insert(QStringLiteral("isTakeChild"), false);
+        rawRows.append(row);
+    }
+
+    QVariantList out;
+    if (!m_groupTakes) {
+        for (const QVariantMap &row : rawRows)
+            out.append(row);
+        m_filteredVideos = out;
+        return;
+    }
+
+    QHash<QString, QVector<int>> groups;
+    for (int i = 0; i < rawRows.size(); ++i) {
+        const QString key = rawRows.at(i).value(QStringLiteral("takeGroupKey")).toString();
+        if (!key.isEmpty())
+            groups[key].append(i);
+    }
+
+    QSet<int> handled;
+    for (int i = 0; i < rawRows.size(); ++i) {
+        if (handled.contains(i))
+            continue;
+        const QString key = rawRows.at(i).value(QStringLiteral("takeGroupKey")).toString();
+        const QVector<int> groupIndices = key.isEmpty() ? QVector<int>{} : groups.value(key);
+        if (groupIndices.size() <= 1) {
+            out.append(rawRows.at(i));
+            continue;
+        }
+
+        QVector<int> sorted = groupIndices;
+        std::stable_sort(sorted.begin(), sorted.end(), [&rawRows](int a, int b) {
+            const int ta = rawRows.at(a).value(QStringLiteral("takeNumber")).toInt();
+            const int tb = rawRows.at(b).value(QStringLiteral("takeNumber")).toInt();
+            if (ta != tb)
+                return ta > tb;
+            const qint64 ma = rawRows.at(a).value(QStringLiteral("mtimeEpoch")).toLongLong();
+            const qint64 mb = rawRows.at(b).value(QStringLiteral("mtimeEpoch")).toLongLong();
+            return ma > mb;
+        });
+
+        const bool expanded = m_expandedTakeGroups.contains(key);
+        const int headIdx = sorted.first();
+        QVariantMap head = rawRows.at(headIdx);
+        head.insert(QStringLiteral("takeCount"), static_cast<int>(sorted.size()));
+        head.insert(QStringLiteral("isTakeGroupExpanded"), expanded);
+        head.insert(QStringLiteral("isTakeChild"), false);
+        out.append(head);
+        handled.insert(headIdx);
+
+        for (int k = 1; k < sorted.size(); ++k) {
+            const int childIdx = sorted.at(k);
+            handled.insert(childIdx);
+            if (expanded) {
+                QVariantMap child = rawRows.at(childIdx);
+                child.insert(QStringLiteral("takeCount"), static_cast<int>(sorted.size()));
+                child.insert(QStringLiteral("isTakeGroupExpanded"), true);
+                child.insert(QStringLiteral("isTakeChild"), true);
+                out.append(child);
+            }
+        }
     }
 
     m_filteredVideos = out;
@@ -340,16 +507,20 @@ bool LocalVaultManager::playVideo(const QString &vaultOrFilePath) {
     syncVaultSmartPlaylist();
 
     int matchIdx = -1;
+    int compactedIdx = 0;
     QString matchedVaultPath;
     for (int i = 0; i < m_allVideos.size(); ++i) {
         const QJsonObject obj = m_allVideos.at(i).toObject();
         const QString vp = resolvePlayableVaultPath(obj);
+        if (vp.isEmpty() || !QFileInfo::exists(vp))
+            continue;
         const QString fp = obj.value(QStringLiteral("filePath")).toString();
         if (vp == target || fp == target || obj.value(QStringLiteral("id")).toString() == target) {
-            matchIdx = i;
+            matchIdx = compactedIdx;
             matchedVaultPath = vp;
             break;
         }
+        ++compactedIdx;
     }
 
     if (matchIdx < 0)
@@ -374,6 +545,11 @@ bool LocalVaultManager::playLatest() {
 }
 
 bool LocalVaultManager::writeRegistryAtomic() {
+    VaultRegistryLock lock(m_vaultRoot);
+    return writeRegistryAtomicLocked();
+}
+
+bool LocalVaultManager::writeRegistryAtomicLocked() {
     int uploaded = 0;
     int queued = 0;
     for (const QJsonValue &v : m_allVideos) {
@@ -433,46 +609,64 @@ bool LocalVaultManager::setOcmeStatus(const QString &sha256, const QString &stat
         norm = QStringLiteral("not_uploaded");
 
     bool modified = false;
-    for (int i = 0; i < m_allVideos.size(); ++i) {
-        QJsonObject obj = m_allVideos.at(i).toObject();
-        if (obj.value(QStringLiteral("sha256")).toString().toLower() != key)
-            continue;
-        obj.insert(QStringLiteral("ocmeStatus"), norm);
-        if (norm == QStringLiteral("uploaded")) {
-            if (!contentDid.isEmpty())
-                obj.insert(QStringLiteral("ocmeContentDid"), contentDid);
-            if (!mediaDid.isEmpty())
-                obj.insert(QStringLiteral("ocmeMediaDid"), mediaDid);
-            if (!splitSheetDid.isEmpty())
-                obj.insert(QStringLiteral("ocmeSplitSheetDid"), splitSheetDid);
-            if (!channels.isEmpty()) {
-                QJsonArray chArr;
-                for (const QString &ch : channels)
-                    chArr.append(ch);
-                obj.insert(QStringLiteral("ocmeChannels"), chArr);
+    {
+        VaultRegistryLock lock(m_vaultRoot);
+
+        // Re-read fresh registry on disk under the lock so concurrent omarchy-vault-sync
+        // additions are preserved across OCME status updates.
+        QFile diskFile(m_registryPath);
+        if (diskFile.exists() && diskFile.open(QIODevice::ReadOnly)) {
+            const QJsonDocument diskDoc = QJsonDocument::fromJson(diskFile.readAll());
+            if (diskDoc.isObject() && diskDoc.object().value(QStringLiteral("videos")).isArray()) {
+                m_registryDoc = diskDoc.object();
+                m_allVideos = m_registryDoc.value(QStringLiteral("videos")).toArray();
             }
-            if (obj.value(QStringLiteral("uploadedAt")).toString().isEmpty())
-                obj.insert(QStringLiteral("uploadedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-        } else {
-            obj.insert(QStringLiteral("uploadedAt"), QString());
         }
-        m_allVideos.replace(i, obj);
-        modified = true;
-        break;
+
+        for (int i = 0; i < m_allVideos.size(); ++i) {
+            QJsonObject obj = m_allVideos.at(i).toObject();
+            if (obj.value(QStringLiteral("sha256")).toString().toLower() != key)
+                continue;
+            obj.insert(QStringLiteral("ocmeStatus"), norm);
+            if (norm == QStringLiteral("uploaded")) {
+                if (!contentDid.isEmpty())
+                    obj.insert(QStringLiteral("ocmeContentDid"), contentDid);
+                if (!mediaDid.isEmpty())
+                    obj.insert(QStringLiteral("ocmeMediaDid"), mediaDid);
+                if (!splitSheetDid.isEmpty())
+                    obj.insert(QStringLiteral("ocmeSplitSheetDid"), splitSheetDid);
+                if (!channels.isEmpty()) {
+                    QJsonArray chArr;
+                    for (const QString &ch : channels)
+                        chArr.append(ch);
+                    obj.insert(QStringLiteral("ocmeChannels"), chArr);
+                }
+                if (obj.value(QStringLiteral("uploadedAt")).toString().isEmpty())
+                    obj.insert(QStringLiteral("uploadedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+            } else {
+                obj.insert(QStringLiteral("uploadedAt"), QString());
+            }
+            m_allVideos.replace(i, obj);
+            modified = true;
+            break;
+        }
+
+        if (!modified)
+            return false;
+
+        const bool ok = writeRegistryAtomicLocked();
+        if (!ok)
+            return false;
     }
 
-    if (!modified)
-        return false;
-
-    const bool ok = writeRegistryAtomic();
-    if (ok && m_backend) {
+    if (m_backend) {
         m_backend->showToast(
             norm == QStringLiteral("uploaded")
                 ? tr("Marked uploaded to OCME (%1 remaining)").arg(m_notUploadedCount)
                 : tr("Marked pending OCME upload (%1 remaining)").arg(m_notUploadedCount),
             norm == QStringLiteral("uploaded") ? QStringLiteral("success") : QStringLiteral("info"));
     }
-    return ok;
+    return true;
 }
 
 void LocalVaultManager::recordOcmeUploadByFileOrHash(const QString &sha256, const QString &filePath,
@@ -880,6 +1074,16 @@ QJsonObject LocalVaultManager::queryVideosForMcp(const QString &filterMode,
             {QStringLiteral("ocmeStatus"), status},
             {QStringLiteral("ocmeContentDid"), obj.value(QStringLiteral("ocmeContentDid")).toString()},
             {QStringLiteral("selected"), isSelected(vp)},
+            {QStringLiteral("sidecarVerified"), obj.value(QStringLiteral("sidecarVerified")).toBool(false)},
+            {QStringLiteral("studioApp"), obj.value(QStringLiteral("studioApp")).toString()},
+            {QStringLiteral("projectSlug"), obj.value(QStringLiteral("projectSlug")).toString()},
+            {QStringLiteral("takeGroupId"), obj.value(QStringLiteral("takeGroupId")).toString()},
+            {QStringLiteral("takeNumber"), obj.value(QStringLiteral("takeNumber")).toInt(0)},
+            {QStringLiteral("c2paPresent"), obj.value(QStringLiteral("c2paPresent")).toBool(false)},
+            {QStringLiteral("integratedLufs"), obj.value(QStringLiteral("integratedLufs"))},
+            {QStringLiteral("bpm"), obj.value(QStringLiteral("bpm"))},
+            {QStringLiteral("musicalKey"), obj.value(QStringLiteral("musicalKey")).toString()},
+            {QStringLiteral("triageState"), obj.value(QStringLiteral("triageState")).toString()},
         });
     }
 

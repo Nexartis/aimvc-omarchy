@@ -1656,6 +1656,32 @@ Item {
                         }
 
                         Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            implicitHeight: 24
+                            implicitWidth: gtLbl.implicitWidth + 14
+                            radius: 7
+                            color: vault.groupTakes ? Qt.rgba(0.55, 0.36, 0.96, 0.22) : Qt.rgba(1, 1, 1, 0.04)
+                            border.width: 1
+                            border.color: vault.groupTakes ? "#a78bfa" : Qt.rgba(1, 1, 1, 0.08)
+
+                            Text {
+                                id: gtLbl
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: qsTr("Group Takes")
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: 10
+                                font.weight: vault.groupTakes ? Font.Bold : Font.Medium
+                                color: vault.groupTakes ? "#ede9fe" : theme.secondaryText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: vault.groupTakes = !vault.groupTakes
+                            }
+                        }
                     }
 
                     SearchField {
@@ -1678,9 +1704,11 @@ Item {
                             required property var modelData
                             readonly property bool isPlayingThis: vault.activeVaultPath === modelData.vaultPath
                             readonly property bool isUploaded: !!modelData.isUploaded
-                            readonly property bool isSelectedForShare: vault.selectedPaths.indexOf(modelData.vaultPath) >= 0
+                            readonly property bool isSelectedForShare: vault.selectedPaths.length >= 0 && vault.isSelected(modelData.vaultPath)
+                            readonly property bool isChildTake: !!modelData.isTakeChild
+                            readonly property bool hasReadinessMeta: !!modelData.c2paPresent || !!(modelData.lufsLabel && modelData.lufsLabel.length > 0) || !!(modelData.bpmKeyLabel && modelData.bpmKeyLabel.length > 0) || ((modelData.takeCount || 1) > 1 && !isChildTake)
                             width: ListView.view.width
-                            implicitHeight: 96
+                            implicitHeight: Math.max(96, vaultCardCol.implicitHeight + 16)
                             radius: 11
                             color: isPlayingThis
                                    ? theme.accentSoft
@@ -1689,6 +1717,20 @@ Item {
                             border.color: isPlayingThis
                                           ? theme.accent
                                           : (isUploaded ? Qt.rgba(0.06, 0.72, 0.51, 0.35) : Qt.rgba(0.96, 0.62, 0.04, 0.28))
+
+                            Rectangle {
+                                visible: isChildTake
+                                width: 3
+                                radius: 2
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.leftMargin: 6
+                                anchors.topMargin: 8
+                                anchors.bottomMargin: 8
+                                color: "#a78bfa"
+                                opacity: 0.7
+                            }
 
                             MouseArea {
                                 id: vMouse
@@ -1699,8 +1741,12 @@ Item {
                             }
 
                             ColumnLayout {
+                                id: vaultCardCol
                                 anchors.fill: parent
-                                anchors.margins: 8
+                                anchors.topMargin: 8
+                                anchors.bottomMargin: 8
+                                anchors.rightMargin: 8
+                                anchors.leftMargin: isChildTake ? 16 : 8
                                 spacing: 6
 
                                 RowLayout {
@@ -1766,6 +1812,125 @@ Item {
                                             font.pixelSize: 10
                                             color: theme.mutedText
                                             elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
+                                // Read-only sidecar readiness & take-stack row (collapsed when absent)
+                                Flow {
+                                    visible: hasReadinessMeta || isChildTake
+                                    Layout.fillWidth: true
+                                    spacing: 5
+
+                                    Rectangle {
+                                        visible: isChildTake && (modelData.takeNumber || 0) > 0
+                                        implicitHeight: 18
+                                        implicitWidth: childTakeLbl.implicitWidth + 10
+                                        radius: 5
+                                        color: Qt.rgba(0.55, 0.36, 0.96, 0.16)
+                                        border.width: 1
+                                        border.color: Qt.rgba(0.65, 0.54, 0.98, 0.40)
+
+                                        Text {
+                                            id: childTakeLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Take %1").arg(modelData.takeNumber || 0)
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            font.weight: Font.Bold
+                                            color: "#ddd6fe"
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: !isChildTake && (modelData.takeCount || 1) > 1
+                                        implicitHeight: 18
+                                        implicitWidth: takeStackLbl.implicitWidth + 10
+                                        radius: 5
+                                        color: Qt.rgba(0.55, 0.36, 0.96, 0.22)
+                                        border.width: 1
+                                        border.color: "#a78bfa"
+
+                                        Text {
+                                            id: takeStackLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("v%1 · %2 takes %3")
+                                                .arg(modelData.takeNumber || modelData.takeCount)
+                                                .arg(modelData.takeCount || 1)
+                                                .arg(modelData.isTakeGroupExpanded ? "▴" : "▾")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            font.weight: Font.Bold
+                                            color: "#ede9fe"
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: vault.toggleTakeGroupExpanded(modelData.takeGroupKey)
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: !!modelData.c2paPresent
+                                        implicitHeight: 18
+                                        implicitWidth: c2paLbl.implicitWidth + 10
+                                        radius: 5
+                                        color: Qt.rgba(0.06, 0.72, 0.51, 0.18)
+                                        border.width: 1
+                                        border.color: "#10b981"
+
+                                        Text {
+                                            id: c2paLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: qsTr("C2PA ✓")
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            font.weight: Font.Bold
+                                            color: "#34d399"
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: !!(modelData.lufsLabel && modelData.lufsLabel.length > 0)
+                                        implicitHeight: 18
+                                        implicitWidth: lufsLbl.implicitWidth + 10
+                                        radius: 5
+                                        color: Qt.rgba(1, 1, 1, 0.05)
+                                        border.width: 1
+                                        border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                                        Text {
+                                            id: lufsLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: modelData.lufsLabel || ""
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            color: theme.secondaryText
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: !!(modelData.bpmKeyLabel && modelData.bpmKeyLabel.length > 0)
+                                        implicitHeight: 18
+                                        implicitWidth: bpmLbl.implicitWidth + 10
+                                        radius: 5
+                                        color: Qt.rgba(1, 1, 1, 0.05)
+                                        border.width: 1
+                                        border.color: Qt.rgba(1, 1, 1, 0.12)
+
+                                        Text {
+                                            id: bpmLbl
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: modelData.bpmKeyLabel || ""
+                                            font.family: Tokens.monoFamily
+                                            font.pixelSize: 9
+                                            color: theme.secondaryText
                                         }
                                     }
                                 }
