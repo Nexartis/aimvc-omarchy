@@ -26,7 +26,7 @@ endif()
 
 # Resolve OmarchyKit cleanly:
 #   1. Explicit OMARCHYKIT_SOURCE_DIR (if provided)
-#   2. Installed CMake package via find_package(OmarchyKit 0.2 CONFIG QUIET COMPONENTS ...)
+#   2. Installed CMake package via find_package(OmarchyKit 0.3 CONFIG QUIET COMPONENTS ...)
 #   3. Sibling ../omarchy-kit (or monorepo ../../omarchy-kit) checkout
 set(_omarchykit_src_dir "")
 if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
@@ -38,7 +38,7 @@ if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
 endif()
 
 if(NOT _omarchykit_src_dir)
-  find_package(OmarchyKit 0.2 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+  find_package(OmarchyKit 0.3 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
   if(NOT OmarchyKit_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit/CMakeLists.txt")
       get_filename_component(_omarchykit_src_dir "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit" ABSOLUTE)
@@ -59,7 +59,7 @@ if(_omarchykit_src_dir)
   endif()
   add_subdirectory("${_omarchykit_src_dir}" "${CMAKE_CURRENT_BINARY_DIR}/omarchy-kit-build" EXCLUDE_FROM_ALL)
 elseif(NOT OmarchyKit_FOUND)
-  find_package(OmarchyKit 0.2 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+  find_package(OmarchyKit 0.3 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
 endif()
 
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)

@@ -4,7 +4,7 @@
 
 ![AIMVC Lunar](docs/screenshot.png)
 
-An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai`, `prod.ocmeregistry.com`, and CH 10 `eacctv.com`) with **Bezz**, an Omarchy Agent OS AI curator powered by [**OmarchyKit v0.3.1**](https://github.com/Nexartis/omarchy-kit) ([docs](https://nexartis.github.io/omarchy-kit/) · `Core`, `Dbus`, `Crypto`, `AgentMesh`, `PlatformGui`, `UI`) for building, organizing, and sharing playlists from open internet video sources and an encrypted local Video Vault.
+An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai`, `prod.ocmeregistry.com`, and CH 10 `eacctv.com`) with **Bezz**, an Omarchy Agent OS AI curator powered by [**OmarchyKit v0.3.2**](https://github.com/Nexartis/omarchy-kit) ([docs](https://nexartis.github.io/omarchy-kit/) · `Core`, `Dbus`, `Crypto`, `AgentMesh`, `PlatformGui`, `UI`) for building, organizing, and sharing playlists from open internet video sources and an encrypted local Video Vault.
 
 ## Highlights
 
@@ -99,7 +99,7 @@ sudo pacman -S --needed base-devel cmake openssl sqlcipher zlib \
   qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
   qt6-svg qt6-wayland yt-dlp
 
-# Build (automatically resolves installed OmarchyKit v0.3.1 or sibling ../omarchy-kit)
+# Build (automatically resolves installed OmarchyKit v0.3.2 or sibling ../omarchy-kit)
 # & run unit, QML, i18n, daemon, ACP/MCP, security, vault, proxy, upload, layout, and skin QtTest checks
 ./bin/test -V
 
