@@ -310,6 +310,71 @@ private slots:
         QCOMPARE(sched[0].toMap().value("title").toString(), QString("The First Snow"));
         QCOMPARE(sched[0].toMap().value("position").toString(), QString("now"));
         QCOMPARE(sched[1].toMap().value("position").toString(), QString("next"));
+
+        // CH 01 partner door /api/omarchy/v1/session must send OmarchyTV/ or AIMVC User-Agent
+        // to satisfy musicvideochannel.ai isValidNativeClientUa (prevents 403 invalid_client).
+        QTcpServer sessionServer;
+        QVERIFY(sessionServer.listen(QHostAddress::LocalHost, 0));
+        QString capturedSessionUa;
+        QString capturedSessionPath;
+        int sessionRequests = 0;
+        QObject::connect(&sessionServer, &QTcpServer::newConnection, &sessionServer, [&]() {
+            while (QTcpSocket *sock = sessionServer.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf]() {
+                    buf->append(sock->readAll());
+                    const int hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QList<QByteArray> lines = buf->left(hdrEnd).split('\n');
+                    const QList<QByteArray> reqParts = lines.value(0).trimmed().split(' ');
+                    const QString reqMethod = QString::fromLatin1(reqParts.value(0));
+                    const QString reqPath = QString::fromLatin1(reqParts.value(1));
+                    QString ua;
+                    for (int i = 1; i < lines.size(); ++i) {
+                        const QByteArray line = lines.at(i).trimmed();
+                        const int colon = line.indexOf(':');
+                        if (colon > 0 && line.left(colon).trimmed().toLower() == "user-agent")
+                            ua = QString::fromUtf8(line.mid(colon + 1).trimmed());
+                    }
+                    QByteArray body;
+                    QByteArray statusLine = "HTTP/1.1 404 Not Found";
+                    if (reqMethod == QStringLiteral("POST") && reqPath == QStringLiteral("/api/omarchy/v1/session")) {
+                        ++sessionRequests;
+                        capturedSessionPath = reqPath;
+                        capturedSessionUa = ua;
+                        if (ua.startsWith(QStringLiteral("OmarchyTV/")) || ua.startsWith(QStringLiteral("AIMVC"))) {
+                            statusLine = "HTTP/1.1 200 OK";
+                            body = QStringLiteral(
+                                       "{\"mode\":\"hls\",\"channel\":{\"name\":\"The AI Music Video Channel\"},\"streamUrl\":\"http://127.0.0.1:%1/live.m3u8\"}")
+                                       .arg(sessionServer.serverPort())
+                                       .toUtf8();
+                        } else {
+                            statusLine = "HTTP/1.1 403 Forbidden";
+                            body = QByteArrayLiteral("{\"error\":\"invalid_client\"}");
+                        }
+                    }
+                    const QByteArray resp = statusLine
+                                            + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                    sock->write(resp);
+                    sock->disconnectFromHost();
+                });
+                QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        QTemporaryDir sessionCfgDir;
+        Backend sessionBackend(sessionCfgDir.path());
+        sessionBackend.setMvcOrigin(QStringLiteral("http://127.0.0.1:%1").arg(sessionServer.serverPort()));
+        QVERIFY(sessionBackend.tuneChannelById(QStringLiteral("mvc-live")));
+        QTRY_COMPARE(sessionRequests, 1);
+        QCOMPARE(capturedSessionPath, QStringLiteral("/api/omarchy/v1/session"));
+        QVERIFY2(capturedSessionUa.startsWith(QStringLiteral("OmarchyTV/"))
+                     || capturedSessionUa.startsWith(QStringLiteral("AIMVC")),
+                 qPrintable(QStringLiteral("Unexpected CH 01 User-Agent: %1").arg(capturedSessionUa)));
+        QTRY_VERIFY(!sessionBackend.activeStreamUrl().isEmpty());
+        QVERIFY(sessionBackend.errorText().isEmpty());
     }
 
     void m3uParserAndChannelModelFiltering() {
@@ -4538,7 +4603,7 @@ private slots:
         const AppIdentity id;
         QCOMPARE(id.appId, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.displayName, QStringLiteral("Omarchy Rocks"));
-        QCOMPARE(id.version, QStringLiteral("2.3.0"));
+        QCOMPARE(id.version, QStringLiteral("2.3.1"));
         QCOMPARE(id.configFolder, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.mcpServerName, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.toolPrefix, QStringLiteral("bezz_"));

@@ -7,7 +7,7 @@
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
-#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.3.0] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
+#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.3.1] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
 
 set -euo pipefail
 
@@ -275,7 +275,7 @@ build_from_source() {
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
   local src_dir="${TMPDIR_WORK}/src"
   mkdir -p "$src_dir"
-  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.3.0}}"
+  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.3.1}}"
   local ver_try="${tag_try#v}"
   local src_archive="omarchy-rocks-${ver_try}-src.tar.gz"
   if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then

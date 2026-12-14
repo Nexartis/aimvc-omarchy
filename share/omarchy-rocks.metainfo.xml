@@ -37,6 +37,11 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.3.1" date="2026-12-14">
+      <description>
+        <p>Omarchy Rocks 2.3.1: restored the OmarchyTV-prefixed User-Agent header (OmarchyTV/2.3.1 (OmarchyRocks/2.3.1; Linux)) in Backend session and schedule requests so CH 01 partner door authentication passes isValidNativeClientUa without 403 invalid_client rejections.</p>
+      </description>
+    </release>
     <release version="2.3.0" date="2026-12-14">
       <description>
         <p>Omarchy Rocks 2.3.0: introduced zero-overlap Full App split-pane layout (TopChromeBar, BottomControlDock, docked rightPanelSlot), smooth X Minimal Player slide toggle with idle cursor hiding and remembered drawer/stats restoration, top-right click and 950ms hover-dwell 10-channel OCME switcher, CH 08-10 shortcuts (8/9/Alt+0) with per-channel accent tinting, strict HTTPS external URL validation, and mapRectToScene zero-overlap QtTest coverage.</p>

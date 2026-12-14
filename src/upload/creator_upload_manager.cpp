@@ -28,7 +28,7 @@
 
 namespace {
 
-constexpr const char *kUploadUserAgent = "OmarchyRocks/2.3.0";
+constexpr const char *kUploadUserAgent = "OmarchyRocks/2.3.1";
 constexpr int kMaxUploadSplitRows = 25;
 
 QString normalizeEtag(const QByteArray &raw) {

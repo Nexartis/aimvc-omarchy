@@ -2,6 +2,12 @@
 
 All notable changes to **Omarchy Rocks (`omarchy-rocks`)** are documented in this file.
 
+## [2.3.1] - 2026-12-14
+
+### Fixed
+- **CH 01 Partner Door `403 invalid_client` User-Agent Regression:** Restored the `OmarchyTV/` User-Agent prefix (`OmarchyTV/2.3.1 (OmarchyRocks/2.3.1; Linux)`) on `Backend` partner-door session (`/api/omarchy/v1/session`), enrollment, and schedule requests so `musicvideochannel.ai` `isValidNativeClientUa` accepts native Omarchy Rocks clients cleanly.
+- **Session User-Agent Regression Coverage:** Added an automated local `QTcpServer` test in `tests/aimvc_tests.cpp` verifying that CH 01 `/api/omarchy/v1/session` requests emit a `User-Agent` starting with `OmarchyTV/` or `AIMVC`.
+
 ## [2.3.0] - 2026-12-14
 
 ### Added
