@@ -674,6 +674,7 @@ bool RocksDaemon::isCapabilityPermittedByGrant(const QStringList &grantCaps, con
         QStringLiteral("bezz_get_state"),
         QStringLiteral("bezz_list_channels"),
         QStringLiteral("bezz_search_sources"),
+        QStringLiteral("bezz_search_library"),
         QStringLiteral("bezz_get_playlist"),
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
@@ -949,6 +950,19 @@ void RocksDaemon::dispatchMcpRpcAsync(
     ctx.provenance = effectivePeer;
     ctx.callerPid = effectivePeer.pid;
     ctx.callerId = deriveCallerId(effectivePeer, effSess);
+    {
+        const QString latchKey = !effSess.isEmpty() ? (QStringLiteral("sess:") + effSess) : ctx.callerId;
+        std::lock_guard<std::mutex> lock(m_sessionOwnersMutex);
+        auto it = m_sessionTaintLatches.find(latchKey);
+        if (it == m_sessionTaintLatches.end()) {
+            if (m_sessionTaintLatches.size() >= 128) {
+                m_sessionTaintLatches.erase(m_sessionTaintLatches.begin());
+            }
+            auto latch = std::make_shared<TaintLatch>();
+            it = m_sessionTaintLatches.insert(latchKey, latch);
+        }
+        ctx.taintLatch = it.value();
+    }
 
     if (!effSess.isEmpty()) {
         bool rejectedSession = false;
@@ -974,6 +988,22 @@ void RocksDaemon::dispatchMcpRpcAsync(
     const QString toolName = params.value(QStringLiteral("name")).toString().trimmed();
     const QJsonObject toolArgs = params.value(QStringLiteral("arguments")).toObject();
     const QString callerId = ctx.callerId;
+    // Latch session TaintLatch synchronously PRE-DISPATCH whenever an open-world external
+    // read tool is invoked so concurrent/async calls cannot race past prompt-injection defenses.
+    if (method == QLatin1String("tools/call") && ctx.taintLatch) {
+        static const QSet<QString> kTaintingExternalTools{
+            QStringLiteral("bezz_search_sources"),
+            QStringLiteral("bezz_search_community_playlists"),
+            QStringLiteral("bezz_monitor_community_feed"),
+            QStringLiteral("bezz_expand_playlist"),
+        };
+        if (kTaintingExternalTools.contains(toolName)) {
+            ctx.taintLatch->observe(
+                ContextTaintLevel::EphemeralRemote,
+                toolName,
+                QStringLiteral("external:mcp-read"));
+        }
+    }
     using StopCb = std::stop_callback<std::function<void()>>;
     std::shared_ptr<StopCb> cancelBridge;
     const QString reqCancelKey = scopedMcpCancelKey(ctx, id);
@@ -998,7 +1028,7 @@ void RocksDaemon::dispatchMcpRpcAsync(
     m_mcpServer->handleJsonRpcAsync(
         request,
         ctx,
-        [self, method, toolName, toolArgs, callerId, isLoopbackBearer, cancelBridge, respond = std::move(respond)](const QJsonObject &resp) mutable {
+        [self, method, toolName, toolArgs, callerId, isLoopbackBearer, cancelBridge, taintLatch = ctx.taintLatch, respond = std::move(respond)](const QJsonObject &resp) mutable {
             cancelBridge.reset();
             if (self && method == QLatin1String("initialize") && !resp.contains(QStringLiteral("error"))) {
                 const QString newSid = resp.value(QStringLiteral("result"))
@@ -1013,8 +1043,9 @@ void RocksDaemon::dispatchMcpRpcAsync(
                     self->m_mcpSessionOwners.insert(newSid, owner);
                 }
             }
-            if (self && method == QLatin1String("tools/call"))
+            if (self && method == QLatin1String("tools/call")) {
                 self->recordMcpSideEffects(toolName, toolArgs, resp, callerId);
+            }
             if (respond)
                 respond(resp);
         },

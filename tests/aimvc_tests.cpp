@@ -2658,7 +2658,7 @@ private slots:
         // 1. Recursive Gemini/OpenAI/MCP JSON Schema compliance audit on every tool in BezzController::mcpToolSpecs().
         //    Specifically catches missing `items` on `type: "array"` (which causes Gemini INVALID_ARGUMENT 400).
         const QJsonArray specs = BezzController::mcpToolSpecs();
-        QCOMPARE(specs.size(), 29);
+        QCOMPARE(specs.size(), 30);
 
         std::function<void(const QJsonObject &, const QString &)> validateSchema;
         validateSchema = [&](const QJsonObject &schema, const QString &path) {
@@ -4996,7 +4996,7 @@ private slots:
                         {QStringLiteral("method"), QStringLiteral("tools/list")},
                         {QStringLiteral("params"), QJsonObject{}}},
             callerA, QString(), sid25);
-        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 29);
+        QCOMPARE(list25.value("result").toObject().value("tools").toArray().size(), 30);
 
         // 2. Stateless 2026-07-28 server/discover (no initialize required).
         const QJsonObject disc26 = daemon.dispatchMcpRpc(
@@ -7569,6 +7569,112 @@ private slots:
         QCOMPARE(sendRes.value(QStringLiteral("error")).toString(), QStringLiteral("privacy_shield_egress_blocked"));
         shieldLock.release();
         QVERIFY(!vault.isPrivacyShieldBlockingEgress());
+
+        // Verify SQLCipher-encrypted vault-catalog.db contains zero plaintext SQLite header or titles
+        QVERIFY(vault.setOcmeStatus(QStringLiteral("aaa"), QStringLiteral("uploaded"), QStringLiteral("did:ocme:content:test1")));
+        QFile encDb(vault.encryptedCatalogDbPath());
+        QVERIFY(encDb.exists());
+        QVERIFY(encDb.open(QIODevice::ReadOnly));
+        const QByteArray rawDb = encDb.readAll();
+        QVERIFY(!rawDb.startsWith("SQLite format 3"));
+        QVERIFY(!rawDb.contains("Clip A"));
+        QVERIFY(!rawDb.contains("clip_a.mp4"));
+
+        // Verify bezz_search_library returns opaque content_ref handles (zero raw filesystem paths)
+        const QJsonObject searchRes = bezz.invokeMcpTool(
+            QStringLiteral("bezz_search_library"),
+            QJsonObject{{QStringLiteral("query"), QStringLiteral("Clip A")}});
+        QVERIFY(searchRes.value(QStringLiteral("ok")).toBool());
+        const QJsonArray foundItems = searchRes.value(QStringLiteral("items")).toArray();
+        QCOMPARE(foundItems.size(), 1);
+        const QJsonObject firstItem = foundItems.first().toObject();
+        QVERIFY(firstItem.value(QStringLiteral("content_ref")).toString().startsWith(QStringLiteral("vault_ref:")));
+        QVERIFY(!firstItem.contains(QStringLiteral("filePath")));
+        QVERIFY(!firstItem.contains(QStringLiteral("vaultPath")));
+
+        // Verify RocksDaemon attaches session TaintLatch and escalates sensitiveReadHint
+        // `bezz_search_library` to ExceptionGate after an external open-world tool call.
+        QTemporaryDir daemonTmp;
+        QVERIFY(daemonTmp.isValid());
+        omarchy::daemon::RocksDaemon daemon;
+        omarchy::daemon::RocksDaemonOptions opts;
+        opts.runtimeDir = daemonTmp.path() + QStringLiteral("/run");
+        opts.stateDir = daemonTmp.path() + QStringLiteral("/state");
+        opts.dataDir = daemonTmp.path() + QStringLiteral("/data");
+        opts.agentsDir = daemonTmp.path() + QStringLiteral("/agents");
+        opts.requireRuntimeGrant = false;
+        QString dErr;
+        QVERIFY2(daemon.start(opts, &dErr), qPrintable(dErr));
+        bezz.registerToolsInto(daemon.mcpServer(), &daemon.actionGate());
+
+        OmarchyKit::Core::PeerProvenance peer;
+        peer.verified = true;
+        peer.uid = ::geteuid();
+        peer.pid = ::getpid();
+        peer.callerLabel = QStringLiteral("test-gemini-agent");
+        const QJsonObject initResp = daemon.dispatchMcpRpc(
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), 0},
+                {QStringLiteral("method"), QStringLiteral("initialize")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("protocolVersion"), QStringLiteral("2025-11-25")},
+                    {QStringLiteral("clientInfo"), QJsonObject{{QStringLiteral("name"), QStringLiteral("test-gemini")}, {QStringLiteral("version"), QStringLiteral("1.0")}}},
+                }},
+            },
+            peer);
+        const QString sid = initResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sessionId")).toString();
+        QVERIFY(!sid.isEmpty());
+
+        // Clean session: bezz_search_library succeeds without ExceptionGate
+        const QJsonObject cleanCall{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 1},
+            {QStringLiteral("method"), QStringLiteral("tools/call")},
+            {QStringLiteral("params"), QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("bezz_search_library")},
+                {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("query"), QStringLiteral("Clip A")}}},
+            }},
+        };
+        const QJsonObject cleanResp = daemon.dispatchMcpRpc(cleanCall, peer, {}, sid);
+        QVERIFY2(!cleanResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(cleanResp).toJson(QJsonDocument::Compact))));
+        QVERIFY(!cleanResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("isError")).toBool());
+
+        // Trip session TaintLatch via external open-world read
+        const QJsonObject extCall{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 2},
+            {QStringLiteral("method"), QStringLiteral("tools/call")},
+            {QStringLiteral("params"), QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("bezz_search_community_playlists")},
+                {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("query"), QStringLiteral("synthwave")}}},
+            }},
+        };
+        (void)daemon.dispatchMcpRpc(extCall, peer, {}, sid);
+
+        // Tainted session: bezz_search_library MUST escalate to ExceptionGate!
+        const QJsonObject taintedCall{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 3},
+            {QStringLiteral("method"), QStringLiteral("tools/call")},
+            {QStringLiteral("params"), QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("bezz_search_library")},
+                {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("query"), QStringLiteral("Clip A")}}},
+            }},
+        };
+        const QJsonObject taintedResp = daemon.dispatchMcpRpc(taintedCall, peer, {}, sid);
+        const QString taintedPayload = taintedResp.value(QStringLiteral("result"))
+                                           .toObject()
+                                           .value(QStringLiteral("content"))
+                                           .toArray()
+                                           .first()
+                                           .toObject()
+                                           .value(QStringLiteral("text"))
+                                           .toString();
+        QVERIFY2(taintedPayload.contains(QStringLiteral("exception_gate_required")), qPrintable(taintedPayload));
+        QVERIFY2(taintedPayload.contains(QStringLiteral("\"taint_escalated\":true")), qPrintable(taintedPayload));
+        daemon.stop();
     }
 };
 

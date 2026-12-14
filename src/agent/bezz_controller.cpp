@@ -1303,6 +1303,12 @@ QJsonArray BezzController::mcpToolSpecs() {
              QStringLiteral("Scan approved local Omarchy studio roots (~/Media/djsquircle/sets, ~/Media, ~/Videos, localMediaDir) for finished master videos and auto-create or refresh deterministic Local Studio Smart Channels without touching user playlists."),
              {{QStringLiteral("silent"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
                                                       {QStringLiteral("description"), QStringLiteral("Suppress desktop toast notification (default true)")}}}}),
+        spec(QStringLiteral("bezz_search_library"),
+             QStringLiteral("Search the operator's private sovereign Vault catalog and return opaque content_ref handles with minimal metadata (never raw local filesystem paths). Blocked under local_only Privacy Shield and escalated to ExceptionGate if session taint is latched."),
+             {{QStringLiteral("query"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                                    {QStringLiteral("description"), QStringLiteral("Optional search query matching title, project, or tags")}}},
+              {QStringLiteral("limit"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                                    {QStringLiteral("description"), QStringLiteral("Max items to return (1..50, default 20)")}}}}),
         spec(QStringLiteral("bezz_vault_send"),
              QStringLiteral("Encrypt selected local Vault items (X-Wing + per-chunk AES-256-GCM + SHA-256 Merkle) and upload to the user's Creator Cubi Vault via the Nexartis Thread Mesh add-on. Requires ecosystem Sentinel enrollment, clear Privacy Shield, and explicit ExceptionGate approval."),
              {{QStringLiteral("paths"), QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
@@ -2165,6 +2171,21 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         };
     }
 
+    if (toolName == QStringLiteral("bezz_search_library")) {
+        if (!m_vault)
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("vault_unavailable")}};
+        if (m_vault->isPrivacyShieldBlockingEgress())
+            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}};
+        const QString query = args.value(QStringLiteral("query")).toString().trimmed();
+        const int limit = qBound(1, args.value(QStringLiteral("limit")).toInt(20), 50);
+        const QJsonArray items = m_vault->searchPrivateLibraryOpaque(query, limit);
+        return {
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("count"), static_cast<int>(items.size())},
+            {QStringLiteral("items"), items},
+        };
+    }
+
     if (toolName == QStringLiteral("bezz_vault_send")) {
         if (!allowSafeWrite())
             return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("authority_refused_observe_or_wheel_held")}};
@@ -2390,10 +2411,14 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         QStringLiteral("bezz_get_state"),
         QStringLiteral("bezz_list_channels"),
         QStringLiteral("bezz_search_sources"),
+        QStringLiteral("bezz_search_library"),
         QStringLiteral("bezz_get_playlist"),
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
         QStringLiteral("bezz_list_cast_targets"),
+    };
+    static const QSet<QString> kSensitiveRead{
+        QStringLiteral("bezz_search_library"),
     };
     static const QSet<QString> kOpenWorld{
         QStringLiteral("bezz_search_sources"),
@@ -2433,6 +2458,7 @@ void BezzController::registerToolsInto(OmarchyKit::AgentMesh::McpServer &server,
         spec.description = obj.value(QStringLiteral("description")).toString();
         spec.inputSchema = obj.value(QStringLiteral("inputSchema")).toObject();
         spec.readOnlyHint = kReadOnly.contains(name);
+        spec.sensitiveReadHint = kSensitiveRead.contains(name);
         spec.openWorldHint = kOpenWorld.contains(name);
         spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
                                 || name == QLatin1String("bezz_merge_playlists"));

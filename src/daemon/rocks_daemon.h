@@ -25,6 +25,7 @@
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
 #include "omarchy_kit/agent_mesh/runtime_grant_store.hpp"
 #include "omarchy_kit/agent_mesh/sqlite_store.hpp"
+#include "omarchy_kit/agent_mesh/taint_latch.hpp"
 #include "omarchy_kit/core/health_v2.hpp"
 #include "omarchy_kit/core/peer_provenance.hpp"
 #include "omarchy_kit/core/unix_json_rpc_transport.hpp"
@@ -251,6 +252,7 @@ private:
     mutable std::mutex m_sessionOwnersMutex;
     QHash<QString, QString> m_mcpSessionOwners;
     QSet<QString> m_terminatedMcpSessions;
+    QHash<QString, std::shared_ptr<OmarchyKit::AgentMesh::TaintLatch>> m_sessionTaintLatches;
     quint64 m_httpConnectionSeq = 0;
 };
 

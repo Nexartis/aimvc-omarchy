@@ -12,6 +12,17 @@
 #include "backend.h"
 #include "connectors/content_connector.h"
 #include "omarchy_kit/agent_mesh/privacy_shield_lock.hpp"
+#include "omarchy_kit/crypto/pqc_primitives.hpp"
+
+#include <fcntl.h>
+#include <openssl/crypto.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if __has_include(<sqlcipher/sqlite3.h>)
+#  include <sqlcipher/sqlite3.h>
+#else
+#  include <sqlite3.h>
+#endif
 
 namespace {
 
@@ -63,6 +74,97 @@ QString resolvePlayableVaultPath(const QJsonObject &obj) {
     return obj.value(QStringLiteral("filePath")).toString().trimmed();
 }
 
+QByteArray loadOrCreateVaultKeyHex(const QString &keyPath) {
+    const QByteArray rawPath = QFile::encodeName(keyPath);
+    int fd = ::open(rawPath.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0) {
+        struct stat st {};
+        QByteArray hex;
+        if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            char buf[96] = {};
+            const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+            if (n > 0)
+                hex = QByteArray(buf, static_cast<qsizetype>(n)).trimmed().toLower();
+            OPENSSL_cleanse(buf, sizeof(buf));
+        }
+        ::close(fd);
+        if (hex.size() == 64) {
+            bool allHex = true;
+            for (const char c : hex) {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                    allHex = false;
+                    break;
+                }
+            }
+            if (allHex)
+                return hex;
+        }
+    }
+
+    QByteArray rawKey = OmarchyKit::Crypto::randomBytes(32);
+    QByteArray hexKey = rawKey.toHex();
+    OPENSSL_cleanse(rawKey.data(), static_cast<size_t>(rawKey.size()));
+
+    QDir().mkpath(QFileInfo(keyPath).absolutePath());
+    int wfd = ::open(rawPath.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (wfd >= 0) {
+        (void)::fchmod(wfd, 0600);
+        const ssize_t written = ::write(wfd, hexKey.constData(), static_cast<size_t>(hexKey.size()));
+        if (written == hexKey.size())
+            (void)::fsync(wfd);
+        ::close(wfd);
+    }
+    return hexKey;
+}
+
+sqlite3 *openEncryptedCatalogDb(const QString &dbPath, const QString &keyPath) {
+    QByteArray keyHex = loadOrCreateVaultKeyHex(keyPath);
+    if (keyHex.size() != 64) {
+        OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
+        return nullptr;
+    }
+    QDir().mkpath(QFileInfo(dbPath).absolutePath());
+    const QByteArray dbRaw = QFile::encodeName(dbPath);
+    struct stat st {};
+    if (::lstat(dbRaw.constData(), &st) == 0 && S_ISLNK(st.st_mode)) {
+        OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
+        return nullptr;
+    }
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2(dbRaw.constData(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK) {
+        if (db)
+            sqlite3_close(db);
+        OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
+        return nullptr;
+    }
+    (void)::chmod(dbRaw.constData(), 0600);
+    QByteArray pragmaKey = "PRAGMA key = \"x'" + keyHex + "'\";";
+    OPENSSL_cleanse(keyHex.data(), static_cast<size_t>(keyHex.size()));
+    const int rcKey = sqlite3_exec(db, pragmaKey.constData(), nullptr, nullptr, nullptr);
+    OPENSSL_cleanse(pragmaKey.data(), static_cast<size_t>(pragmaKey.size()));
+    if (rcKey != SQLITE_OK) {
+        sqlite3_close(db);
+        return nullptr;
+    }
+    (void)sqlite3_exec(db, "PRAGMA cipher_memory_security = ON;", nullptr, nullptr, nullptr);
+    (void)sqlite3_exec(db, "PRAGMA journal_mode = WAL;", nullptr, nullptr, nullptr);
+    const char *ddl =
+        "CREATE TABLE IF NOT EXISTS vault_items ("
+        "  sha256 TEXT PRIMARY KEY,"
+        "  item_json TEXT NOT NULL,"
+        "  updated_at TEXT NOT NULL"
+        ");"
+        "CREATE TABLE IF NOT EXISTS vault_meta ("
+        "  meta_key TEXT PRIMARY KEY,"
+        "  meta_val TEXT NOT NULL"
+        ");";
+    if (sqlite3_exec(db, ddl, nullptr, nullptr, nullptr) != SQLITE_OK) {
+        sqlite3_close(db);
+        return nullptr;
+    }
+    return db;
+}
+
 } // namespace
 
 LocalVaultManager::LocalVaultManager(Backend *backend, QObject *parent)
@@ -70,6 +172,8 @@ LocalVaultManager::LocalVaultManager(Backend *backend, QObject *parent)
     const QString envRoot = qEnvironmentVariable("OMARCHY_VAULT_ROOT").trimmed();
     m_vaultRoot = envRoot.isEmpty() ? (QDir::homePath() + QStringLiteral("/Media/omarchy-vault")) : envRoot;
     m_registryPath = m_vaultRoot + QStringLiteral("/vault-registry.json");
+    m_catalogDbPath = m_vaultRoot + QStringLiteral("/vault-catalog.db");
+    m_catalogKeyPath = m_vaultRoot + QStringLiteral("/.vault-catalog.key");
 
     m_reloadDebounce.setSingleShot(true);
     m_reloadDebounce.setInterval(200);
@@ -114,9 +218,152 @@ void LocalVaultManager::setSearchQuery(const QString &query) {
     emit vaultChanged();
 }
 
+bool LocalVaultManager::ensureEncryptedCatalogReady() {
+    sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
+    if (!db)
+        return false;
+    sqlite3_close(db);
+    return true;
+}
+
+bool LocalVaultManager::loadEncryptedCatalog(QJsonArray *videosOut, QString *updatedAtOut) {
+    if (!QFileInfo::exists(m_catalogDbPath))
+        return false;
+    sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
+    if (!db)
+        return false;
+    QJsonArray items;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT item_json FROM vault_items ORDER BY updated_at DESC, sha256 ASC", -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *txt = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+            if (txt) {
+                const QJsonDocument d = QJsonDocument::fromJson(QByteArray(txt));
+                if (d.isObject())
+                    items.append(d.object());
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    QString updatedAt;
+    sqlite3_stmt *mstmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT meta_val FROM vault_meta WHERE meta_key = 'updatedAt' LIMIT 1", -1, &mstmt, nullptr) == SQLITE_OK) {
+        if (sqlite3_step(mstmt) == SQLITE_ROW) {
+            const char *txt = reinterpret_cast<const char *>(sqlite3_column_text(mstmt, 0));
+            if (txt)
+                updatedAt = QString::fromUtf8(txt);
+        }
+        sqlite3_finalize(mstmt);
+    }
+    sqlite3_close(db);
+    if (videosOut)
+        *videosOut = items;
+    if (updatedAtOut)
+        *updatedAtOut = updatedAt;
+    return true;
+}
+
+bool LocalVaultManager::saveEncryptedCatalogAtomic(const QString &updatedAt) {
+    sqlite3 *db = openEncryptedCatalogDb(m_catalogDbPath, m_catalogKeyPath);
+    if (!db)
+        return false;
+    bool ok = (sqlite3_exec(db, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    if (ok) {
+        ok = (sqlite3_exec(db, "DELETE FROM vault_items;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    sqlite3_stmt *ins = nullptr;
+    if (ok && sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO vault_items (sha256, item_json, updated_at) VALUES (?1, ?2, ?3)", -1, &ins, nullptr) == SQLITE_OK) {
+        for (const QJsonValue &v : m_allVideos) {
+            const QJsonObject obj = v.toObject();
+            QString key = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (key.isEmpty())
+                key = obj.value(QStringLiteral("id")).toString().trimmed();
+            if (key.isEmpty())
+                continue;
+            const QByteArray keyUtf8 = key.toUtf8();
+            const QByteArray jsonUtf8 = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+            const QByteArray tsUtf8 = obj.value(QStringLiteral("uploadedAt")).toString(updatedAt).toUtf8();
+            sqlite3_reset(ins);
+            sqlite3_clear_bindings(ins);
+            sqlite3_bind_text(ins, 1, keyUtf8.constData(), static_cast<int>(keyUtf8.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 2, jsonUtf8.constData(), static_cast<int>(jsonUtf8.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(ins, 3, tsUtf8.constData(), static_cast<int>(tsUtf8.size()), SQLITE_TRANSIENT);
+            if (sqlite3_step(ins) != SQLITE_DONE) {
+                ok = false;
+                break;
+            }
+        }
+        sqlite3_finalize(ins);
+    } else {
+        ok = false;
+    }
+    if (ok) {
+        sqlite3_stmt *ms = nullptr;
+        if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO vault_meta (meta_key, meta_val) VALUES ('updatedAt', ?1)", -1, &ms, nullptr) == SQLITE_OK) {
+            const QByteArray tsUtf8 = updatedAt.toUtf8();
+            sqlite3_bind_text(ms, 1, tsUtf8.constData(), static_cast<int>(tsUtf8.size()), SQLITE_TRANSIENT);
+            ok = (sqlite3_step(ms) == SQLITE_DONE);
+            sqlite3_finalize(ms);
+        } else {
+            ok = false;
+        }
+    }
+    (void)sqlite3_exec(db, ok ? "COMMIT;" : "ROLLBACK;", nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    return ok;
+}
+
+QJsonArray LocalVaultManager::searchPrivateLibraryOpaque(const QString &query, int limit) const {
+    const QString q = query.trimmed().toLower();
+    const int cap = qBound(1, limit, 50);
+    QJsonArray out;
+    for (const QJsonValue &val : m_allVideos) {
+        if (out.size() >= cap)
+            break;
+        const QJsonObject obj = val.toObject();
+        const QString title = obj.value(QStringLiteral("title")).toString();
+        const QString project = obj.value(QStringLiteral("project")).toString();
+        const QString worldId = obj.value(QStringLiteral("worldId")).toString();
+        const QString sha = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+        if (!q.isEmpty()) {
+            const QString hay = (title + QLatin1Char(' ') + project + QLatin1Char(' ') + worldId).toLower();
+            if (!hay.contains(q))
+                continue;
+        }
+        const QString refSuffix = sha.size() >= 16 ? sha.left(16) : obj.value(QStringLiteral("id")).toString();
+        const QString status = obj.value(QStringLiteral("ocmeStatus")).toString(QStringLiteral("not_uploaded"));
+        out.append(QJsonObject{
+            {QStringLiteral("content_ref"), QStringLiteral("vault_ref:") + refSuffix},
+            {QStringLiteral("title"), title.left(120)},
+            {QStringLiteral("project"), project.left(80)},
+            {QStringLiteral("duration_sec"), obj.value(QStringLiteral("durationSec")).toDouble(0.0)},
+            {QStringLiteral("ocme_status"), status},
+            {QStringLiteral("uploaded"), status == QStringLiteral("uploaded")},
+        });
+    }
+    return out;
+}
+
 void LocalVaultManager::reloadRegistry() {
+    QJsonArray dbVideos;
+    QString dbUpdatedAt;
+    const bool hasDb = loadEncryptedCatalog(&dbVideos, &dbUpdatedAt);
+
+    QJsonArray jsonVideos;
+    QString jsonUpdatedAt;
+    bool hasJson = false;
     QFile f(m_registryPath);
-    if (!f.exists() || !f.open(QIODevice::ReadOnly)) {
+    if (f.exists() && f.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        if (doc.isObject()) {
+            m_registryDoc = doc.object();
+            jsonVideos = m_registryDoc.value(QStringLiteral("videos")).toArray();
+            jsonUpdatedAt = m_registryDoc.value(QStringLiteral("updatedAt")).toString();
+            hasJson = true;
+        }
+    }
+
+    if (!hasDb && !hasJson) {
         m_allVideos = QJsonArray();
         m_totalCount = 0;
         m_uploadedCount = 0;
@@ -127,13 +374,27 @@ void LocalVaultManager::reloadRegistry() {
         return;
     }
 
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject())
-        return;
+    // Merge SQLCipher authoritative rows with any newly scanned legacy JSON entries
+    QJsonArray merged = hasDb ? dbVideos : jsonVideos;
+    if (hasDb && hasJson) {
+        QSet<QString> seen;
+        for (const QJsonValue &v : merged) {
+            const QString k = v.toObject().value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (!k.isEmpty())
+                seen.insert(k);
+        }
+        for (const QJsonValue &v : jsonVideos) {
+            const QJsonObject obj = v.toObject();
+            const QString k = obj.value(QStringLiteral("sha256")).toString().trimmed().toLower();
+            if (!k.isEmpty() && !seen.contains(k)) {
+                merged.append(obj);
+                seen.insert(k);
+            }
+        }
+    }
 
-    m_registryDoc = doc.object();
-    m_allVideos = m_registryDoc.value(QStringLiteral("videos")).toArray();
-    m_lastSyncedAt = m_registryDoc.value(QStringLiteral("updatedAt")).toString();
+    m_allVideos = merged;
+    m_lastSyncedAt = !dbUpdatedAt.isEmpty() ? dbUpdatedAt : jsonUpdatedAt;
 
     int uploaded = 0;
     for (const QJsonValue &v : m_allVideos) {
@@ -361,8 +622,9 @@ bool LocalVaultManager::writeRegistryAtomic() {
             ++queued;
     }
 
+    const QString nowIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     m_registryDoc.insert(QStringLiteral("schema"), QStringLiteral("omarchy.local-video-vault/v1"));
-    m_registryDoc.insert(QStringLiteral("updatedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    m_registryDoc.insert(QStringLiteral("updatedAt"), nowIso);
     m_registryDoc.insert(QStringLiteral("vaultRoot"), m_vaultRoot);
     m_registryDoc.insert(QStringLiteral("totalVideos"), static_cast<int>(m_allVideos.size()));
     m_registryDoc.insert(QStringLiteral("uploadedCount"), uploaded);
@@ -371,17 +633,14 @@ bool LocalVaultManager::writeRegistryAtomic() {
     m_registryDoc.insert(QStringLiteral("videos"), m_allVideos);
 
     QDir().mkpath(m_vaultRoot);
-    QSaveFile save(m_registryPath);
-    if (!save.open(QIODevice::WriteOnly))
-        return false;
-    save.write(QJsonDocument(m_registryDoc).toJson(QJsonDocument::Indented));
-    if (!save.commit())
+    // Persist strictly to SQLCipher-encrypted vault-catalog.db (zero plaintext JSON dumps).
+    if (!saveEncryptedCatalogAtomic(nowIso))
         return false;
 
     m_totalCount = static_cast<int>(m_allVideos.size());
     m_uploadedCount = uploaded;
     m_notUploadedCount = qMax(0, m_totalCount - uploaded);
-    m_lastSyncedAt = m_registryDoc.value(QStringLiteral("updatedAt")).toString();
+    m_lastSyncedAt = nowIso;
     rebuildFiltered();
     emit vaultChanged();
     return true;

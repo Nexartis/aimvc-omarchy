@@ -57,6 +57,7 @@ public:
     QString lastSyncedAt() const { return m_lastSyncedAt; }
     QString activeVaultPath() const { return m_activeVaultPath; }
     QString vaultRootPath() const { return m_vaultRoot; }
+    QString encryptedCatalogDbPath() const { return m_catalogDbPath; }
     QStringList selectedPaths() const { return m_selectedPaths; }
     int selectedCount() const { return m_selectedPaths.size(); }
     bool shareVaultBusy() const { return m_shareVaultBusy; }
@@ -65,6 +66,7 @@ public:
 
     void setPrivacyLockDir(const QString &lockDir);
     bool isPrivacyShieldBlockingEgress() const;
+    QJsonArray searchPrivateLibraryOpaque(const QString &query = {}, int limit = 25) const;
 
     Q_INVOKABLE void reloadRegistry();
     Q_INVOKABLE void rescanProjects();
@@ -103,6 +105,9 @@ private:
     void setupWatcher();
     void setupPrivacyShieldWatcher();
     void rebuildFiltered();
+    bool ensureEncryptedCatalogReady();
+    bool loadEncryptedCatalog(QJsonArray *videosOut, QString *updatedAtOut);
+    bool saveEncryptedCatalogAtomic(const QString &updatedAt);
     bool writeRegistryAtomic();
     QString resolveSyncToolPath() const;
     QString resolveVaultCliPath() const;
@@ -111,6 +116,8 @@ private:
     QPointer<Backend> m_backend;
     QString m_vaultRoot;
     QString m_registryPath;
+    QString m_catalogDbPath;
+    QString m_catalogKeyPath;
     QString m_privacyLockDir;
     QJsonObject m_registryDoc;
     QJsonArray m_allVideos;
