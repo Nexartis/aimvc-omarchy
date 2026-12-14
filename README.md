@@ -1,6 +1,6 @@
 # Omarchy Rocks (`omarchy-rocks`)
 
-> **v2.3.1** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), zero-overlap split-pane UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
+> **v2.4.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), zero-overlap split-pane UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
 
 ![AIMVC Lunar](docs/screenshot.png)
 

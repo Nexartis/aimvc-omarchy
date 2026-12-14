@@ -2,7 +2,7 @@
 
 All notable changes to **Omarchy Rocks (`omarchy-rocks`)** are documented in this file.
 
-## [Unreleased]
+## [2.4.0] - 2026-12-14
 
 ### Added & Changed
 - **Consolidated Local Video Vault & OCME Upload Tracker (`LocalVaultManager`, `scripts/omarchy-vault-sync.py`, PR #20 / PR #22):**

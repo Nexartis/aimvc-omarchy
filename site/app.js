@@ -16,9 +16,9 @@
 		},
 		console: {
 			src: './assets/omarchy-player-hero.webp',
-			alt: 'Omarchy Rocks v2.3.1 Architecture Overview graphic — minimalist dark Wayland cinema display silhouette',
+			alt: 'Omarchy Rocks v2.4.0 Architecture Overview graphic — minimalist dark Wayland cinema display silhouette',
 			caption:
-				'v2.3.1 Architecture Overview (illustrative graphic) — Zero-overlap Full App split-pane layout, OmarchyKit single-owner daemon, 38 bezz_* MCP tools, Privacy Shield, and live HLS edge proxy.'
+				'v2.4.0 Architecture Overview (illustrative graphic) — 5-DB SQLCipher encryption, RAM-only VaultStreamProxy, signed one-way linked playlists, OmarchyKit v0.3.2 daemon, and 38 bezz_* MCP tools.'
 		}
 	};
 

@@ -2,7 +2,7 @@
 # Maintainer: Tony Rose <174962249+tony-nexartis@users.noreply.github.com>
 
 pkgname=omarchy-rocks
-pkgver=2.3.1
+pkgver=2.4.0
 pkgrel=1
 pkgdesc='Omarchy Rocks — Native Linux cinema, multi-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator for Omarchy Linux'
 arch=('x86_64' 'aarch64')

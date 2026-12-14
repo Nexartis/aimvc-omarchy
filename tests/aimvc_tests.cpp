@@ -4618,7 +4618,7 @@ private slots:
         const AppIdentity id;
         QCOMPARE(id.appId, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.displayName, QStringLiteral("Omarchy Rocks"));
-        QCOMPARE(id.version, QStringLiteral("2.3.1"));
+        QCOMPARE(id.version, QStringLiteral("2.4.0"));
         QCOMPARE(id.configFolder, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.mcpServerName, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.toolPrefix, QStringLiteral("bezz_"));

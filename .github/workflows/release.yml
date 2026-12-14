@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.3.1)'
+        description: 'Release tag (e.g. v2.4.0)'
         required: false
 
 permissions:
@@ -47,7 +47,7 @@ jobs:
           su builder -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
           cd omarchy-rocks
           VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="2.3.1"
+          [ -z "$VER" ] && VER="2.4.0"
           STAGE="dist/omarchy-rocks-${VER}-arch-x86_64"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
@@ -97,7 +97,7 @@ jobs:
         run: |
           cd omarchy-rocks
           VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="2.3.1"
+          [ -z "$VER" ] && VER="2.4.0"
           STAGE="dist/omarchy-rocks-${VER}-linux-${{ matrix.arch }}"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
