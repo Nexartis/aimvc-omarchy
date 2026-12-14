@@ -674,7 +674,6 @@ bool RocksDaemon::isCapabilityPermittedByGrant(const QStringList &grantCaps, con
         QStringLiteral("bezz_get_state"),
         QStringLiteral("bezz_list_channels"),
         QStringLiteral("bezz_search_sources"),
-        QStringLiteral("bezz_search_library"),
         QStringLiteral("bezz_get_playlist"),
         QStringLiteral("bezz_search_community_playlists"),
         QStringLiteral("bezz_monitor_community_feed"),
@@ -951,17 +950,42 @@ void RocksDaemon::dispatchMcpRpcAsync(
     ctx.callerPid = effectivePeer.pid;
     ctx.callerId = deriveCallerId(effectivePeer, effSess);
     {
-        const QString latchKey = !effSess.isEmpty() ? (QStringLiteral("sess:") + effSess) : ctx.callerId;
+        // Bind TaintLatch strictly to caller principal (verified PID/startTime or loopback bearer),
+        // NEVER to rotatable Mcp-Session-Id, so session rotation or 2026-07-28 stateless calls
+        // cannot reset taint. Never evict a tainted latch; fail closed if all 128 slots are tainted.
+        const QString latchKey = isLoopbackBearer
+                                     ? QStringLiteral("http-loopback-principal")
+                                     : (effectivePeer.verified
+                                            ? QStringLiteral("pid:%1:%2:%3")
+                                                  .arg(effectivePeer.uid)
+                                                  .arg(effectivePeer.pid)
+                                                  .arg(effectivePeer.startTimeTicks)
+                                            : ctx.callerId);
         std::lock_guard<std::mutex> lock(m_sessionOwnersMutex);
         auto it = m_sessionTaintLatches.find(latchKey);
         if (it == m_sessionTaintLatches.end()) {
             if (m_sessionTaintLatches.size() >= 128) {
-                m_sessionTaintLatches.erase(m_sessionTaintLatches.begin());
+                bool evictedClean = false;
+                for (auto ev = m_sessionTaintLatches.begin(); ev != m_sessionTaintLatches.end(); ++ev) {
+                    if (ev.value() && !ev.value()->blocksPersistentMemoryWrite()) {
+                        m_sessionTaintLatches.erase(ev);
+                        evictedClean = true;
+                        break;
+                    }
+                }
+                if (!evictedClean) {
+                    auto failClosedLatch = std::make_shared<TaintLatch>(ContextTaintLevel::EphemeralRemote);
+                    ctx.taintLatch = failClosedLatch;
+                }
             }
-            auto latch = std::make_shared<TaintLatch>();
-            it = m_sessionTaintLatches.insert(latchKey, latch);
+            if (!ctx.taintLatch) {
+                auto latch = std::make_shared<TaintLatch>();
+                it = m_sessionTaintLatches.insert(latchKey, latch);
+                ctx.taintLatch = it.value();
+            }
+        } else {
+            ctx.taintLatch = it.value();
         }
-        ctx.taintLatch = it.value();
     }
 
     if (!effSess.isEmpty()) {
@@ -994,8 +1018,10 @@ void RocksDaemon::dispatchMcpRpcAsync(
         static const QSet<QString> kTaintingExternalTools{
             QStringLiteral("bezz_search_sources"),
             QStringLiteral("bezz_search_community_playlists"),
+            QStringLiteral("bezz_import_community_playlist"),
             QStringLiteral("bezz_monitor_community_feed"),
             QStringLiteral("bezz_expand_playlist"),
+            QStringLiteral("bezz_vault_pull"),
         };
         if (kTaintingExternalTools.contains(toolName)) {
             ctx.taintLatch->observe(

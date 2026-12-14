@@ -154,6 +154,8 @@ add_library(omarchy_rocks_core STATIC
   src/preroll_catalog.cpp
   src/hls_live_edge_proxy.h
   src/hls_live_edge_proxy.cpp
+  src/vault_stream_proxy.h
+  src/vault_stream_proxy.cpp
   src/ocme_directory_client.h
   src/ocme_directory_client.cpp
   src/ocme_guide_poller.h

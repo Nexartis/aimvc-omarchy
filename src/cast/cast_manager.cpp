@@ -2,6 +2,7 @@
 
 #include "backend.h"
 #include "cast/qr_matrix.h"
+#include "vault_stream_proxy.h"
 
 #include <QClipboard>
 #include <QGuiApplication>
@@ -338,14 +339,19 @@ QString CastManager::resolveCastMediaUrl(bool *outIsLive, QString *outTitle, QSt
     if (!m_backend)
         return {};
 
+    const QUrl active = m_backend->activeStreamUrl();
+    if (!active.isValid() || active.isEmpty())
+        return {};
+
+    // Fail-closed: private encrypted vault streams MUST NEVER be exposed or cast over LAN
+    // (check BEFORE populating outTitle / outIsLive so no private metadata escapes).
+    if (m_backend->currentIsPrivateVaultStream() || VaultStreamProxy::isVaultProxyUrl(active))
+        return {};
+
     if (outIsLive)
         *outIsLive = m_backend->currentLive();
     if (outTitle && !m_backend->currentTitle().isEmpty())
         *outTitle = m_backend->currentTitle();
-
-    const QUrl active = m_backend->activeStreamUrl();
-    if (!active.isValid() || active.isEmpty())
-        return {};
 
     if (active.isLocalFile()) {
         const QString localPath = active.toLocalFile();
@@ -397,6 +403,13 @@ void CastManager::setStatus(const QString &msg) {
 }
 
 bool CastManager::startLanWebCast() {
+    if (m_backend && m_backend->currentIsPrivateVaultStream()) {
+        stopCasting();
+        setStatus(tr("Private encrypted vault streams cannot be cast over LAN."));
+        m_backend->showToast(m_statusMessage, QStringLiteral("warning"));
+        return false;
+    }
+
     ++m_castGen;
     teardownChromecast(false);
 
@@ -455,6 +468,13 @@ bool CastManager::castToDevice(const QString &deviceId) {
     if (dev.protocol == QStringLiteral("monitor"))
         return castViaHyprlandMonitor(dev);
 
+    if (m_backend && m_backend->currentIsPrivateVaultStream()) {
+        stopCasting();
+        setStatus(tr("Private encrypted vault streams cannot be cast over LAN."));
+        m_backend->showToast(m_statusMessage, QStringLiteral("warning"));
+        return false;
+    }
+
     // If no stream is playing yet, tune AIMVC Live and automatically finish casting once streamChanged fires.
     if (m_backend && m_backend->activeStreamUrl().isEmpty()) {
         if (m_backend->musicVideoChannelEnabled()) {
@@ -510,6 +530,21 @@ void CastManager::syncBackendMediaToActiveCast() {
         const QString target = m_pendingCastDeviceId;
         m_pendingCastDeviceId.clear();
         castToDevice(target);
+        return;
+    }
+
+    // Fail-closed: never allow LAN Web Receiver to remain open or receive metadata
+    // when a private encrypted vault stream is active (even during local monitor casting).
+    if (m_backend->currentIsPrivateVaultStream()) {
+        if (m_relay.isRunning()) {
+            m_relay.stop();
+            updateQrForRelay();
+        }
+        if (m_casting && m_activeProtocol != QStringLiteral("monitor")) {
+            stopCasting();
+            setStatus(tr("LAN casting stopped: private encrypted vault streams stay local."));
+            m_backend->showToast(m_statusMessage, QStringLiteral("warning"));
+        }
         return;
     }
 
@@ -966,6 +1001,21 @@ bool CastManager::castViaHyprlandMonitor(const CastDevice &dev) {
 }
 
 void CastManager::castPlay() {
+    // Fail-closed: never allow LAN Web Receiver to remain open or receive metadata
+    // when a private encrypted vault stream is active (even during local monitor casting).
+    if (m_backend->currentIsPrivateVaultStream()) {
+        if (m_relay.isRunning()) {
+            m_relay.stop();
+            updateQrForRelay();
+        }
+        if (m_casting && m_activeProtocol != QStringLiteral("monitor")) {
+            stopCasting();
+            setStatus(tr("LAN casting stopped: private encrypted vault streams stay local."));
+            m_backend->showToast(m_statusMessage, QStringLiteral("warning"));
+        }
+        return;
+    }
+
     if (!m_casting)
         return;
 
@@ -996,6 +1046,21 @@ void CastManager::castPlay() {
 }
 
 void CastManager::castPause() {
+    // Fail-closed: never allow LAN Web Receiver to remain open or receive metadata
+    // when a private encrypted vault stream is active (even during local monitor casting).
+    if (m_backend->currentIsPrivateVaultStream()) {
+        if (m_relay.isRunning()) {
+            m_relay.stop();
+            updateQrForRelay();
+        }
+        if (m_casting && m_activeProtocol != QStringLiteral("monitor")) {
+            stopCasting();
+            setStatus(tr("LAN casting stopped: private encrypted vault streams stay local."));
+            m_backend->showToast(m_statusMessage, QStringLiteral("warning"));
+        }
+        return;
+    }
+
     if (!m_casting)
         return;
 

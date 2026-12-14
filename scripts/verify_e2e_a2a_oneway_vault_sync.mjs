@@ -456,15 +456,13 @@ async function main() {
 				'node'
 			],
 			{
-				HOME: path.join(tmpRoot, 'mesh-home'),
-				OMARCHY_ALLOW_SQLITE3_DEV_FALLBACK: '1'
+				HOME: path.join(tmpRoot, 'mesh-home')
 			}
 		);
 		await waitForRpcReady(meshSock, 'health', 15000);
 
 		// Start Machine A and Machine B headless omarchy-rocks daemons sharing the isolated meshd
 		const commonRocksEnv = {
-			OMARCHY_ALLOW_SQLITE3_DEV_FALLBACK: '1',
 			OMARCHY_ROCKS_MESH_POLL_MS: '250',
 			OMARCHY_ROCKS_ENABLE_LOOPBACK_TCP: '0'
 		};
@@ -637,7 +635,7 @@ async function main() {
 				schema: 'omarchy.a2a-vault-intent/v1',
 				action: 'playlist.link.propose_one_way',
 				title: '9-Channel Broadcast Archive',
-				cubi_domain: 'vault.e2e.local',
+				cubi_domain: new URL(vaultServer.url).host,
 				domain_id: 'dom_e2e_sync',
 				sync_mode: 'single_owner',
 				viewer_kid: bInfoReply.device_kid,
@@ -775,7 +773,19 @@ async function main() {
 			})
 		);
 		assert.equal(bPlParsed2.items.length, 2, 'Smart Channel on Machine B must now have 2 tracks');
-		console.log('[Act 5] PASS — Incremental rev 3 sync pulled Clip 2 & deduped Clip 1 byte-for-byte');
+
+		// Verify genuine SQLCipher encryption on vault-catalog.db and linked-playlists.db (zero plaintext SQLite headers)
+		for (const dbPath of [
+			path.join(machA, 'vault', 'vault-catalog.db'),
+			path.join(machB, 'vault', 'vault-catalog.db'),
+			path.join(machA, 'config', 'linked-playlists', 'linked-playlists.db'),
+			path.join(machB, 'config', 'linked-playlists', 'linked-playlists.db')
+		]) {
+			const hdr = fs.readFileSync(dbPath).subarray(0, 16);
+			assert.ok(hdr.length > 0, `Expected non-empty DB at ${dbPath}`);
+			assert.equal(hdr.toString('utf8').startsWith('SQLite format 3'), false, `DB must be SQLCipher-encrypted: ${dbPath}`);
+		}
+		console.log('[Act 5] PASS — Incremental rev 3 sync pulled Clip 2 & deduped Clip 1 byte-for-byte (SQLCipher DBs verified)');
 
 		// =========================================================================
 		// ACT 6: Adversarial Security Checks (6a..6e)

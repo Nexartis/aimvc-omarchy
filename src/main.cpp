@@ -245,10 +245,15 @@ int main(int argc, char *argv[]) {
     if (!lookMode)
         mpris.registerOnSessionBus();
 
-    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, [&mpris, &bezz] {
-        mpris.setPrivacyRedacted(bezz.privacyShieldActive());
-    });
-    mpris.setPrivacyRedacted(bezz.privacyShieldActive());
+    auto syncPrivacyRedaction = [&mpris, &bezz, &backend] {
+        const bool shieldOn = bezz.privacyShieldActive();
+        if (shieldOn)
+            backend.vaultStreamProxy()->purgeAllSensitiveState();
+        mpris.setPrivacyRedacted(shieldOn || backend.currentIsPrivateVaultStream());
+    };
+    QObject::connect(&bezz, &BezzController::privacyShieldActiveChanged, &mpris, syncPrivacyRedaction);
+    QObject::connect(&backend, &Backend::localPlaybackUrlChanged, &mpris, syncPrivacyRedaction);
+    syncPrivacyRedaction();
 
     auto syncIdle = [&idleInhibitor, &backend] {
         idleInhibitor.setActive(backend.playing());
