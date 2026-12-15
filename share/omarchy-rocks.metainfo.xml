@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>com.omarchyrocks.OmarchyRocks</id>
   <name>Omarchy Rocks</name>
-  <summary>Omarchy Rocks Video Player — Native Linux video player, 10-channel OCME broadcast, and Bezz personal VoD archive</summary>
+  <summary>Omarchy Rocks Video Player — Wayland video player, OCME &amp; Bezz VoD</summary>
   <developer id="com.omarchyrocks">
     <name>Omarchy Rocks</name>
   </developer>
