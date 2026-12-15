@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Omarchy Rocks
-GenericName=Omarchy Rocks Cinema & VoD Archive
-Comment=Omarchy Rocks — Native Linux cinema, 24/7 AI Music Video Channel & Bezz personal VoD archive
-Comment[da]=Omarchy Rocks — Nativ Linux-biograf, 24/7 AI Music Video Channel og Bezz personligt VoD-arkiv
+GenericName=Omarchy Rocks Video Player
+Comment=Omarchy Rocks Video Player — Native Linux video player, 10-channel OCME broadcast & Bezz VoD archive
+Comment[da]=Omarchy Rocks Video Player — Nativ Linux-videoafspiller, 10-kanals OCME-udsendelse og Bezz VoD-arkiv
 Exec=omarchy-rocks %u
 Icon=omarchy-rocks
 Categories=AudioVideo;Video;TV;

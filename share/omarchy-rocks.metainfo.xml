@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>com.omarchyrocks.OmarchyRocks</id>
   <name>Omarchy Rocks</name>
-  <summary>Native Linux cinema, 24/7 AI Music Video Channel, and Bezz personal VoD archive for Omarchy Linux</summary>
+  <summary>Omarchy Rocks Video Player — Native Linux video player, 10-channel OCME broadcast, and Bezz personal VoD archive</summary>
   <developer id="com.omarchyrocks">
     <name>Omarchy Rocks</name>
   </developer>
@@ -14,10 +14,10 @@
   </replaces>
   <description>
     <p>
-      Omarchy Rocks is a native C++20 and Qt 6 Wayland cinema player built for Omarchy Linux.
+      Omarchy Rocks Video Player is a native C++20 and Qt 6 Wayland video player built for Omarchy Linux.
     </p>
     <ul>
-      <li>24/7 live AI Music Video Channel HLS broadcast with real-time schedule guide and instant local Bezz pre-roll bumpers</li>
+      <li>10-channel live OCME HLS broadcast (CH 01–10) with real-time schedule guide and instant local Bezz pre-roll bumpers</li>
       <li>Declarative visual skin engine shipping AIMVC Lunar (live waving lunar flag &amp; living Mandelbrot night sky) and Solunaria (Anunnaki Archive), plus user drop-in skins</li>
       <li>Bezz personal VoD curator across YouTube, PeerTube, Internet Archive, NASA 4K, media.ccc.de, iptv-org, and local media</li>
       <li>Desktop-anchored Minimize UI on Hyprland plus multi-protocol LAN casting (Chromecast, DLNA, AirPlay, Kodi, HDMI, QR Web Receiver)</li>
