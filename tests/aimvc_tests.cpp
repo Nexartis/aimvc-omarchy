@@ -2128,7 +2128,7 @@ private slots:
         };
         const QByteArray ocmeCacheJson = QJsonDocument(QJsonObject{
             {"version", 1},
-            {"endpoint", "https://prod.ocmeregistry.com/api/public/channels?includeComingSoon=1"},
+            {"endpoint", "https://ocmeregistry.com/api/public/channels?includeComingSoon=1"},
             {"etag", "W/\"test-10\""},
             {"channels", ocmeArr}
         }).toJson(QJsonDocument::Compact);
@@ -7768,7 +7768,7 @@ private slots:
 
         const QByteArray cacheBytes = QJsonDocument(QJsonObject{
             {QStringLiteral("version"), 1},
-            {QStringLiteral("endpoint"), QStringLiteral("https://prod.ocmeregistry.com/api/public/channels?includeComingSoon=1")},
+            {QStringLiteral("endpoint"), QStringLiteral("https://ocmeregistry.com/api/public/channels?includeComingSoon=1")},
             {QStringLiteral("etag"), QStringLiteral("W/\"ch10-test\"")},
             {QStringLiteral("channels"), QJsonDocument::fromJson(payload).object().value(QStringLiteral("channels")).toArray()}
         }).toJson(QJsonDocument::Compact);

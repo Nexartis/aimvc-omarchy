@@ -96,7 +96,7 @@ class OcmeDirectoryClient : public QObject {
     Q_OBJECT
 
 public:
-    static constexpr const char *kDefaultRegistryOrigin = "https://prod.ocmeregistry.com";
+    static constexpr const char *kDefaultRegistryOrigin = "https://ocmeregistry.com";
     static constexpr const char *kPublicChannelsPath = "/api/public/channels";
     static constexpr qint64 kMaxResponseBytes = 512 * 1024;
     static constexpr qint64 kMaxCacheFileBytes = 1024 * 1024;
